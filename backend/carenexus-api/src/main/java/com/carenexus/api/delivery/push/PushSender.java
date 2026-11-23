@@ -5,11 +5,10 @@ import com.carenexus.api.delivery.SendResult;
 
 /**
  * Provider seam for push notifications. Selected by {@code carenexus.delivery.push.provider}: {@code local}
- * (default), {@code disabled}, or a real provider id ({@code expo}, {@code fcm}) once an adapter is added to
+ * (default), {@code disabled}, or {@code expo} in
  * {@code DeliveryConfig}. Callers queue through {@code OutboundMessageService}; the outbox worker calls {@link #send}.
  *
- * An adapter that learns from its provider that a token is no longer registered removes it with
- * {@code PushDeviceService.forgetTokens}.
+ * Expo removes a stale device only if its registration still matches the generation sent with the push.
  */
 public interface PushSender {
 

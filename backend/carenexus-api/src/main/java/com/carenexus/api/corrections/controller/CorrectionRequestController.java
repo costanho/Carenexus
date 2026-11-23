@@ -6,6 +6,7 @@ import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.dto.ValidationPatterns;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.corrections.dto.request.CreateCorrectionRequest;
 import com.carenexus.api.corrections.dto.request.ResolveCorrectionRequest;
 import com.carenexus.api.corrections.dto.response.CorrectionRequestResponse;
@@ -31,6 +32,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Objects;
 
 /**
  * Correction requests for clinical records (patients, caregivers, doctors, administrators).
@@ -74,9 +77,12 @@ public class CorrectionRequestController {
             @Parameter(description = "Optional key (8 to 64 characters of [A-Za-z0-9_-]) that makes a retry safe")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreateCorrectionRequest request) {
-        IdempotentResult<CorrectionRequestResponse> result = idempotencyService.execute(
+        IdempotentResult<CorrectionRequestResponse> result = idempotencyService.executeForPatientTarget(
                 CREATE_SCOPE, idempotencyKey, CorrectionRequestResponse.class,
-                () -> correctionRequestService.create(request));
+                () -> correctionRequestService.create(request),
+                request.getPatientSystemId(), CorrectionRequestResponse::getPatientSystemId, PatientPermission.MANAGE_CARE_PLAN,
+                stored -> Objects.equals(request.getResourceType().trim(), stored.getResourceType())
+                        && Objects.equals(request.getResourceId(), stored.getResourceId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

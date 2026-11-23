@@ -10,6 +10,7 @@ import { formatMoney } from '@/lib/format/money';
 import { AppealClaimDialog } from './appeal-claim-dialog';
 import { ClaimForm } from './claim-form';
 import { ClaimTracker } from './claim-tracker';
+import { GatewayNotice } from './gateway-notice';
 import { PayDialog } from './pay-dialog';
 import { PaymentHistory } from './payment-history';
 import { PaymentMethodsManager } from './payment-methods-manager';
@@ -76,8 +77,8 @@ export function PatientBillingView({
   const filter = parseInvoiceFilter(params.status, viewer);
   const invoiceId = parseInvoiceIdParam(params.id);
 
-  const { config } = useBillingConfig({ enabled: canPay });
-  const onlineClosed = config !== null && config.onlineMethods.length === 0;
+  const { config, error: configError, refetch: refetchConfig } = useBillingConfig({ enabled: canPay || canManageMethods });
+  const manual = config?.provider === 'manual';
 
   // Lists and the summary reload when this changes (after a payment, a claim or an appeal).
   const [version, setVersion] = useState(0);
@@ -99,7 +100,7 @@ export function PatientBillingView({
 
   const detailActions = (ctx: InvoiceDetailContext) => {
     const payable = isPayableInvoice(ctx.invoice);
-    const showPay = canPay && payable && !onlineClosed;
+    const showPay = canPay && payable && !!config?.onlineMethods.length;
     const showClaim = canClaim && canSubmitClaimFor(ctx.invoice, ctx.claimsKnown, ctx.openClaim);
     if (!showPay && !showClaim) return null;
     return (
@@ -186,6 +187,8 @@ export function PatientBillingView({
       <PaymentMethodsManager
         patientSystemId={patientSystemId}
         canManage={canManageMethods}
+        canAdd={config !== null}
+        insuranceOnly={manual}
         refreshKey={version}
         onForbidden={onForbidden}
       />
@@ -221,6 +224,8 @@ export function PatientBillingView({
         onChange={key => setParams({ tab: key === 'invoices' ? undefined : key, id: undefined })}
       />
       {notice ? <Banner tone="success" text={notice} onDismiss={() => setNotice(null)} /> : null}
+      {configError ? <Banner tone="danger" text={configError} action={{ label: 'Retry', onPress: refetchConfig }} /> : null}
+      {manual && (tab === 'invoices' || invoiceId !== null) ? <GatewayNotice config={config} /> : null}
       {content}
 
       {payTarget ? (
@@ -247,7 +252,7 @@ export function PatientBillingView({
           onClose={() => setClaimTarget(null)}
           onSubmitted={claim => {
             setClaimTarget(null);
-            setNotice(`Claim ${claim.claimNo} was submitted to ${claim.insuranceProvider}. You can follow it under Insurance claims.`);
+            setNotice(`Claim ${claim.claimNo} was submitted for review. You can follow it under Insurance claims.`);
             changed();
           }}
           onChanged={changed}

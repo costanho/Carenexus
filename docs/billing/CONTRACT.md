@@ -216,7 +216,10 @@ Facade used by the other billing slices (no caller authorization except `getForC
 `FAILED`, `REFUNDED`, `CANCELLED` are terminal; terminal states never regress (a late webhook event is stored as
 `STALE`). `CANCELLED` is a stored value no operation produces. Every move to `COMPLETED` calls `applyPayment` and every
 refund `reversePayment` in the same transaction. Reservation rule: a new payment may not exceed
-`outstanding - sum(PENDING payments of the invoice)`. An `INSURANCE` settlement cannot be refunded.
+`outstanding - sum(PENDING payments of the invoice)`. An `INSURANCE` settlement cannot be refunded. Refunds of
+`CARD` and `MPESA` payments require the original gateway to be active and a non-blank provider reference. These
+requirements and a recorded payment method are checked before changing the payment or invoice. Administrators
+can record refunds of manual `CASH` and `BANK_TRANSFER` payments in the ledger.
 
 ### 3.3 Saved payment method (owner: be-billing-payment-methods)
 
@@ -280,7 +283,7 @@ Success codes and the endpoint-specific errors; the shared errors of section 1 a
 | `GET /api/billing/config` | 200 `{provider, liveGateway, supportedMethods, onlineMethods, currency, simulationEnabled}` | - |
 | `POST /api/integrations/payments/{provider}/webhook` | 200 `{"received": true}` | 404 provider not active or not configured; 400 body over 64 KB, malformed payload; 401 `Invalid webhook signature` |
 | `POST /api/billing/payments/{id}/simulate` body `{outcome}` (dev profiles with the local gateway only) | 200 | 404 when unavailable or unknown; 403; 409 not `PENDING` |
-| `POST /api/admin/billing/payments/{id}/refund` body `{amount?, reason}` | 200; 200 replay | 404; 409 insurance settlement, no invoice, already refunded, not completed, above refundable, invoice refuses, key in flight; 503 |
+| `POST /api/admin/billing/payments/{id}/refund` body `{amount?, reason}` | 200; 200 replay | 404; 409 insurance settlement, no invoice, already refunded, not completed, missing payment method, above refundable, inactive original gateway or missing reference for an online payment, invoice refuses, key in flight; 503 |
 
 ### 4.3 Saved payment methods and administrator payments (be-billing-payment-methods)
 
@@ -298,13 +301,15 @@ Success codes and the endpoint-specific errors; the shared errors of section 1 a
 
 | Method and path | Success | Endpoint-specific errors |
 |---|---|---|
-| `POST /api/billing/invoices/{invoiceId}/claims` | 201; 200 replay | 400 foreign document ids; 403 doctor, access (MANAGE_BILLING); 404 invoice; 409 invoice status, open claim exists, above balance, key in flight; 503 provider |
+| `POST /api/billing/invoices/{invoiceId}/claims` | 201; 200 authorized replay | 400 foreign document ids; 403 doctor, missing billing management, or missing read access for an attachment's document type; 404 invoice or unavailable replay attachment; 409 invoice status, open claim exists, above balance, key in flight or used for another invoice; 503 provider |
 | `GET /api/billing/claims/{claimId}` | 200 | 403 doctor, access (BILLING); 404 `Claim not found` |
 | `GET /api/billing/claims?patientSystemId=&invoiceId=&status=` | 200 page | 400 missing patient, unknown status; 403 |
 | `POST /api/billing/claims/{claimId}/appeal` body `{reason}` | 200 `APPEALED` | 403; 404; 409 status not appealable, another open claim |
 | `GET /api/admin/billing/claims?status=` | 200 page | - |
 | `PATCH /api/admin/billing/claims/{claimId}` body `{status, approvedAmount?, rejectionReason?}` | 200 | 400 missing amount or reason, partial not below claim, amount lowered; 404; 409 transition, rejecting an approved amount, settlement above balance |
 | `POST /api/admin/billing/invoices/{id}/void` body `{reason}` | 200 `CANCELLED` | 404; 409 payments recorded, `REFUNDED` |
+
+Claim detail and list responses omit attachment IDs and titles outside the caregiver's current document access.
 
 ### 4.5 Notifications
 

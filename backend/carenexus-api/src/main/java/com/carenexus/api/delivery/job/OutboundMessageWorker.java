@@ -33,6 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ import java.util.function.Supplier;
  * retryable failure, attempts left      -> PENDING  (attempts + 1, last_error, next_attempt_at = now + backoff)
  * last attempt or non-retryable failure -> FAILED
  * provider disabled or not configured   -> SKIPPED  ("Provider disabled")
+ * notification no longer eligible        -> SKIPPED  ("Notification delivery no longer eligible")
  * EMAIL or SMS without an address       -> SKIPPED  ("No recipient address")
  * PUSH recipient without a device       -> SKIPPED  ("No registered device")
  * </pre>
@@ -77,6 +79,7 @@ public class OutboundMessageWorker {
     public static final String PROVIDER_DISABLED = "Provider disabled";
     public static final String NO_ADDRESS = "No recipient address";
     public static final String NO_DEVICE = "No registered device";
+    private static final String NOTIFICATION_NO_LONGER_ELIGIBLE = "Notification delivery no longer eligible";
 
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {
     };
@@ -176,7 +179,12 @@ public class OutboundMessageWorker {
             return null;
         }
         OutboundMessage message = claimed.get();
-        String outcome = deliver(message, now);
+        // Deferred or retried notices may outlive a contact address, account or channel preference. Direct
+        // account mail can need a specific destination, such as an email-change verification link.
+        String outcome = message.getNotificationId() != null
+                && !messages.notificationDeliveryAllowed(id, LocalDateTime.now(clock))
+                ? skip(message, null, NOTIFICATION_NO_LONGER_ELIGIBLE, now)
+                : deliver(message, now);
         messages.save(message);
         if (SENT.equals(outcome) || SKIPPED.equals(outcome)) {
             log.debug("Outbound message {} {}: channel={} provider={}", id, outcome, message.getChannel(),
@@ -224,7 +232,8 @@ public class OutboundMessageWorker {
                 List<PushTarget> targets = isBlank(message.getRecipientSystemId()) ? List.of()
                         : pushDevices.findBySystemIdNewestFirst(message.getRecipientSystemId(),
                                 PageRequest.of(0, PushDevice.MAX_DEVICES_PER_USER)).stream()
-                        .map(device -> new PushTarget(device.getPlatform(), device.getToken()))
+                        .map(device -> new PushTarget(device.getPlatform(), device.getToken(),
+                                device.getDeviceId(), device.getRegistrationGeneration()))
                         .toList();
                 if (targets.isEmpty()) {
                     return skip(message, provider, NO_DEVICE, now);

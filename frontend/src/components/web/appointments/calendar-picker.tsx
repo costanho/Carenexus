@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ariaPressed, colors, decorative, fontSize, Icon, radius, space, useUiTheme, webOnly } from '@/components/web/ui';
 import { formatLongDate } from '@/lib/appointments/rules';
-import { clinicToday } from '@/lib/time/clinic';
+import { CLINIC_TIME_ZONE, clinicToday } from '@/lib/time/clinic';
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAY_LABELS: { short: string; long: string }[] = [
@@ -30,6 +30,7 @@ export interface CalendarPickerProps {
   minDate?:  string;
   /** Last day that can be chosen (the booking horizon). No limit when omitted. */
   maxDate?:  string;
+  timeZone?: string;
   /** Why a day inside the range cannot be chosen (a closed weekday), or null when it can. */
   disabledReason?: (date: string) => string | null;
   disabled?: boolean;
@@ -40,9 +41,9 @@ export interface CalendarPickerProps {
  * clinic's date, never from the device clock. Days before `minDate`, after `maxDate` and days `disabledReason`
  * rejects are shown but cannot be chosen; the month arrows stop at the first and last month with a choosable day.
  */
-export function CalendarPicker({ value, onChange, minDate, maxDate, disabledReason, disabled = false }: CalendarPickerProps) {
+export function CalendarPicker({ value, onChange, minDate, maxDate, timeZone = CLINIC_TIME_ZONE, disabledReason, disabled = false }: CalendarPickerProps) {
   const { accent, accentBg, accentText } = useUiTheme();
-  const today = clinicToday();
+  const today = clinicToday(new Date(), timeZone);
   const firstDay = minDate && DATE_ONLY.test(minDate) ? minDate : today;
   const lastDay = maxDate && DATE_ONLY.test(maxDate) ? maxDate : null;
 
@@ -51,9 +52,14 @@ export function CalendarPicker({ value, onChange, minDate, maxDate, disabledReas
 
   // A value set from outside (a prefilled date, a reset form) brings its month into view.
   useEffect(() => {
-    const target = yearMonth(value);
-    if (target) setView(prev => (prev.year === target.year && prev.month === target.month ? prev : target));
-  }, [value]);
+    const selected = yearMonth(value);
+    setView(prev => {
+      const month = `${prev.year}-${pad(prev.month + 1)}`;
+      const target = selected ?? (month < firstDay.slice(0, 7) ? yearMonth(firstDay)
+        : lastDay && month > lastDay.slice(0, 7) ? yearMonth(lastDay) : null);
+      return !target || (prev.year === target.year && prev.month === target.month) ? prev : target;
+    });
+  }, [value, firstDay, lastDay]);
 
   const monthKey = (y: number, m: number) => `${y}-${pad(m + 1)}`;
   const viewKey = monthKey(view.year, view.month);

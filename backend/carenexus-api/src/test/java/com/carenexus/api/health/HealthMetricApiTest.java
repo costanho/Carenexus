@@ -642,6 +642,9 @@ class HealthMetricApiTest extends HealthApiTestBase {
         assertEquals(200, replay.getResponse().getStatus(), replay.getResponse().getContentAsString());
         assertEquals(json(first).path("readingGroupId").asText(), json(replay).path("readingGroupId").asText());
         assertEquals(2, json(replay).path("metrics").size());
+        MvcResult wrongPatient = doPostWithHeaders(METRICS, patient,
+                session(otherPatient.getSystemId(), reading("HEART_RATE", 99)), key);
+        assertEquals(409, wrongPatient.getResponse().getStatus(), wrongPatient.getResponse().getContentAsString());
         assertEquals(2, count("SELECT COUNT(*) FROM health_metrics"));
         assertEquals(2, recordedEvents().size(), "nothing is published again on a replay");
 

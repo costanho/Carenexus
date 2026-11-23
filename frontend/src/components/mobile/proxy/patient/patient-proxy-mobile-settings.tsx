@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { MobileAccountDataLink } from '@/components/mobile/account/mobile-account-data-link';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useCaregiverDependents, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
 import { formatDateOnly } from '@/lib/ui/date-only';
@@ -102,6 +103,8 @@ export default function PatientProxyMobileSettings({ onNavigate, onSelectPatient
           </View>
         </View>
       </SectionCard>
+
+      <MobileAccountDataLink role="proxy" accent="#6D28D9" />
 
       {/* Personal information */}
       <SectionCard title="Personal Information">

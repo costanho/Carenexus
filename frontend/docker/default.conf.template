@@ -10,9 +10,13 @@
 #                                                             (the client router then shows the page or Not found)
 # HTML is revalidated on every load so a new deployment is picked up at once.
 
+# One-time account links carry secrets in the query. Omit query strings and referrers from access logs.
+log_format carenexus_web '$remote_addr [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent';
+
 server {
     listen 8081;
     server_name _;
+    access_log /dev/stdout carenexus_web;
 
     root /usr/share/nginx/html;
     index index.html;
@@ -42,6 +46,14 @@ server {
     location ^~ /assets/ {
         include /etc/nginx/conf.d/security-headers.inc;
         add_header Cache-Control "public, max-age=604800" always;
+        try_files $uri =404;
+    }
+
+    location ~ ^/\.well-known/(apple-app-site-association|assetlinks\.json)$ {
+        include /etc/nginx/conf.d/security-headers.inc;
+        types { }
+        default_type application/json;
+        add_header Cache-Control "no-cache" always;
         try_files $uri =404;
     }
 

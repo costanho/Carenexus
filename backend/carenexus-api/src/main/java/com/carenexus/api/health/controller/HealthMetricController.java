@@ -4,6 +4,7 @@ import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.health.dto.request.RecordHealthMetricsRequest;
 import com.carenexus.api.health.dto.response.HealthMetricResponse;
 import com.carenexus.api.health.dto.response.HealthMetricTrendResponse;
@@ -87,8 +88,9 @@ public class HealthMetricController {
             @Parameter(description = "Optional, 8 to 64 characters of [A-Za-z0-9_-]; one key per form submission")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody RecordHealthMetricsRequest request) {
-        IdempotentResult<RecordHealthMetricsResponse> result = idempotencyService.execute(SCOPE_RECORD, idempotencyKey,
-                RecordHealthMetricsResponse.class, () -> healthMetricService.record(request));
+        IdempotentResult<RecordHealthMetricsResponse> result = idempotencyService.executeForPatientTarget(SCOPE_RECORD, idempotencyKey,
+                RecordHealthMetricsResponse.class, () -> healthMetricService.record(request),
+                request.getPatientSystemId(), RecordHealthMetricsResponse::getPatientSystemId, PatientPermission.MANAGE_HEALTH_METRICS);
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

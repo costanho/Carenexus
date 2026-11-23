@@ -6,6 +6,7 @@ import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.dto.ValidationPatterns;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.referrals.dto.request.AssignReferralSpecialistRequest;
 import com.carenexus.api.referrals.dto.request.CreateReferralRequest;
 import com.carenexus.api.referrals.dto.request.DeclineReferralRequest;
@@ -34,6 +35,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Objects;
 
 /**
  * Referrals of patients to specialists. Every rule is enforced in {@link ReferralService}; the route is only
@@ -77,8 +80,11 @@ public class ReferralController {
             @Parameter(description = "Optional key (8 to 64 of [A-Za-z0-9_-]) that makes a retry safe")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreateReferralRequest request) {
-        IdempotentResult<ReferralResponse> result = idempotencyService.execute(CREATE_SCOPE, idempotencyKey,
-                ReferralResponse.class, () -> referralService.create(request));
+        IdempotentResult<ReferralResponse> result = idempotencyService.executeForPatientTarget(CREATE_SCOPE, idempotencyKey,
+                ReferralResponse.class, () -> referralService.create(request),
+                request.patientSystemId(), ReferralResponse::getPatientSystemId, PatientPermission.REFERRALS,
+                stored -> Objects.equals(request.consultationId(), stored.getConsultationId())
+                        && Objects.equals(request.specialistSystemId(), stored.getSpecialistSystemId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

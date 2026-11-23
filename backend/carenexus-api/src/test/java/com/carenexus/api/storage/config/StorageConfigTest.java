@@ -33,10 +33,13 @@ class StorageConfigTest {
         return properties;
     }
 
-    private static LocalProviderGuard guard(String environment, boolean allowLocal, String... profiles) {
+    private static StorageStartupChecks checks(String environment, boolean allowLocal, FileStorage storage,
+                                                FileScanner scanner, String... profiles) {
         MockEnvironment spring = new MockEnvironment();
         spring.setActiveProfiles(profiles);
-        return new LocalProviderGuard(new EnvironmentInfo(spring, environment), allowLocal);
+        EnvironmentInfo info = new EnvironmentInfo(spring, environment);
+        return new StorageStartupChecks(new LocalProviderGuard(info, allowLocal ? "file-storage:local" : ""),
+                info, storage, scanner);
     }
 
     @Test
@@ -72,23 +75,43 @@ class StorageConfigTest {
     @Test
     void anUnknownProviderOrScanner_failsStartup_insteadOfFallingBackToLocal() {
         StorageProperties s3 = properties(tempDir);
-        s3.setProvider("s3");
+        s3.setProvider("s33");
         IllegalStateException storage = assertThrows(IllegalStateException.class, () -> config.fileStorage(s3));
         assertTrue(storage.getMessage().contains("carenexus.storage.provider"));
-        assertTrue(storage.getMessage().contains("'s3'"));
+        assertTrue(storage.getMessage().contains("'s33'"));
 
         StorageProperties clamav = properties(tempDir);
-        clamav.setScanner("clamav");
+        clamav.setScanner("clmaav");
         IllegalStateException scanner = assertThrows(IllegalStateException.class, () -> config.fileScanner(clamav));
         assertTrue(scanner.getMessage().contains("carenexus.storage.scanner"));
+    }
+
+    @Test
+    void clamAvSelectsAnExternalUploadScanner() {
+        StorageProperties properties = properties(tempDir);
+        properties.setScanner(" ClamAV ");
+
+        assertEquals("clamav", config.fileScanner(properties).providerName());
+    }
+
+    @Test
+    void productionObjectStoreRequiresAnHttpsEndpoint() {
+        StorageProperties properties = properties(tempDir);
+        properties.setProvider("s3");
+        properties.getS3().setBucket("fixture-test");
+        properties.getS3().setRegion("us-east-1");
+        properties.getS3().setEndpoint("http://objects.example.test");
+
+        IllegalStateException rejected = assertThrows(IllegalStateException.class, () -> config.fileStorage(properties));
+        assertTrue(rejected.getMessage().contains("carenexus.storage.s3.endpoint"));
     }
 
     @Test
     void startup_createsTheLocalDirectory() {
         Path dir = tempDir.resolve("not").resolve("there").resolve("yet");
         StorageProperties properties = properties(dir);
-        StorageStartupChecks checks = new StorageStartupChecks(guard("development", false, "test"),
-                config.fileStorage(properties), config.fileScanner(properties));
+        StorageStartupChecks checks = checks("development", false, config.fileStorage(properties),
+                config.fileScanner(properties), "test");
 
         checks.check();
 
@@ -99,8 +122,8 @@ class StorageConfigTest {
     void startup_failsWhenTheLocalDirectoryCannotBeUsed() throws Exception {
         Path file = Files.writeString(tempDir.resolve("a-file"), "not a directory");
         StorageProperties properties = properties(file);
-        StorageStartupChecks checks = new StorageStartupChecks(guard("development", false, "local"),
-                config.fileStorage(properties), config.fileScanner(properties));
+        StorageStartupChecks checks = checks("development", false, config.fileStorage(properties),
+                config.fileScanner(properties), "local");
 
         StorageException ex = assertThrows(StorageException.class, checks::check);
         assertTrue(ex.getMessage().contains("not a writable directory"));
@@ -113,12 +136,26 @@ class StorageConfigTest {
         FileScanner scanner = config.fileScanner(properties);
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
-                () -> new StorageStartupChecks(guard("production", false), storage, scanner).check());
+                () -> checks("production", false, storage, scanner).check());
         assertTrue(ex.getMessage().contains("file storage"));
         assertFalse(Files.exists(tempDir.resolve("prod")), "nothing is created when startup is refused");
 
-        assertDoesNotThrow(() -> new StorageStartupChecks(guard("production", true), storage, scanner).check());
-        assertDoesNotThrow(() -> new StorageStartupChecks(guard("staging", false), storage, scanner).check());
+        IllegalStateException scannerError = assertThrows(IllegalStateException.class,
+                () -> checks("production", true, storage, scanner).check());
+        assertTrue(scannerError.getMessage().contains("file scanning"));
+        assertDoesNotThrow(() -> checks("staging", false, storage, scanner).check());
+    }
+
+    @Test
+    void approvedProductionVolumeCannotUseTheSystemTemporaryDirectory() throws Exception {
+        // Start with a writable directory, so validation specifically rejects its temporary location.
+        Path root = Files.createDirectory(tempDir.resolve("synthetic-object-volume"));
+        StorageProperties properties = properties(root);
+        properties.setScanner("clamav");
+
+        StorageException error = assertThrows(StorageException.class,
+                () -> checks("production", true, config.fileStorage(properties), config.fileScanner(properties)).check());
+        assertTrue(error.getMessage().contains("outside temporary storage"));
     }
 
     @Test
@@ -150,12 +187,12 @@ class StorageConfigTest {
         };
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
-                () -> new StorageStartupChecks(guard("production", false), realStorage, new LocalFileScanner()).check());
+                () -> checks("production", false, realStorage, new LocalFileScanner()).check());
         assertTrue(ex.getMessage().contains("file scanning"));
 
         // A scanner written as a lambda (the interface has one abstract method) is a real implementation.
         FileScanner realScanner = (content, declared, name) -> new ScanResult(true, ScanResult.PDF, null);
         assertEquals("custom", realScanner.providerName());
-        assertDoesNotThrow(() -> new StorageStartupChecks(guard("production", false), realStorage, realScanner).check());
+        assertDoesNotThrow(() -> checks("production", false, realStorage, realScanner).check());
     }
 }

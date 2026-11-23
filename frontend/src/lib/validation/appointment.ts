@@ -32,7 +32,7 @@ const slotStart = z.string()
   .min(1, 'Please select a time')
   .regex(SLOT_START_PATTERN, 'Please select a time');
 
-export const bookingFormSchema = z
+export const bookingFormSchema = (timeZone: string) => z
   .object({
     type:            z.enum(APPOINTMENT_TYPES, { error: 'Please select an appointment type' }),
     doctorSystemId:  z.string().min(1, 'Please select a doctor').regex(SYSTEM_ID_PATTERN, 'Please select a doctor'),
@@ -62,7 +62,7 @@ export const bookingFormSchema = z
     if (SLOT_START_PATTERN.test(values.slotStart)) {
       if (DATE_PATTERN.test(values.date) && values.slotStart.slice(0, 10) !== values.date) {
         ctx.addIssue({ code: 'custom', path: ['slotStart'], message: 'Please select a time on the chosen date' });
-      } else if (!isAfterClinicNow(values.slotStart)) {
+      } else if (!isAfterClinicNow(values.slotStart, timeZone)) {
         ctx.addIssue({ code: 'custom', path: ['slotStart'], message: PAST_TIME_MESSAGE });
       }
     }
@@ -78,7 +78,7 @@ export const bookingFormSchema = z
     }
   });
 
-export type BookingFormValues = z.infer<typeof bookingFormSchema>;
+export type BookingFormValues = z.infer<ReturnType<typeof bookingFormSchema>>;
 
 /** The form's fields, for mapping the server's field errors onto them. */
 export const BOOKING_FIELD_MAP = {
@@ -112,7 +112,7 @@ export function toCreateAppointmentBody(values: BookingFormValues, patientSystem
   };
 }
 
-export const rescheduleFormSchema = z
+export const rescheduleFormSchema = (timeZone: string) => z
   .object({
     date:      z.string().min(1, 'Please choose a new date').regex(DATE_PATTERN, 'Please choose a new date'),
     slotStart: z.string().min(1, 'Please choose a new time').regex(SLOT_START_PATTERN, 'Please choose a new time'),
@@ -121,9 +121,9 @@ export const rescheduleFormSchema = z
     if (!SLOT_START_PATTERN.test(values.slotStart)) return;
     if (DATE_PATTERN.test(values.date) && values.slotStart.slice(0, 10) !== values.date) {
       ctx.addIssue({ code: 'custom', path: ['slotStart'], message: 'Please choose a time on the chosen date' });
-    } else if (!isAfterClinicNow(values.slotStart)) {
+    } else if (!isAfterClinicNow(values.slotStart, timeZone)) {
       ctx.addIssue({ code: 'custom', path: ['slotStart'], message: PAST_TIME_MESSAGE });
     }
   });
 
-export type RescheduleFormValues = z.infer<typeof rescheduleFormSchema>;
+export type RescheduleFormValues = z.infer<ReturnType<typeof rescheduleFormSchema>>;

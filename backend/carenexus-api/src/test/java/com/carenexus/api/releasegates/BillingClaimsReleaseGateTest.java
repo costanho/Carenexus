@@ -371,6 +371,52 @@ class BillingClaimsReleaseGateTest extends CommittedIntegrationTest {
     // ==================== OWNERSHIP AND CAREGIVER FLAGS ====================
 
     @Test
+    void claimAttachmentsFollowTheCurrentDocumentGrant() throws Exception {
+        Integer invoiceId = sentInvoice("750.00");
+        Integer documentId = fixtures.document(patient, "Private attachment");
+        Integer labId = fixtures.document(patient, "Private lab report");
+        jdbc.update("UPDATE documents SET document_type = 'LAB_REPORT' WHERE document_id = ?", labId);
+        Map<String, Object> body = claimBody(null, documentId, labId);
+        Map<String, String> key = Map.of("Idempotency-Key", clientId());
+        grantAccess(caregiver, patient, a -> {
+            a.setCanViewBilling(true);
+            a.setCanManageBilling(true);
+        });
+        assertEquals(403, doPostWithHeaders(submitUrl(invoiceId), caregiver, body, key).getResponse().getStatus());
+
+        grantAccess(caregiver, patient, a -> {
+            a.setCanViewBilling(true);
+            a.setCanManageBilling(true);
+            a.setCanViewRecords(true);
+        });
+        assertEquals(403, doPostWithHeaders(submitUrl(invoiceId), caregiver, body, key).getResponse().getStatus());
+
+        grantAccess(caregiver, patient, a -> {
+            a.setCanViewBilling(true);
+            a.setCanManageBilling(true);
+            a.setCanViewRecords(true);
+            a.setCanViewLabResults(true);
+        });
+        MvcResult submitted = doPostWithHeaders(submitUrl(invoiceId), caregiver, body, key);
+        assertEquals(201, submitted.getResponse().getStatus());
+        JsonNode claim = json(submitted);
+        assertEquals("Private attachment", claim.path("documents").get(0).path("title").asText());
+        assertEquals(200, doPostWithHeaders(submitUrl(invoiceId), caregiver, body, key).getResponse().getStatus());
+
+        grantAccess(caregiver, patient, a -> {
+            a.setCanViewBilling(true);
+            a.setCanManageBilling(true);
+            a.setCanViewRecords(true);
+        });
+        assertEquals(403, doPostWithHeaders(submitUrl(invoiceId), caregiver, body, key).getResponse().getStatus());
+        MvcResult read = doGet(CLAIMS + "/" + claim.path("claimId").asInt(), caregiver);
+        assertEquals(200, read.getResponse().getStatus());
+        assertEquals(1, json(read).path("documentIds").size());
+        assertEquals(documentId.intValue(), json(read).path("documentIds").get(0).asInt());
+        assertEquals(1, json(read).path("documents").size());
+    }
+
+    @Test
     void doctorsAndOtherPatients_areRefusedOnEveryClaimEndpoint() throws Exception {
         Integer invoiceId = sentInvoice("1200.00");
         Integer claimId = submitOk(patient, invoiceId, claimBody(null)).get("claimId").asInt();

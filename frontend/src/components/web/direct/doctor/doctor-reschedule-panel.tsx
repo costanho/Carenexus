@@ -3,9 +3,11 @@ import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'rea
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { rescheduleDoctorAppointment } from '@/hooks/use-doctor-appointment-actions';
 import type { ApiAppointment, ScheduleEntry } from '@/hooks/use-doctor-schedule';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
 import { apiError } from '@/lib/api/errors';
+import type { BookingRules } from '@/lib/appointments/types';
 import { api } from '@/lib/auth/auth.interceptor';
-import { CLINIC_TIME_ZONE } from '@/lib/calls/format';
+import { clinicNowLocal, clinicZoneLabel, toClinicLocal } from '@/lib/time/clinic';
 import { ariaLevel, decorative, Icon } from '@/components/web/ui';
 import { CalendarPicker } from '../patient/patient-web-appointment';
 
@@ -21,30 +23,9 @@ const RED    = '#B91C1C';
 /** Same step as the patient booking time picker (:00, :15, :30, :45). */
 const SLOT_STEP_MINUTES = 15;
 
-// GET /api/appointments/booking-rules: the clinic rules the server enforces for patient bookings.
-interface BookingRules {
-  timeZone:       string;
-  openHour:       number;
-  closeHour:      number;
-  allowWeekends:  boolean;
-  maxAdvanceDays: number;
-}
-
-const DEFAULT_RULES: BookingRules = {
-  timeZone: CLINIC_TIME_ZONE, openHour: 8, closeHour: 18, allowWeekends: true, maxAdvanceDays: 365,
-};
-
 interface BusySlot { start: string; end: string }
 
 // ─── Clinic-time helpers (wall clock "YYYY-MM-DDTHH:mm" strings compare in time order) ───────────
-
-function clinicNow(timeZone: string): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date());
-  const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00';
-  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
-}
 
 function addDays(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number);
@@ -96,7 +77,7 @@ function daySlots(rules: BookingRules, duration: number): string[] {
 /**
  * Inline "choose a new date and time" panel for one of the doctor's upcoming appointments.
  * Dates come from the same calendar as patient booking; times are 15-minute slots inside the
- * clinic hours from /booking-rules, in clinic time (Africa/Harare). Slots that overlap another of
+ * clinic hours and time zone from /booking-rules. Slots that overlap another of
  * the doctor's active appointments (/doctor/{id}/busy) or have already passed are disabled. The
  * server re-checks everything (including the patient's own diary) and its message is shown inline;
  * when it answers that the time is taken, the day's times are loaded again. A doctor may move an
@@ -112,7 +93,7 @@ export function DoctorReschedulePanel({ entry, onDone, onClose, headingLevel = 3
   onClose: () => void;
 }) {
   const { user } = useCurrentUser();
-  const [rules,   setRules]   = useState<BookingRules>(DEFAULT_RULES);
+  const { rules } = useBookingRules();
   const [date,    setDate]    = useState('');
   const [time,    setTime]    = useState('');
   const [busy,    setBusy]    = useState<BusySlot[]>([]);
@@ -123,15 +104,7 @@ export function DoctorReschedulePanel({ entry, onDone, onClose, headingLevel = 3
   const [busyTick, setBusyTick] = useState(0);
 
   const duration = entry.duration_minutes || 30;
-  const current  = String(entry.scheduled_at).slice(0, 16);
-
-  useEffect(() => {
-    let cancelled = false;
-    api.get<Partial<BookingRules>>('/api/appointments/booking-rules')
-      .then(({ data }) => { if (!cancelled && data) setRules({ ...DEFAULT_RULES, ...data }); })
-      .catch(() => { /* keep the defaults; the server still validates the new time */ });
-    return () => { cancelled = true; };
-  }, []);
+  const current  = toClinicLocal(entry.scheduled_at, rules.timeZone)?.slice(0, 16);
 
   useEffect(() => {
     setTime('');
@@ -146,7 +119,7 @@ export function DoctorReschedulePanel({ entry, onDone, onClose, headingLevel = 3
     return () => { cancelled = true; };
   }, [date, user?.system_id, busyTick]);
 
-  const now = clinicNow(rules.timeZone || CLINIC_TIME_ZONE);
+  const now = clinicNowLocal(new Date(), rules.timeZone).slice(0, 16);
   const today = now.slice(0, 10);
   const lastDay = addDays(today, rules.maxAdvanceDays);
 
@@ -175,7 +148,7 @@ export function DoctorReschedulePanel({ entry, onDone, onClose, headingLevel = 3
   async function handleSave() {
     setError('');
     if (!date || !time) { setError('Please choose a new date and time.'); return; }
-    if (`${date}T${time}` <= clinicNow(rules.timeZone || CLINIC_TIME_ZONE)) {
+    if (`${date}T${time}` <= clinicNowLocal(new Date(), rules.timeZone).slice(0, 16)) {
       setError('This time has already passed. Please choose a later time.');
       return;
     }
@@ -199,14 +172,14 @@ export function DoctorReschedulePanel({ entry, onDone, onClose, headingLevel = 3
     <View style={styles.panel}>
       <Text style={styles.title} accessibilityRole="header" {...ariaLevel(headingLevel)}>Choose a new date and time</Text>
       <Text style={styles.sub}>
-        {entry.patient_name} · {duration} min · times are clinic time (CAT)
+        {entry.patient_name} · {duration} min · times are clinic time ({clinicZoneLabel(rules.timeZone)})
       </Text>
 
       <View style={styles.pickers}>
         <View style={styles.pickerCol}>
           <Text style={styles.label}>Date</Text>
           <View style={styles.pickerCard}>
-            <CalendarPicker value={date} onChange={setDate} />
+            <CalendarPicker value={date} onChange={setDate} minDate={today} maxDate={lastDay} timeZone={rules.timeZone} />
           </View>
         </View>
 
@@ -256,7 +229,7 @@ export function DoctorReschedulePanel({ entry, onDone, onClose, headingLevel = 3
 
       {!!date && !!time && (
         <Text style={styles.summary}>
-          New time: {formatClinicDate(date)}, {formatClinicTime(time)} CAT
+          New time: {formatClinicDate(date)}, {formatClinicTime(time)} {clinicZoneLabel(rules.timeZone)}
         </Text>
       )}
 

@@ -14,6 +14,8 @@ import com.carenexus.api.core.repository.ConsultationRepository;
 import com.carenexus.api.core.service.AppointmentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
@@ -324,27 +326,32 @@ class AppointmentReleaseGateTest extends CommittedIntegrationTest {
         book(otherPatient, booking(null, doctor.getSystemId(), clinicDay(2, 10, 30), "IN_PERSON"));
     }
 
-    @Test
-    void twoParallelBookingsOfOneSlotGiveExactlyOne201() throws Exception {
+    @ParameterizedTest(name = "{0} competing requests for one slot")
+    @ValueSource(ints = {2, 12})
+    void competingBookingsOfOneSlotGiveExactlyOne201(int requests) throws Exception {
         LocalDateTime at = clinicDay(3, 9, 0);
+        CountDownLatch ready = new CountDownLatch(requests);
         CountDownLatch start = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ExecutorService pool = Executors.newFixedThreadPool(requests);
         try {
             List<Future<Integer>> results = new ArrayList<>();
-            for (User who : List.of(patient, otherPatient)) {
+            for (int i = 0; i < requests; i++) {
+                User who = i % 2 == 0 ? patient : otherPatient;
                 Callable<Integer> task = () -> {
-                    start.await(5, TimeUnit.SECONDS);
+                    ready.countDown();
+                    assertTrue(start.await(10, TimeUnit.SECONDS), "the competing requests must start together");
                     return status(doPost(BASE, who, booking(null, doctor.getSystemId(), at, "IN_PERSON")));
                 };
                 results.add(pool.submit(task));
             }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "all competing workers must be ready");
             start.countDown();
             List<Integer> statuses = new ArrayList<>();
             for (Future<Integer> f : results) {
                 statuses.add(f.get(30, TimeUnit.SECONDS));
             }
-            statuses.sort(Integer::compareTo);
-            assertEquals(List.of(201, 409), statuses);
+            assertEquals(1L, statuses.stream().filter(code -> code == 201).count(), statuses.toString());
+            assertEquals(requests - 1L, statuses.stream().filter(code -> code == 409).count(), statuses.toString());
         } finally {
             pool.shutdownNow();
         }
@@ -375,6 +382,32 @@ class AppointmentReleaseGateTest extends CommittedIntegrationTest {
 
         assertError(doPostWithHeaders(BASE, patient, fixed, Map.of("Idempotency-Key", "short")), 400,
                 "Idempotency-Key must be 8 to 64 characters: letters, digits, '_' or '-'");
+    }
+
+    @Test
+    void idempotencyKeyRejectsAnotherPatientDoctorOrStartTime() throws Exception {
+        grantAccess(caregiver, patient, a -> a.setCanScheduleAppointments(true));
+        grantAccess(caregiver, otherPatient, a -> a.setCanScheduleAppointments(true));
+        Map<String, String> headers = Map.of("Idempotency-Key", "book-another-target");
+        LocalDateTime start = clinicDay(2, 10, 0);
+        String patientId = patient.getSystemId();
+        String doctorId = doctor.getSystemId();
+
+        MvcResult first = doPostWithHeaders(BASE, caregiver, booking(patientId, doctorId, start, "IN_PERSON"), headers);
+        assertEquals(201, status(first), text(first));
+        MvcResult sameMinute = doPostWithHeaders(BASE, caregiver,
+                booking(patientId, doctorId, start.plusSeconds(30), "IN_PERSON"), headers);
+        assertEquals(200, status(sameMinute), text(sameMinute));
+        assertEquals(json(first).path("appointmentId").asInt(), json(sameMinute).path("appointmentId").asInt());
+
+        for (Map<String, Object> mismatch : List.of(
+                booking(otherPatient.getSystemId(), doctorId, start, "IN_PERSON"),
+                booking(patientId, otherDoctor.getSystemId(), start, "IN_PERSON"),
+                booking(patientId, doctorId, start.plusHours(1), "IN_PERSON"))) {
+            MvcResult conflict = doPostWithHeaders(BASE, caregiver, mismatch, headers);
+            assertEquals(409, status(conflict), text(conflict));
+        }
+        assertEquals(1L, appointmentRepository.count());
     }
 
     @Test

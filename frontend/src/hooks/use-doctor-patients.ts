@@ -339,7 +339,7 @@ interface State {
 }
 
 // GET /api/doctors/patients → DoctorPatientResponse[] (camelCase)
-function toDoctorPatient(p: any): DoctorPatient {
+export function toDoctorPatient(p: any): DoctorPatient {
   const first = p.firstName ?? '';
   const last  = p.lastName  ?? '';
   const lastVisit = p.lastVisitAt ?? p.lastAppointmentDate ?? null;

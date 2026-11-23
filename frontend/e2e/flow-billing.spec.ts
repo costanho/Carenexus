@@ -140,7 +140,7 @@ test.describe('flow: invoices, online payment and insurance claims', () => {
       claim = await response.json();
       expect(claim.status).toBe('SUBMITTED');
       expect(Number(claim.claimAmount)).toBe(Number(invoice.outstanding));
-      await expect(p.page.getByText(`Claim ${claim.claimNo} was submitted to ${insurer}. You can follow it under Insurance claims.`)).toBeVisible();
+      await expect(p.page.getByText(`Claim ${claim.claimNo} was submitted for review. You can follow it under Insurance claims.`)).toBeVisible();
     });
 
     await test.step('the administrator starts the review and approves the claim in full', async () => {
@@ -172,6 +172,31 @@ test.describe('flow: invoices, online payment and insurance claims', () => {
       await waitForNotifications(patientApi, n => n.title === 'Insurance claim approved' && n.actionUrl === patientLink,
         `claim ${claim.claimNo} approved`);
     });
+  });
+
+  test('manual billing keeps invoice and claims access without offering online payment', async ({ browser }) => {
+    const visit = await invoicedVisit('manual billing', 30);
+    visits.push(visit);
+    const { invoice } = visit;
+    const p = await flowPage(browser, patient);
+    pages.push(p);
+    await p.page.route('**/api/billing/config', route => route.fulfill({
+      json: {
+        provider: 'manual', liveGateway: false, supportedMethods: [],
+        onlineMethods: [], currency: invoice.currency, simulationEnabled: false,
+      },
+    }));
+
+    await openSectionAt(p.page, 'patient', 'billing', { id: invoice.invoiceId }, PATIENT_BILLING);
+    await expect(p.page.getByText('Contact your clinic to pay. The clinic records payments it receives.')).toBeVisible();
+    await expect(p.page.getByRole('button', { name: new RegExp(`^Pay invoice ${invoice.invoiceNo}, `) })).toHaveCount(0);
+    await expect(p.page.getByRole('button', { name: `Submit an insurance claim for invoice ${invoice.invoiceNo}` })).toBeVisible();
+
+    await openSectionAt(p.page, 'patient', 'billing', { tab: 'methods' }, PATIENT_BILLING);
+    await p.page.getByRole('button', { name: 'Add payment method' }).first().click();
+    const dialog = p.page.getByRole('dialog', { name: 'Add payment method' });
+    await expect(dialog.getByLabel('Type', { exact: true })).toHaveValue('INSURANCE');
+    await expect(dialog.getByRole('option')).toHaveCount(1);
   });
 
   test('a caregiver without the billing permission sees the no-access state and the API refuses', async ({ browser }) => {

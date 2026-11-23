@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { apiError, rateLimitMessage, type ApiError } from '@/lib/api/errors';
+import { disableDevicePush } from '@/lib/notifications/device-push';
 import { api } from './auth.interceptor';
 import { emitSignedOut } from './auth.events';
 import { clearAuth, getRefreshToken, getUser, saveSessionFlags, saveTokens, saveUser } from './auth.storage';
@@ -313,6 +314,8 @@ export function signInFailure(err: unknown): SignInFailure {
 
 /** Revokes this device's refresh token server-side, then clears local auth. */
 export async function logout(): Promise<void> {
+  // A failed device unregister still permits signing out. Retain the secure record so that account can retry.
+  await disableDevicePush().catch(() => {});
   try {
     const refreshToken = await getRefreshToken();
     await api.post('/api/auth/logout', refreshToken ? { refreshToken } : {});

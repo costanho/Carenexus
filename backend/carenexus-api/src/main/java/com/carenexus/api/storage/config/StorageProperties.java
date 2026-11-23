@@ -11,9 +11,9 @@ import java.util.Locale;
  * overrides.
  *
  * <pre>
- * carenexus.storage.provider  = local    files under local-dir
+ * carenexus.storage.provider  = local | s3
  * carenexus.storage.local-dir = ${java.io.tmpdir}/carenexus-storage
- * carenexus.storage.scanner   = local    file-signature type detection + EICAR test string
+ * carenexus.storage.scanner   = local | clamav
  * </pre>
  */
 @Getter
@@ -31,6 +31,30 @@ public class StorageProperties {
 
     /** Scanner provider id. */
     private String scanner = LOCAL;
+
+    private ClamAv clamav = new ClamAv();
+    private S3 s3 = new S3();
+
+    @Getter
+    @Setter
+    public static class S3 {
+        private String bucket;
+        private String region;
+        private String endpoint;
+        private boolean pathStyle;
+        private String kmsKeyId;
+        private String spoolDir = System.getProperty("java.io.tmpdir");
+    }
+
+    @Getter
+    @Setter
+    public static class ClamAv {
+        private String host = "127.0.0.1";
+        private int port = 3_310;
+        private boolean tls;
+        private int timeoutMs = 10_000;
+        private int maxBytes = 10 * 1024 * 1024;
+    }
 
     public String providerId() {
         return normalize(provider);

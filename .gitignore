@@ -6,6 +6,7 @@ node_modules/
 # Expo
 .expo/
 dist/
+/frontend/native-dist/
 web-build/
 expo-env.d.ts
 
@@ -79,6 +80,8 @@ build/
 # Project specific
 example
 *.md
+!/AGENTS.md
+!/implementation.md
 erd-output/
 # Communications contract, release notes and runbooks are tracked (overrides *.md above)
 !docs/communications/
@@ -103,5 +106,6 @@ erd-output/
 !docs/reviews/**
 !docs/compliance/
 !docs/compliance/**
+!/docs/operations/release-runbook.md
 !TODO.md
 !backend/carenexus-api/src/main/resources/db/seed/README.md

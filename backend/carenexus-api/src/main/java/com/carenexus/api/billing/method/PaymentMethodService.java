@@ -1,5 +1,7 @@
 package com.carenexus.api.billing.method;
 
+import com.carenexus.api.billing.config.BillingProperties;
+
 import com.carenexus.api.billing.method.dto.CreatePaymentMethodRequest;
 import com.carenexus.api.billing.method.dto.PaymentMethodResponse;
 import com.carenexus.api.billing.model.PaymentMethod;
@@ -72,6 +74,7 @@ public class PaymentMethodService {
     private final AuthorizationService authorizationService;
     private final AuditService auditService;
     private final Clock clock;
+    private final BillingProperties billingProperties;
 
     // =====================================================================================================
     // READS
@@ -116,6 +119,10 @@ public class PaymentMethodService {
     public PaymentMethodResponse create(CreatePaymentMethodRequest request) {
         authorizationService.requireRole(AuthorizationService.PATIENT);
         String owner = authorizationService.currentSystemId();
+        if (BillingProperties.PROVIDER_MANUAL.equals(billingProperties.getProvider())
+                && !PaymentMethod.TYPE_INSURANCE.equalsIgnoreCase(request.getType())) {
+            throw new BadRequestException("Only insurance policies can be saved when the clinic records payments manually");
+        }
         PaymentMethod candidate = buildCandidate(owner, request);
 
         paymentMethodRepository.lockOwner(owner);

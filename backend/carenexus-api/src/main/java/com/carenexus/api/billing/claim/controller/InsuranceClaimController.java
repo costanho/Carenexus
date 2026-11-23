@@ -72,7 +72,8 @@ public class InsuranceClaimController {
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody SubmitClaimRequest request) {
         IdempotentResult<InsuranceClaimResponse> result = idempotencyService.execute(SUBMIT_SCOPE, idempotencyKey,
-                InsuranceClaimResponse.class, () -> claimService.submit(invoiceId, request));
+                InsuranceClaimResponse.class, () -> claimService.submit(invoiceId, request),
+                stored -> claimService.authorizeSubmissionReplay(invoiceId, stored));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

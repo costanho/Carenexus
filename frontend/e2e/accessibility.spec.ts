@@ -52,13 +52,13 @@ async function expectNoPageOverflow(page: Page, screen: string) {
   expect.soft(await pageOverflow(page), `${screen}: content past the right edge at 375 px`).toEqual([]);
 }
 
-/** Presses Tab until `target` has focus (bounded), so the test proves it is reachable by keyboard. */
-async function tabTo(page: Page, isTarget: () => Promise<boolean>, what: string, max = 80) {
-  for (let i = 0; i < max; i++) {
+/** Moves keyboard focus until the target is reached or the search limit is hit. */
+async function tabTo(page: Page, isTarget: () => Promise<boolean>, what: string, key = 'Tab') {
+  for (let i = 0; i < 80; i++) {
     if (await isTarget()) return;
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(key);
   }
-  throw new Error(`${what} is not reachable with the Tab key`);
+  throw new Error(`${what} is not reachable with ${key}`);
 }
 
 const focusedLabel = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? '');
@@ -292,6 +292,80 @@ async function checkAccountPage(page: Page, path: string, heading: string | RegE
   await expectNoSeriousViolations(page, `${screen}${phone ? ' (375 px)' : ''}`);
 }
 
+test('public sign-in role selection supports keyboard navigation and pressed contrast', async ({ page }) => {
+  for (const viewport of [PHONE, DESKTOP]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/auth/login/web/login-web');
+    const patient = page.getByRole('radio', { name: 'Patient', exact: true });
+    const doctor = page.getByRole('radio', { name: 'Doctor', exact: true });
+    const carer = page.getByRole('radio', { name: 'Proxy / Carer', exact: true });
+    await expect(patient).toHaveAttribute('aria-checked', 'true');
+    await tabTo(page, async () => (await focusedLabel(page)) === 'Patient', 'the selected Patient role');
+
+    await page.keyboard.press('ArrowLeft');
+    expect.soft(await carer.getAttribute('aria-checked')).toBe('true');
+    expect.soft(await focusedLabel(page)).toBe('Proxy / Carer');
+    await page.keyboard.press('ArrowDown');
+    expect.soft(await patient.getAttribute('aria-checked')).toBe('true');
+    expect.soft(await focusedLabel(page)).toBe('Patient');
+    await doctor.focus();
+    await page.keyboard.press('Space');
+    expect.soft(await doctor.getAttribute('aria-checked')).toBe('true');
+    await patient.focus();
+    await page.keyboard.press('Enter');
+    await expect(patient).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('ArrowRight');
+    await expect(doctor).toHaveAttribute('aria-checked', 'true');
+    await expect(doctor).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(patient).toHaveAttribute('aria-checked', 'true');
+    await expect(patient).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Tab');
+    await expect.soft(page.getByLabel('Email address', { exact: true })).toBeFocused({ timeout: 1_000 });
+
+    const bounds = await doctor.boundingBox();
+    if (!bounds) throw new Error('The Doctor role is not visible');
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    try {
+      await expectNoSeriousViolations(page, 'pressed Doctor role at ' + viewport.width + ' px');
+    } finally {
+      await page.mouse.up();
+    }
+  }
+});
+
+test('public registration role selection supports keyboard navigation and pressed contrast', async ({ page }) => {
+  for (const viewport of [PHONE, DESKTOP]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/auth/register/web/register-web');
+    const patient = page.getByRole('radio', { name: /^Patient,/ });
+    const doctor = page.getByRole('radio', { name: /^Doctor,/ });
+    await expect(patient).toHaveAttribute('aria-checked', 'true');
+    await patient.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(doctor).toHaveAttribute('aria-checked', 'true');
+    await expect(doctor).toBeFocused();
+    await patient.focus();
+    await page.keyboard.press('Space');
+    await expect(patient).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Tab');
+    await expect(page.getByLabel('First Name', { exact: true })).toBeFocused();
+
+    await doctor.click();
+    const bounds = await doctor.boundingBox();
+    if (!bounds) throw new Error('The Doctor role is not visible');
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    try {
+      await expectNoSeriousViolations(page, 'pressed registration Doctor role at ' + viewport.width + ' px');
+    } finally {
+      await page.mouse.up();
+    }
+  }
+});
+
 test.describe('accessibility', () => {
   let api: Clients;
   const pages: UserPage[] = [];
@@ -316,9 +390,8 @@ test.describe('accessibility', () => {
       await expectNoSeriousViolations(page, 'sign in');
 
       await page.locator('body').click({ position: { x: 1, y: 1 } });
-      await tabTo(page, async () => (await focusedLabel(page)) === 'Doctor', 'the Doctor role');
-      // react-native-web activates role="radio" pressables with Enter only (Space works for
-      // button roles only); Enter is what keyboard users can rely on here.
+      await tabTo(page, async () => (await focusedLabel(page)) === 'Patient', 'the selected Patient role');
+      await page.keyboard.press('ArrowRight');
       await page.keyboard.press('Enter');
       await expect(page.getByRole('radio', { name: 'Doctor', exact: true })).toHaveAttribute('aria-checked', 'true');
       await expect(page.getByRole('radio', { name: 'Patient', exact: true })).toHaveAttribute('aria-checked', 'false');
@@ -495,7 +568,7 @@ test.describe('accessibility', () => {
 
   // ── Messages, calls, caregiver access ─────────────────────────────────────
 
-  test('messages screen: axe, keyboard-only send, 375 px', async ({ browser }) => {
+  test('messages screen: axe, keyboard-only send, 375 px', async ({ browser, browserName }) => {
     const thread = await privateThreadThomasJames(api.thomas);
     await markThreadRead(api.thomas, thread.threadId);
     const patient = await newUserPage(browser, THOMAS);
@@ -505,13 +578,15 @@ test.describe('accessibility', () => {
     await openMessages(page);
     await expectNoSeriousViolations(page, 'messages (list)');
 
-    // Keyboard only: Tab to the thread, open it with Enter, Tab to the composer, type, Enter sends.
+    // Option-Tab includes buttons in macOS WebKit's default keyboard navigation.
+    const nextControl = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+    // Open the thread and send through the composer using the keyboard.
     await page.locator('body').click({ position: { x: 1, y: 1 } });
     const rowName = new RegExp(`^${escapeRe(LABELS.doctor)}, .*, Private, `);
-    await tabTo(page, async () => rowName.test(await focusedLabel(page)), 'the private thread row');
+    await tabTo(page, async () => rowName.test(await focusedLabel(page)), 'the private thread row', nextControl);
     await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { name: LABELS.doctor, exact: true })).toBeVisible();
-    await tabTo(page, async () => (await focusedLabel(page)) === 'Message', 'the message box');
+    await tabTo(page, async () => (await focusedLabel(page)) === 'Message', 'the message box', nextControl);
     const body = `Sent with the keyboard only ${runTag()}`;
     await page.keyboard.type(body);
     await page.keyboard.press('Enter');
@@ -523,7 +598,7 @@ test.describe('accessibility', () => {
     // turns disabled once the box is empty, which used to drop focus to the page body).
     const body2 = `Sent with the Send button ${runTag()}`;
     await page.keyboard.type(body2);
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(nextControl);
     expect(await focusedLabel(page)).toBe('Send message');
     await page.keyboard.press('Enter');
     await expect(page.getByText(body2, { exact: true })).toBeVisible();
@@ -649,7 +724,7 @@ test.describe('accessibility', () => {
 /** At phone width the sidebar sits behind a menu button. */
 async function openSectionNarrow(page: Page, label: string) {
   const menu = page.getByRole('button', { name: /^(Open menu|Menu|Open navigation)$/ });
-  if (await menu.count()) await menu.first().click();
+  await menu.first().click();
   await navButton(page, label).click();
 }
 

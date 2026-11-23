@@ -26,6 +26,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +87,17 @@ public class OutboundMessageWorkerTest extends CommittedIntegrationTest {
 
     private Integer queueEmail() {
         return outbound.queueEmail("thomas@example.com", patient.getSystemId(), "delivery-test", MODEL, null);
+    }
+
+    private Integer queueNotification(String channel, String address, LocalDateTime expiresAt) {
+        Integer notificationId = jdbc.queryForObject("""
+                INSERT INTO notifications (system_id, type, title, message, priority, category, is_read, created_at, expires_at)
+                VALUES (?, 'APPOINTMENT', 'Appointment booked', 'Synthetic notification', 'NORMAL',
+                        'APPOINTMENT_CHANGE', FALSE, now(), ?)
+                RETURNING notification_id
+                """, Integer.class, patient.getSystemId(), expiresAt);
+        return outbound.queue(new OutboundRequest(channel, address, patient.getSystemId(), null, null,
+                "Appointment booked", "Synthetic notification", null, null, notificationId, null));
     }
 
     private void registerDevice(String systemId, String platform, String token, Instant lastSeen) {
@@ -185,6 +197,66 @@ public class OutboundMessageWorkerTest extends CommittedIntegrationTest {
         assertEquals(OutboundMessage.SENT, row(id).getStatus());
         assertEquals("push-" + id, row(id).getProviderMessageId());
         assertEquals(1.0, counted("PUSH", "sent"));
+    }
+
+    @Test
+    void notificationQueuedForAnEarlierContactAddressIsNeverDelivered() {
+        String oldPhone = "+263771234567";
+        jdbc.update("UPDATE users SET phone = ? WHERE system_id = ?", oldPhone, patient.getSystemId());
+        Integer mail = queueNotification(DeliveryChannel.EMAIL, patient.getEmail(), null);
+        Integer text = queueNotification(DeliveryChannel.SMS, oldPhone, null);
+        Integer accountMail = queueEmail();
+
+        jdbc.update("UPDATE users SET email = ?, phone = ? WHERE system_id = ?",
+                "new-address@example.test", "+263771234568", patient.getSystemId());
+        Integer currentMail = queueNotification(DeliveryChannel.EMAIL, "new-address@example.test", null);
+
+        assertEquals(4, scripted.sweepOnce());
+        assertEquals(OutboundMessage.SKIPPED, row(mail).getStatus());
+        assertEquals(OutboundMessage.SKIPPED, row(text).getStatus());
+        assertTrue(sms.sent.isEmpty());
+        assertEquals(OutboundMessage.SENT, row(accountMail).getStatus());
+        assertEquals(OutboundMessage.SENT, row(currentMail).getStatus());
+        assertEquals(List.of("thomas@example.com", "new-address@example.test"),
+                email.sent.stream().map(EmailMessage::to).toList());
+        assertEquals(1.0, counted("EMAIL", "skipped"));
+        assertEquals(1.0, counted("SMS", "skipped"));
+    }
+
+    @Test
+    void notificationOptOutTakesEffectBeforeARetryAndBeforePushDelivery() {
+        email.script.failNext(new DeliveryException("Provider timeout", true));
+        Integer mail = queueNotification(DeliveryChannel.EMAIL, patient.getEmail(), null);
+        assertEquals(1, scripted.sweepOnce());
+        assertEquals(OutboundMessage.PENDING, row(mail).getStatus());
+
+        registerDevice(patient.getSystemId(), "ANDROID", "recording-device", Instant.now());
+        Integer queuedPush = queueNotification(DeliveryChannel.PUSH, null, null);
+        jdbc.update("""
+                INSERT INTO user_settings (system_id, email_notifications, push_notifications) VALUES (?, FALSE, FALSE)
+                ON CONFLICT (system_id) DO UPDATE SET email_notifications = FALSE, push_notifications = FALSE
+                """, patient.getSystemId());
+        clock.advance(Duration.ofSeconds(30));
+
+        assertEquals(2, scripted.sweepOnce());
+        assertEquals(OutboundMessage.SKIPPED, row(mail).getStatus());
+        assertEquals(1, email.attempts.size());
+        assertEquals(OutboundMessage.SKIPPED, row(queuedPush).getStatus());
+        assertTrue(push.sent.isEmpty());
+    }
+
+    @Test
+    void expiredNotificationsAndNotificationsForClosedAccountsAreSkipped() {
+        Integer expired = queueNotification(DeliveryChannel.EMAIL, patient.getEmail(), LocalDateTime.now(clock));
+        assertEquals(1, scripted.sweepOnce());
+        assertEquals(OutboundMessage.SKIPPED, row(expired).getStatus());
+
+        Integer closed = queueNotification(DeliveryChannel.EMAIL, patient.getEmail(), null);
+        jdbc.update("UPDATE users SET closed_at = now(), is_active = FALSE WHERE system_id = ?", patient.getSystemId());
+
+        assertEquals(1, scripted.sweepOnce());
+        assertEquals(OutboundMessage.SKIPPED, row(closed).getStatus());
+        assertTrue(email.attempts.isEmpty());
     }
 
     // ==================== RETRY, BACKOFF, FAILED ====================

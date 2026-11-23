@@ -63,6 +63,35 @@ public class PushDeviceController {
                 .body(registration.device());
     }
 
+    @PostMapping("/unregister")
+    @Operation(summary = "Remove the caller's device without putting the token in the request URL",
+            description = "Any signed-in user can remove their own device. The request body keeps the token out of URL logs.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "The token was removed"),
+            @ApiResponse(responseCode = "400", description = "Malformed body or invalid token",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "401", description = "Missing, invalid or expired access token",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "404", description = "The token is not registered to the caller",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "415", description = "The body is not application/json",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
+    })
+    public ResponseEntity<Void> unregister(@Valid @RequestBody UnregisterRequest request) {
+        pushDeviceService.remove(request.token());
+        return ResponseEntity.noContent().build();
+    }
+
+    public record UnregisterRequest(
+            @jakarta.validation.constraints.NotNull
+            @jakarta.validation.constraints.Pattern(regexp = RegisterPushDeviceRequest.TOKEN_PATTERN)
+            String token) {
+        @Override
+        public String toString() {
+            return "UnregisterRequest";
+        }
+    }
+
     @DeleteMapping("/{token}")
     @Operation(summary = "Remove one of the caller's push device tokens",
             description = "Any signed-in user, for their own devices; call it on sign-out. The row is deleted. A token "

@@ -1,132 +1,56 @@
-# What remains
+# CareNexus launch checklist
 
-The web app and the API are feature-complete for launch scope. Every outside service sits behind an interface with a
-working local implementation (README, "What is local and what needs a real provider"). What is left is listed here:
-real provider adapters, infrastructure, legal and clinical review, and the native app phase. Nothing below needs a
-schema change unless it says so; the next free migration is V71.
+**Public launch decision — hold.** Audit date is 20 November 2026. The implementation branch builds on the web/API and mobile candidate at `94eb58e`. It contains the launch-scope work from PR #7 and the staging changes from PR #10. The deployed release and its operating controls still need acceptance. See [implementation.md](implementation.md) for the completed-work review, evidence, and execution order.
 
-## 1. Real provider adapters
+**Working scope.** Start with the patient, doctor, caregiver and administrator web roles. The October launch checklist is the baseline. Any change to required features needs a recorded scope decision and corresponding API, UI, support and launch-copy updates. Suggested owners below are roles for the team to assign.
 
-Each adapter is a new class implementing the interface, plus a branch or bean in the seam's configuration class with
-its own provider id and properties. Until each one exists, a production start needs
-`CARENEXUS_ALLOW_LOCAL_PROVIDERS=true` for that seam (or the seam set to `disabled` where that is allowed).
+## Implementation progress
 
-| Seam | Implement | Wire in | Notes |
-|---|---|---|---|
-| Email | `delivery.email.EmailSender` (SMTP or SES) | `delivery.config.DeliveryConfig` (`carenexus.delivery.email.provider`) | Templates in `resources/messages/*.txt` are plain text with a `Subject:` line; links use `CARENEXUS_WEB_BASE_URL`. Map provider errors to `DeliveryException(retryable)`. |
-| SMS | `delivery.sms.SmsSender` (Twilio or Africa's Talking) | `DeliveryConfig` (`carenexus.delivery.sms.provider`) | Bodies never carry clinical values except dose reminders, which name the medication (not the dose); confirm that is acceptable for SMS. |
-| Push | `delivery.push.PushSender` (Expo push or FCM) | `DeliveryConfig` (`carenexus.delivery.push.provider`) | Devices register with `POST /api/notifications/devices`; no client registers a token yet (native and web-push work). |
-| Object storage | `storage.FileStorage` (S3-compatible, `signedUrl` support) | `storage.config.StorageConfig` (`carenexus.storage.provider`) | Until then use a persistent, backed-up `STORAGE_LOCAL_DIR`. |
-| File scanning | `storage.FileScanner` (ClamAV or a cloud scanner) | `StorageConfig` (`carenexus.storage.scanner`) | Keep the magic-byte type allow-list in front of the virus scan. |
-| Payment gateway | `billing.provider.PaymentGateway` (M-PESA Daraja, card processor) | `billing.config.BillingGatewayConfig` (`carenexus.billing.provider`) | Webhook route `POST /api/integrations/payments/{provider}/webhook` already verifies, dedupes and applies events; see docs/billing/CONTRACT.md section 12. |
-| Insurance claims | `billing.provider.InsuranceClaimProvider` | `billing.config.BillingClaimsConfig` (`carenexus.billing.claims-provider`) | Today an administrator moves each claim. |
-| Risk detection | `ai.provider.RiskDetectionProvider` (validated model) | `ai.detection.config.AiDetectionConfig` (`carenexus.ai.provider`) | `rules-v1` is deterministic; screenings run on a bounded pool with `AI_ASSESSMENT_TIMEOUT_MS`. |
-| Medication interactions | `ai.interaction.MedicationInteractionChecker` (drug-interaction database) | `ai.generator.config.AiGeneratorConfig` (`carenexus.ai.interaction-provider`) | The static table and `disabled` both count as local, so production needs `CARENEXUS_ALLOW_LOCAL_PROVIDERS=true` until this exists. |
-| Licence registry | `admin.clinician.provider.LicenseRegistryClient` (medical council registry) | `admin.clinician.config.LicenseRegistryConfig` (`carenexus.auth.licence-registry`) | Today every licence goes to manual review in the clinician queue. |
-| Human verification | `auth.provider.HumanVerification` (captcha) | `auth.config.HumanVerificationConfig` (`carenexus.auth.human-verification`) | The API already accepts `humanVerificationToken` on registration and forgot-password; the web forms need the widget. |
-| Wearables | `health.provider.WearableConnector` | `health.config.HealthConfig` (`carenexus.health.wearables.provider`) | Readings must enter through `HealthMetricIngestService.ingest(...)`. |
-| Terminology | `terminology.provider.TerminologyProvider` (full ICD-10 service) | `terminology.config.TerminologyConfig` | Optional: the bundled subset is accepted in production; codes outside it are stored as unverified. |
-| Rate-limit store | `common.ratelimit.RateLimiter` (Redis) | `common.ratelimit.RateLimitConfig` (`carenexus.rate-limit.store`) | Needed once more than one API instance runs; the memory store counts per instance. |
+The checkboxes below track release acceptance. See the [implementation status](implementation.md#launch-implementation-progress) for code and tests already completed and the production evidence remaining.
 
-## 2. Infrastructure
+Use the [release and recovery runbook](docs/operations/release-runbook.md) to record rollout, recovery, monitoring and pilot evidence. See the [23 November parallel verification pass](implementation.md#23-november-2026-parallel-verification) and [production hardening and hosted acceptance](implementation.md#production-hardening-and-hosted-acceptance) for the latest evidence and remaining environment checks.
 
-- Production hosting for the API (no Spring profile, `CARENEXUS_ENVIRONMENT=production`), managed PostgreSQL 16 with
-  TLS, automated backups and a tested restore, and a secrets store for `JWT_SECRET`, `AUTH_MFA_ENCRYPTION_KEY`, the
-  database password, the LiveKit keys and the provider credentials (README, "What staging and production must set").
-- Web hosting: build `frontend/Dockerfile` per environment (`EXPO_PUBLIC_API_URL`) or put the export on a CDN with
-  the same SPA fallback and headers (`frontend/docker/`). TLS and HSTS at the edge. Replace `'unsafe-inline'` in the
-  CSP `script-src` with hashes once the export is pinned.
-- LiveKit Cloud projects for staging and production, the signed webhook, usage alerts, and the Cloud staging proofs
-  listed in docs/communications/README.md section 3 (removal during a live call, revocation cutoff, removal failure
-  handling, signed webhooks, cleanup jobs, usage alerts).
-- Monitoring: scrape `/actuator/prometheus` with an administrator token; alert on health, `carenexus.jobs.runs`
-  failures, FAILED outbound messages, payments stuck in PENDING and call sessions stuck in PREPARING or FAILED; ship
-  logs (they carry `req=` and `user=`).
-- A shared rate-limit store and object storage before running more than one API instance (section 1).
-- The docker stack keeps uploaded files in the API container's temporary directory; a named volume needs the API
-  image to create the storage directory owned by its runtime user.
-- `AUTH_MFA_ENCRYPTION_KEY` cannot be rotated in place (no re-encryption tool); plan one before the first rotation.
-- CI: add a `GITLEAKS_LICENSE` secret if the repository moves to an organization; the end-to-end jobs need
-  `RATE_LIMIT_ENABLED=false` in their generated `.env`.
-- First production start: create the first administrator with `CARENEXUS_BOOTSTRAP_ADMIN_*`, then remove the
-  variables and enrol two-factor authentication.
+## P0 Release baseline and scope
 
-## 3. Legal and clinical review
+- [ ] **L01 Integrate and tag one release candidate** · Engineering. Review the implementation branch with the PR #7 and PR #10 changes from `94eb58e`. Current `origin/main` adds ancestry and carries no source delta from the common base. Verify expected doctor dashboard behavior in hosted QA. Record the integrated SHA and CI run, and build immutable web and API artifacts from it. Keep the separate image-diagnosis branch outside this release.
+- [ ] **L02 Approve the first launch market and feature list** · Product, clinical, legal. Record eligible users and clinicians, clinic time zone, currency, fees and payment/claims workflow, support hours, languages as needed, and an explicit decision on video, documents, notifications by channel, managed dependents and rule-based alerts. Decide whether public iOS and Android are part of the first launch. Verify booking time conversion end to end and configure currency and fees for the approved market.
+- [ ] **L03 Publish approved terms, privacy notice and consent flows** · Legal/privacy, product. Replace the V29 placeholders. Approve the health-data and, if applicable, telehealth consent model, withdrawal, and guardian authority process. Verify the configurable server-side acceptance gate and its behavior with old clients. Document the processor, hosting and transfer decisions for the approved markets, and verify retention, exports, corrections, access requests and account closure in a timed exercise.
 
-- Terms of service and privacy notice: the V29 texts are placeholders marked "pending legal review". Publish
-  reviewed versions in the admin **Legal documents** section; users accept them at their next web sign-in.
-- Regulatory assessment for each launch market (data protection, health records, telemedicine). Nothing is
-  certified; docs, UI copy and API messages must not claim compliance, end-to-end encryption, emergency monitoring
-  or response times.
-- Retention periods (README, "Retention policy") and the data export and account closure flows: confirm with the
-  legal review; clinical records and the audit log are kept indefinitely today.
-- Caregivers attest guardianship of managed dependents; nobody verifies legal authority. Decide whether launch
-  needs verification.
-- Clinical safety review of the rule-based parts: vital-sign reference ranges (`carenexus.health.ranges.*`), the
-  `rules-v1` risk rules, the static medication-interaction table, the anomaly and missed-dose thresholds, and the
-  ICD-10 subset.
-- Decided and not planned: changing an account's role (README, "Documented decisions").
+## P0 Product and provider gaps
 
-## 4. Native app phase
+- [ ] **L04 Enable production email and recoverable accounts** · API, operations. Configure the authenticated SMTP sender. Verify real inbox delivery for verification, resend, email change, password recovery and supported invitations. Verify the production email requirement, enrollment, session rotation, logout, account disablement and administrator MFA/recovery journeys.
+- [ ] **L05 Verify production provider controls** · API, security. Approve the provider for each enabled capability, including any manual operation. Verify deployed startup refuses test billing, local mail, development credentials and inappropriate storage or scanning. Confirm deferred capabilities have reachable-API controls as well as appropriate web navigation and copy.
+- [ ] **L06 Secure file and export handling** · API, infrastructure, privacy. Configure S3 or an approved private mounted volume, encrypt it, and prove backup and restore for retained uploads and generated exports. Configure ClamAV where uploads are offered. Verify size/type limits, malware rejection, revocation, scoped downloads, expiry, purge, recovery and provider failure handling.
+- [ ] **L07 Release invoicing and claims in an approved mode** · Product, billing, API. Verify fee and currency configuration, invoice creation, offline settlement, reconciliation and admin claim transitions. Decide whether manual claims meet the approved scope. Separate production manual workflows from test controls and pending simulated card/M-PESA flows. Live gateway integration remains deferred under the supplied plan.
+- [ ] **L08 Validate video or defer it explicitly** · Product, infrastructure, QA. If offered, run signed webhooks, join/reconnect, caregiver removal and revocation cutoff, provider timeout/failure and cleanup, usage alerts and supported browsers on the actual LiveKit Cloud project. If deferred, exercise the existing availability gate for booking and safely handle existing appointments and public links.
+- [ ] **L09 Approve reminder delivery and clinical escalation** · Clinical, product, QA. Test appointment, medication, lab follow-up and care-plan reminders against preferences, quiet hours, duplicate delivery and provider outages. Confirm which channels are offered. Sign off critical lab/imaging notification, clinician acknowledgment and follow-up, urgent messaging guidance and unmonitored-hours wording. Approve any enabled medical rules and thresholds, medication-interaction sources, and terminology behavior.
+- [ ] **L10 Resolve authorization and clinical-record policy findings** · API, security, clinical. Verify current permissions before replaying cached clinical responses or committing a delayed write. Define and test continued clinician access after a care-team change and access by operational administrators. Review legacy caregiver grants whose meaning changes, including billing, and obtain new consent where required. Decide how signed/completed records are amended, retain version history as required, and test scope, revocation, audit and data minimization across all four roles.
+- [ ] **L11 Prove enrollment and the cross-role patient journey** · Clinical operations, QA. Run the documented manual licence check with evidence, jurisdiction and expiry handling. Complete registration through booking, consultation, linked record, prescription, review of lab and imaging, notification, follow-up, consent and revocation. Exercise referrals, care plans, metrics, billing/claims and support with synthetic users and reload persisted results. Verify visible success, error and retry states.
 
-The plan changed the web app and the API only. Native screens (`frontend/src/components/mobile`,
-`frontend/src/app/**/mobile`) keep compiling and the API keeps serving the requests they send, but they do not
-use the new flows. Each known native runtime gap is listed with the deferred review findings
-(docs/reviews/PR-3-6-REVIEW.md and the plan's deferred mobile findings) that touch the same screens, so one native
-pass can close both.
+## P0 Data, infrastructure and independent release checks
 
-### 4.1 Sign-in, registration and account
+- [ ] **L12 Rehearse production migrations and recovery** · Data, infrastructure. Repeat fresh and V22 upgrade verification on representative sanitized data. Use the final candidate's Flyway validation and `scripts/check-release-schema.sql` to confirm history, constraints and indexes. Reconcile V49 conflicts if present and confirm V23 account and clinician verification backfills. Restore a backup and time recovery before approving rollout.
+- [ ] **L13 Stand up production infrastructure and secrets** · Infrastructure, security. Approve region, separate environments, domains, HTTPS renewal, CORS/CSP, restricted DB roles and TLS, encryption at rest and for backups, provider accounts, access controls and secrets ownership. Resolve the failed Vercel check according to the approved hosting setup. Rotate any historically exposed signing credentials in every environment that used them. Rehearse admin bootstrap removal, MFA recovery and secret rotation. Verify hosting policies using the exact deployed configuration.
+- [ ] **L14 Make release, rollback and continuity repeatable** · Infrastructure, data. Publish the rollout runbook, checks, versioned artifacts and approval flow. Rehearse application rollback with the migrated schema or the agreed forward recovery path. Set and measure recovery time, recovery point, downtime and support escalation targets.
+- [ ] **L15 Prove monitoring, backup and incident response** · Infrastructure, privacy, support. Configure protected metric scraping, redacted logs, alert routing and on-call coverage. Trigger representative alerts for availability, failed jobs, delivery, payments or calls in scope. Verify backup encryption, retention and restore. Run the incident and breach-notification exercise with named owners and contacts.
+- [ ] **L16 Validate load, rate limits and failure behavior** · Engineering, infrastructure. Capture expected launch traffic and peak booking/message concurrency. Load test affected queries, pagination, connection pools, file size and storage, proxy-aware rate limits and provider timeouts/retry/deduplication. Ensure a shared rate-limit store and shared storage are available if the chosen topology requires them.
+- [ ] **L17 Close CI and security acceptance** · Engineering, security. Confirm required check and review state on PR #7 and PR #10. On the integrated SHA run lint, typecheck, web export, Maven/Testcontainers, migration guard, Playwright, secrets and current dependency scans. Triage high and critical findings and commission a defensive review of authentication, authorization, consent, browser session storage and audit/log redaction.
+- [ ] **L18 Verify supported browsers and accessibility** · QA, product. Capture current Chromium, Firefox and WebKit results, along with keyboard, zoom/narrow viewport and manual screen-reader walkthroughs. Include authentication, scheduling, records, caregiver access, messaging and any video call or billing journey included at launch.
+- [ ] **L19 Run a controlled pilot and record go/no-go** · Release lead, product, clinical, legal/privacy, security, infrastructure and support. Approve the exact artifact SHA, accepted scope, sign-off evidence, stop criteria, communications and contingency plan. Roll out first to an approved pilot cohort and record support and clinical feedback. Proceed to public launch after the release owners accept the results and close the outstanding launch gates.
 
-| Native gap | Deferred findings on the same screens |
-|---|---|
-| No accept-terms screen. Native registration (`app/auth/register/mobile/register-mobile.tsx`) sends no legal versions; the server accepts that and sets `legalActionRequired`, but native ignores the flag, so a native-only user never accepts the terms. | - |
-| No verify-email screen. With `AUTH_REQUIRE_VERIFIED_EMAIL=true` (default outside development) native sign-in shows the server's `EMAIL_NOT_VERIFIED` message as an error and offers no resend. | - |
-| No forced-password-change screen. `mustChangePassword` (administrator-created accounts, invited managed dependents) is ignored on native. | - |
-| No MFA challenge or enrolment step. `login-mobile.tsx` stores tokens on every 200, so an account whose login returns an `MFA` or `MFA_SETUP` challenge sees "Login failed: no user data returned" and cannot sign in on native (administrators by default; any role listed in `AUTH_MFA_REQUIRED_ROLES`). | - |
-| Doctor registration sends no licence fields. The doctor stays PENDING until an administrator enters the licence in the clinician queue. | PR 3 item 8, `doctor-mobile-patients.tsx:204`: "N visits" and "Last" count every appointment (cancelled and future included) and sort by it; the backend now returns correct completed counts, the native labels still use the old fields. |
-| Administrators are signed out on native with "Administration is available on the web". | - |
-| Native logins send no device fields, so they never raise the "New sign-in" alert. | - |
+## Mobile release gates for iOS and Android
 
-### 4.2 Caregiver (proxy) screens
+The [mobile audit](implementation.md#ios-and-android-release-audit) covers the existing Expo app. Close these gates before public native distribution. If L02 selects a web-only first release, run this track alongside the web work and use it for a later mobile release decision.
 
-| Native gap | Deferred findings on the same screens |
-|---|---|
-| Add-dependent sends no `guardianAttested`. Dependents with sign-in details are still created; a managed dependent without credentials cannot be created from native (the server requires the attestation). | PR 3 item 14, `patient-proxy-mobile-add-dependent.tsx:328`: Copy password leaves the new password on the clipboard (not marked sensitive, never cleared, no feedback on failure). Deferred finding `patient-proxy-mobile-add-dependent.tsx:437`: an ambiguous failure on create; the API accepts `Idempotency-Key` on `POST /api/caregiver/dependents`, native does not send one. PR 3 item 13, `patient-proxy-dashboard-mobile.tsx:55`: Android hardware Back on step 2 or 3 of Add Loved One (or in a profile editor) discards everything typed. |
-| The health-profile save in `patient-proxy-mobile-profile.tsx:464-467` sends `healthStatus`, which only a related doctor or an administrator may set, so that save now answers 400. The personal-details save still works. | PR 3 item 15, `patient-proxy-mobile-profile.tsx:443`: a cleared phone is reported as saved although the server keeps the old number, and a failed follow-up GET reports a failed save. `:458`: gender and blood type are mandatory in the caregiver health editor. `:492`: a caregiver can cut their own access without confirmation. `:800` (PR 3 and PR 4 item 4.8): the access grid ignores FULL_ACCESS and shows raw flags (the backend now normalises flags on save). |
-| Medications and Documents & Results read the legacy array routes (`GET /api/prescriptions/patient/{id}`, `GET /api/lab-results/patient/{id}`), capped at 200 rows, newest first. | `patient-proxy-mobile-medications.tsx:230`: a dependent whose load failed is shown as having no medications. |
-| Booking uses a free-form time picker. Once a doctor saves weekly hours or time off, out-of-hours bookings answer 400 `DOCTOR_UNAVAILABLE` with a readable message instead of offering slots. | - |
-| Billing, reminders, care-plan editing, documents upload, referrals, health tracking entry, caregiver access requests and the consent history are web only. | - |
+- [ ] **M01 Approve supported mobile roles and workflows** · Product, clinical. Agree on patient, doctor and caregiver journeys, supported devices and OS versions, and which tasks stay in the browser. Provide tested handoffs for every supported web-only task exposed in the app, including administration and video if applicable.
+- [ ] **M02 Verify native account journeys** · Mobile, API, QA. Verify recovery, verification resend, MFA enrollment and recovery, email links, invitations, required terms and password changes, clinician licence submission and approval, app restart and sign-out on both platforms. Use L03/L04 production-style account settings.
+- [ ] **M03 Verify clinical data display and scheduling** · Mobile, clinical, QA. Check explicit result flags, effective prescription status, pagination and slot accuracy. Exercise clinic time near midnight, rescheduling, cancellation, medication status, critical results and restricted data with synthetic accounts.
+- [ ] **M04 Verify caregiver access and edits** · Mobile, API, clinical, QA. Exercise guardian attestation, retry-safe dependent creation, profile changes, permission and expiry display, and the browser handoffs for caregiver access and delegated booking. Revoke access while the app is foregrounded and backgrounded. Verify sign-out and account switching clear protected local data and handle any copied or issued credentials safely.
+- [ ] **M05 Verify messaging and notification behavior** · Mobile, API, QA. Verify drafts, retries, revocation, background/resume, unread state, action destinations and support conversations on both platforms. If push is included, prove registration, unregister, delivery receipts and generic lock-screen alerts using signed devices. If web video is included, verify the browser handoff and return to the app.
+- [ ] **M06 Configure reproducible signed builds** · Mobile release engineering. Replace placeholder identity with approved iOS and Android app identifiers, branding and link domains. Establish build numbering, signing ownership and the chosen build profiles. The configuration rejects missing or non-HTTPS release API origins. Use the [signed build procedure](docs/operations/release-runbook.md#record-signed-mobile-builds) to produce installable artifacts and retain the commit, build IDs and artifact digests. Confirm installed versions remain compatible with the API during updates and rollback.
+- [ ] **M07 Run an internal mobile pilot** · Mobile QA, accessibility, security. Distribute the exact signed staging builds to iOS and Android testers. Exercise M02–M05 with synthetic accounts on physical devices, including Android Back, app backgrounding, unreliable networks, notification permissions, small screens, larger text, VoiceOver and TalkBack. Record crash, privacy and accessibility evidence with the tested version and devices.
+- [ ] **M08 Clear both stores and plan rollout** · Mobile release, privacy, support. Finish store listings, review access, privacy disclosures and support ownership. Verify the native profile handoff and publish the hosted `/legal/account-deletion` page with the approved closure process. Validate current store requirements at submission. Record store decisions, rollout monitoring, stop criteria and incident response for installed versions. [Apple account deletion guidance](https://developer.apple.com/go/?id=ar-ad-support) · [Google Play account deletion guidance](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en)
 
-### 4.3 Patient screens
+## Deferred by the supplied plan
 
-| Native gap | Deferred findings on the same screens |
-|---|---|
-| Lab results, imaging results, medical records and consultation history receive the newest 100 rows (one page of the canonical endpoint) and have no "Load more". | `use-doctor-lab-results.ts:72` / PR 3 item 1 (patient and doctor lab screens show "Normal" for a missing flag, see 4.4). |
-| Appointment status reads the first 100 appointments; booking uses a free time picker without slots (out-of-hours bookings answer 400 once the doctor has weekly hours). | `patient-mobile-appointment-status.tsx:509`: a failed refresh after a list has loaded is silent. `:352`: `rescheduledId` is never cleared. |
-| Prescriptions badge on the stored status. | `patient-mobile-prescription.tsx:61`: an expired prescription is shown as Active (the API now returns `effectiveStatus` and expires prescriptions hourly). |
-| Billing, reminders, documents, referrals, care plans, health tracking, health alerts, caregiver access requests and data rights are web only. | - |
-
-### 4.4 Doctor screens
-
-| Native gap | Deferred findings on the same screens |
-|---|---|
-| `doctor-mobile-appointment.tsx` and `doctor-mobile-schedule.tsx` build their Today / This week / Upcoming filters from the device clock (the shared action helpers they call are now clinic time). | `doctor-main-dashboard-area.tsx:238`: the Upcoming stat is truncated to 10 (the API returns the real count). |
-| The patient list reads `GET /api/doctors/patients` (legacy array, capped at 200). | PR 3 item 8 (see 4.1). |
-| Consultations and prescriptions show only the newest 100 rows; the shared hooks offer `hasMore` / `loadMore` and `effective_status`, which the native screens do not use, so prescriptions badge on the stored status. | - |
-| `doctor-mobile-lab-results.tsx` `flagColor()` falls through to a green "Normal" pill for a null or unknown flag (lines 62-67, used at 466), and the abnormal counts at lines 133 and 329 now include flag-less sub-tests. Render no pill for null, green only for `NORMAL`, red or amber with the flag text otherwise, and count with `isAbnormalLabFlag`. | `use-doctor-lab-results.ts:72` (PR 3 item 1). |
-| Availability, time off, referrals, care plans, documents, billing, clinical alerts review and corrections are web only. | - |
-
-### 4.5 Messaging and notifications
-
-| Native gap | Deferred findings on the same screens |
-|---|---|
-| Support conversations are not offered: native cannot start one. One started on the web appears in the native list and opens, but the thread list and view print `null` where the patient name would be. | PR 4 item 4.3, native call site `mobile-messages-screen.tsx:49`: `const myRole = user?.role ?? mode;` can become `const myRole = mode;` (MemberManager now normalises the role itself, so the Leave button already works; this is cleanup). |
-| `POST /api/communications/threads` and `.../messages` can answer 429 `RATE_LIMITED`; validation messages now read `<field>: <text>`. Native shows them as plain errors. | PR 5 item 5.1, `storage.native.ts:379`: on Android the draft flush timer does not fire in the background, so a draft typed just before the app is paused can be lost. PR 5 item 5.2, `storage.native.ts:104`: orphan chunk deletion stops at 64 chunks, so a very large uncommitted outbox value can leave message text in the keychain. |
-| `mobile-notifications-screen.tsx` passes neither `onNavigate` nor `onActivated`, so every notification except messages and caregiver access is informational on native (marked read, no navigation). Native needs an equivalent of the web `followActionUrl`. A caregiver-access notification opens My Proxies without the request id or tab. | - |
-| No push token is registered, so push delivery has no devices (see section 1). | - |
-
-### 4.6 Not built on native
-
-Billing and payments, reminders, administration, support conversations, documents, referrals, care plans (editing),
-health tracking entry, clinical alerts, corrections, availability and data rights have no native screens. Video
-calls are web only by design.
+The plan defers offline sync, live payment gateways, model inference and diagnostic image analysis, wearables, real-time messaging, community, multi-tenancy and white labelling, multi-facility administration and formal compliance certification. Built-in calling is deferred, with the existing web LiveKit implementation eligible for inclusion after L02 and L08. Public iOS and Android distribution follows the platform decision in L02 and the mobile release gates above.

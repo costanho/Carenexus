@@ -10,9 +10,9 @@ import java.util.Locale;
  * Outbound delivery settings ({@code carenexus.delivery.*}). Defaults live here; application.yml only overrides.
  *
  * <pre>
- * carenexus.delivery.email.provider = local | disabled   (later: smtp, ses)
+ * carenexus.delivery.email.provider = local | smtp | disabled
  * carenexus.delivery.sms.provider   = local | disabled   (later: twilio, africastalking)
- * carenexus.delivery.push.provider  = local | disabled   (later: expo, fcm)
+ * carenexus.delivery.push.provider  = local | expo | disabled
  * carenexus.delivery.max-attempts   = 5      send attempts before a message becomes FAILED
  * carenexus.delivery.batch-size     = 200    messages per worker pass
  * </pre>
@@ -25,9 +25,9 @@ public class DeliveryProperties {
     public static final String LOCAL = "local";
     public static final String DISABLED = "disabled";
 
-    private Channel email = new Channel();
+    private EmailChannel email = new EmailChannel();
     private Channel sms = new Channel();
-    private Channel push = new Channel();
+    private PushChannel push = new PushChannel();
 
     /** Send attempts after which a message becomes FAILED (stored on each row when it is queued). */
     private int maxAttempts = 5;
@@ -47,6 +47,36 @@ public class DeliveryProperties {
             String value = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
             return value.isEmpty() ? LOCAL : value;
         }
+    }
+
+    @Getter
+    @Setter
+    public static class EmailChannel extends Channel {
+        private Smtp smtp = new Smtp();
+    }
+
+    @Getter
+    @Setter
+    public static class PushChannel extends Channel {
+        private String expoAccessToken;
+    }
+
+    @Getter
+    @Setter
+    public static class Smtp {
+        private String host;
+        private int port = 587;
+        private String username;
+        private String password;
+        private String from;
+        private Security security = Security.STARTTLS;
+        private int connectionTimeoutMs = 5_000;
+        private int readTimeoutMs = 10_000;
+        private int writeTimeoutMs = 10_000;
+    }
+
+    public enum Security {
+        STARTTLS, TLS
     }
 
     public int safeMaxAttempts() {

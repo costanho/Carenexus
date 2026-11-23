@@ -45,14 +45,10 @@ carenexus:
   # Where this instance runs: development | staging | production. Startup fails when a developer profile
   # (local, docker, test) is combined with staging or production (EnvironmentStartupChecks).
   environment: ${CARENEXUS_ENVIRONMENT:development}
-  # Provider seams (email, SMS, push, storage, file scanning, payments, AI) ship with a working local
-  # implementation. In production a local implementation fails startup unless this is true
-  # (LocalProviderGuard); staging only logs a warning. The in-memory rate-limit store does not need it (see
-  # rate-limit below). With what ships today a production start always needs it true, whatever the AI settings:
-  # the medication-interaction checker (rules or disabled), the licence registry (manual only) and insurance claims
-  # (manual only) have no real implementation yet and are always reported as local. Setting it accepts every local
-  # seam; see the README section "What is local and what needs a real provider".
-  allow-local-providers: ${CARENEXUS_ALLOW_LOCAL_PROVIDERS:false}
+  # Comma-separated production approvals for named manual, storage and rules providers. See README for
+  # supported capability:provider entries. Production startup rejects local email, payment simulation and
+  # the test scanner regardless of these approvals.
+  production-provider-approvals: ${CARENEXUS_PRODUCTION_PROVIDER_APPROVALS:}
   web:
     # Public URL of the web app, used to build links in emails and notifications. No trailing slash.
     base-url: ${CARENEXUS_WEB_BASE_URL:http://localhost:8081}
@@ -117,6 +113,8 @@ carenexus:
     enabled: ${CARENEXUS_JOBS_ENABLED:true}
     outbound:                 # email/SMS/push outbox worker (OutboundMessageWorker)
       interval-ms: ${JOBS_OUTBOUND_INTERVAL_MS:5000}
+    expo-receipts:             # poll accepted push deliveries (ExpoPushReceiptJob)
+      interval-ms: ${JOBS_EXPO_RECEIPTS_INTERVAL_MS:60000}
     reminders:                # due manual reminders (ReminderDispatchJob)
       interval-ms: ${JOBS_REMINDERS_INTERVAL_MS:60000}
       initial-delay-ms: ${JOBS_REMINDERS_INITIAL_DELAY_MS:30000}
@@ -152,13 +150,17 @@ carenexus:
 
   # ---- Rate limits (common/ratelimit) ----
   # store: memory = counters per API instance (a shared store is a drop-in RateLimiter implementation). The memory
-  # store enforces every limit and starts in every environment without allow-local-providers; outside developer
+  # store enforces every limit and starts in every environment without provider approvals; outside developer
   # profiles it logs one WARN at startup because, with several API instances, each one counts separately.
   # Buckets: limit calls per window-seconds, per key (system id, email|ip, or ip). An unknown bucket uses "default".
   # A bucket is overridden with the relaxed name, for example CARENEXUS_RATELIMIT_BUCKETS_MESSAGESEND_LIMIT=120.
   rate-limit:
     enabled: ${RATE_LIMIT_ENABLED:true}
     store: ${RATE_LIMIT_STORE:memory}
+    redis:
+      url: ${RATE_LIMIT_REDIS_URL:}
+      timeout-ms: ${RATE_LIMIT_REDIS_TIMEOUT_MS:1000}
+      key-prefix: ${RATE_LIMIT_REDIS_KEY_PREFIX:carenexus:rate}
     max-tracked-keys: ${RATE_LIMIT_MAX_TRACKED_KEYS:100000}   # memory store: keys kept before the oldest are dropped
     buckets:
       default:             { limit: 120, window-seconds: 60 }
@@ -190,6 +192,8 @@ carenexus:
     # (GET /api/admin/dev/outbound-messages, DevOutboxService). Production never exposes the outbox, so it needs
     # a real EmailSender for self-registration and password recovery to work.
     require-verified-email: ${AUTH_REQUIRE_VERIFIED_EMAIL:true}
+    # Enables the server-side gate after both current legal documents have been reviewed and published.
+    enforce-current-legal: ${AUTH_ENFORCE_CURRENT_LEGAL:false}
     # Roles that cannot obtain a session without TOTP (comma-separated). Empty in developer profiles.
     mfa-required-roles: ${AUTH_MFA_REQUIRED_ROLES:ADMIN}
     # Base64 AES key (32 bytes) that encrypts TOTP secrets at rest. No default: set AUTH_MFA_ENCRYPTION_KEY
@@ -215,18 +219,42 @@ carenexus:
   delivery:
     email:
       provider: ${DELIVERY_EMAIL_PROVIDER:local}
+      smtp:
+        host: ${DELIVERY_SMTP_HOST:}
+        port: ${DELIVERY_SMTP_PORT:587}
+        username: ${DELIVERY_SMTP_USERNAME:}
+        password: ${DELIVERY_SMTP_PASSWORD:}
+        from: ${DELIVERY_SMTP_FROM:}
+        security: ${DELIVERY_SMTP_SECURITY:STARTTLS}
+        connection-timeout-ms: ${DELIVERY_SMTP_CONNECTION_TIMEOUT_MS:5000}
+        read-timeout-ms: ${DELIVERY_SMTP_READ_TIMEOUT_MS:10000}
+        write-timeout-ms: ${DELIVERY_SMTP_WRITE_TIMEOUT_MS:10000}
     sms:
       provider: ${DELIVERY_SMS_PROVIDER:local}
     push:
       provider: ${DELIVERY_PUSH_PROVIDER:local}
+      expo-access-token: ${DELIVERY_EXPO_ACCESS_TOKEN:}
     max-attempts: ${DELIVERY_MAX_ATTEMPTS:5}    # send attempts before a message becomes FAILED
     batch-size: ${DELIVERY_BATCH_SIZE:200}      # messages per worker pass (capped at 200)
 
   # ---- File storage and scanning (storage module) ----
   storage:
-    provider: ${STORAGE_PROVIDER:local}          # local = files under local-dir
+    provider: ${STORAGE_PROVIDER:local}          # local or s3
     local-dir: ${STORAGE_LOCAL_DIR:${java.io.tmpdir}/carenexus-storage}
-    scanner: ${STORAGE_SCANNER:local}            # local = magic-byte type check + EICAR test string
+    s3:
+      bucket: ${STORAGE_S3_BUCKET:}
+      region: ${STORAGE_S3_REGION:}
+      endpoint: ${STORAGE_S3_ENDPOINT:}
+      path-style: ${STORAGE_S3_PATH_STYLE:false}
+      kms-key-id: ${STORAGE_S3_KMS_KEY_ID:}
+      spool-dir: ${STORAGE_S3_SPOOL_DIR:${java.io.tmpdir}}
+    scanner: ${STORAGE_SCANNER:local}            # local (development) or clamav
+    clamav:
+      host: ${STORAGE_CLAMAV_HOST:127.0.0.1}
+      port: ${STORAGE_CLAMAV_PORT:3310}
+      tls: ${STORAGE_CLAMAV_TLS:false}
+      timeout-ms: ${STORAGE_CLAMAV_TIMEOUT_MS:10000}
+      max-bytes: ${STORAGE_CLAMAV_MAX_BYTES:10485760}
 
   # ---- Reminders ----
   # Fallbacks of the system settings an administrator can change (GET /api/admin/settings); a stored setting wins,
@@ -242,7 +270,7 @@ carenexus:
 
   # ---- Billing ----
   billing:
-    provider: ${BILLING_PROVIDER:local}                    # payment gateway; local settles through a signed local callback
+    provider: ${BILLING_PROVIDER:local}                    # local simulator for dev; manual records payments received by staff
     claims-provider: ${BILLING_CLAIMS_PROVIDER:manual}     # insurance claims; manual = status moved by an administrator
     # Fallbacks of the system settings billing.default-currency, billing.tax-rate and billing.payment-terms-days.
     default-currency: ${BILLING_DEFAULT_CURRENCY:KES}      # ISO 4217 code of new invoices

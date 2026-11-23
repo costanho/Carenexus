@@ -1,7 +1,11 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, BackHandler, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ErrorState } from '@/components/web/proxy/patient/proxy-states';
 import { type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { usePolling } from '@/hooks/use-page-active';
+import { useResource } from '@/hooks/use-resource';
+import { fetchDependents } from '@/lib/caregiver/api';
 import { MobileMessagingProvider } from '../messages/messaging-actions';
 import { PatientProxyBottomNavbar } from './patient/patient-bottom-navbar';
 import { PatientProxyMainDashboardMobile } from './patient/patient-proxy-main-dashboard';
@@ -47,29 +51,51 @@ export function PatientProxyDashboardMobile() {
 
   // Android back on a sub-screen returns to the dashboard instead of leaving it
   // A record screen opened from a loved one's profile starts on that loved one, and its Back returns to the profile.
-  const [recordFocus, setRecordFocus] = useState<{ key: string; patientSystemId: string } | null>(null);
+  const [recordFocus, setRecordFocus] = useState<{
+    key: string;
+    patientSystemId: string;
+    backTo: 'patient-profile' | 'dashboard';
+  } | null>(null);
 
   useEffect(() => {
-    if (activeKey === 'dashboard') return;
-    const backTo = recordFocus?.key === activeKey ? 'patient-profile' : 'dashboard';
+    if (activeKey === 'dashboard' || activeKey === 'add-dependent') return;
+    const backTo = recordFocus?.key === activeKey ? recordFocus.backTo : 'dashboard';
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setActiveKey(backTo); return true; });
     return () => sub.remove();
   }, [activeKey, recordFocus]);
+  const profileOpen = activeKey === 'patient-profile' && selectedDependent !== null;
+  const latestGrants = useResource(fetchDependents, [], { enabled: profileOpen });
+  usePolling(latestGrants.refetch, 30_000, profileOpen);
+  const currentDependent = useMemo(() => {
+    if (!selectedDependent || !latestGrants.data) return selectedDependent;
+    return latestGrants.data.find(grant => grant.accessId === selectedDependent.accessId)
+      ?? { ...selectedDependent, isActive: false };
+  }, [latestGrants.data, selectedDependent]);
+
+  function updateSelectedDependent(dependent: CaregiverDependent) {
+    setSelectedDependent(dependent);
+    latestGrants.setData(rows => rows?.map(row => row.accessId === dependent.accessId ? dependent : row) ?? null);
+  }
   // Focus lasts only for the record screen it was opened for: leaving it any other way (a tab, the dashboard,
   // Back to the profile) clears it, so the tab later opens unfiltered with no "Back to profile".
   useEffect(() => { if (recordFocus && recordFocus.key !== activeKey) setRecordFocus(null); }, [activeKey, recordFocus]);
 
   function openRecordFor(key: string, dep: CaregiverDependent) {
-    setRecordFocus({ key, patientSystemId: dep.patientSystemId });
+    setRecordFocus({ key, patientSystemId: dep.patientSystemId, backTo: 'patient-profile' });
     setActiveKey(key);
   }
   function recordProps(key: string) {
-    const fromProfile = recordFocus?.key === key;
+    const focus = recordFocus?.key === key ? recordFocus : null;
     return {
-      initialPatientId: fromProfile ? recordFocus.patientSystemId : undefined,
-      onBack: () => setActiveKey(fromProfile ? 'patient-profile' : 'dashboard'),
-      fromProfile,
+      initialPatientId: focus?.patientSystemId,
+      onBack: () => setActiveKey(focus?.backTo ?? 'dashboard'),
+      fromProfile: focus?.backTo === 'patient-profile',
     };
+  }
+
+  function openNotificationSection(section: string, patientSystemId?: string) {
+    setRecordFocus(patientSystemId ? { key: section, patientSystemId, backTo: 'dashboard' } : null);
+    setActiveKey(section);
   }
 
   function selectPatient(dep: CaregiverDependent) {
@@ -88,7 +114,12 @@ export function PatientProxyDashboardMobile() {
     if (activeKey === 'notifications') {
       return (
         <Suspense fallback={<Loader />}>
-          <MobileNotificationsScreen theme={PROXY_THEME} onOpenThread={openThread} />
+          <MobileNotificationsScreen
+            theme={PROXY_THEME}
+            role="proxy"
+            onOpenThread={openThread}
+            onOpenSection={openNotificationSection}
+          />
         </Suspense>
       );
     }
@@ -102,14 +133,19 @@ export function PatientProxyDashboardMobile() {
         </Suspense>
       );
     }
-    if (activeKey === 'patient-profile' && selectedDependent) {
+    if (activeKey === 'patient-profile' && currentDependent) {
+      if (latestGrants.loading) return <Loader />;
+      if (latestGrants.error) {
+        return <ErrorState message="Could not check your caregiver access." onRetry={latestGrants.refetch} />;
+      }
       return (
         <Suspense fallback={<Loader />}>
           <MobilePatientProfile
-            dependent={selectedDependent}
+            key={currentDependent.accessId}
+            dependent={currentDependent}
             onBack={() => setActiveKey('dashboard')}
-            onOpenRecord={(key) => openRecordFor(key, selectedDependent)}
-            onDependentChange={setSelectedDependent}
+            onOpenRecord={(key) => openRecordFor(key, currentDependent)}
+            onDependentChange={updateSelectedDependent}
           />
         </Suspense>
       );

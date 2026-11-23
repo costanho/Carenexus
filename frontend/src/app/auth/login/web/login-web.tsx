@@ -7,6 +7,7 @@ import { Controller, useForm } from 'react-hook-form';
 import {
   ActivityIndicator,
   Image,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,7 +17,8 @@ import {
   View,
 } from 'react-native';
 import {
-  Banner, Button, FormError, ROLE_THEME, TextField, UiThemeProvider, ariaLevel, webOnly, type BannerTone,
+  Banner, Button, FormError, ROLE_THEME, TextField, UiThemeProvider, ariaLevel, selectRadioWithKeyboard,
+  webOnly, type BannerTone, type WebKeyEvent,
 } from '@/components/web/ui';
 import { apiError } from '@/lib/api/errors';
 import {
@@ -30,7 +32,7 @@ import {
 import {
   challengeSecondsLeft, formatCountdown, formatMfaSecret, qrImage, startMfaSetup, type MfaSetup, type QrImage,
 } from '@/lib/auth/mfa-api';
-import { consumeReturnTo } from '@/lib/nav/return-to';
+import { consumeAccountDeletionReturnTo, consumeReturnTo, pendingAccountDeletionRole } from '@/lib/nav/return-to';
 import {
   mfaCodeSchema, parseCode, recoveryCodeSchema, webLoginSchema,
   type WebLoginFormData, type WebLoginFormInput,
@@ -643,6 +645,11 @@ export default function LoginWeb() {
 
   const active = roles.find(r => r.key === role)!;
 
+  useEffect(() => {
+    const requestedRole = pendingAccountDeletionRole();
+    if (requestedRole) setRole(requestedRole);
+  }, []);
+
   const { control, handleSubmit, resetField, setError, setFocus, formState: { errors } } =
     useForm<WebLoginFormInput, unknown, WebLoginFormData>({
       resolver:      zodResolver(webLoginSchema),
@@ -684,7 +691,11 @@ export default function LoginWeb() {
     // A password that must be changed or terms that must be accepted come before anything else (the dashboard
     // guard enforces the same for a typed URL). Otherwise a dashboard link that was opened while signed out
     // (for example from an email) is opened now, and without one the role home.
-    const next = requiredAccountStep(session.flags) ?? consumeReturnTo(signedInRole) ?? ROLE_HOME[signedInRole];
+    const accountDeletion = session.flags.mustChangePassword
+      ? null
+      : consumeAccountDeletionReturnTo(signedInRole);
+    const next = accountDeletion ?? requiredAccountStep(session.flags) ?? consumeReturnTo(signedInRole)
+      ?? ROLE_HOME[signedInRole];
     router.replace(next as Href);
   }, [role, router, backToCredentials]);
 
@@ -771,20 +782,25 @@ export default function LoginWeb() {
               {/* Role selector */}
               <Text style={styles.label} nativeID="login-role-label">I am a</Text>
               <View style={styles.roleRow} accessibilityRole="radiogroup" aria-labelledby="login-role-label">
-                {roles.map(r => {
+                {roles.map((r, index) => {
                   const on = role === r.key;
                   return (
-                    <TouchableOpacity
+                    <Pressable
                       key={r.key}
                       style={[styles.roleBtn, on && { borderColor: r.color, backgroundColor: r.bg }]}
                       onPress={() => setRole(r.key)}
-                      activeOpacity={0.8}
                       accessibilityRole="radio"
                       accessibilityLabel={r.label}
                       accessibilityState={{ checked: on }}
                       // react-native-web ignores accessibilityState; without aria-checked a screen reader
                       // cannot tell which role is selected.
                       aria-checked={on}
+                      tabIndex={on ? 0 : -1}
+                      {...webOnly({
+                        onKeyDown: (event: WebKeyEvent) => selectRadioWithKeyboard(
+                          event, index, roles.length, next => setRole(roles[next].key),
+                        ),
+                      })}
                     >
                       <Ionicons name={r.icon} size={22} color={on ? r.color : GRAY} aria-hidden />
                       <Text style={[styles.roleLabel, on && { color: r.color, fontWeight: '700' }]}>{r.label}</Text>
@@ -793,7 +809,7 @@ export default function LoginWeb() {
                           <Ionicons name="checkmark" size={10} color={WHITE} aria-hidden />
                         </View>
                       )}
-                    </TouchableOpacity>
+                    </Pressable>
                   );
                 })}
               </View>

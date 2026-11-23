@@ -2,11 +2,13 @@ import { Banner } from '@/components/web/ui';
 import type { BillingConfig } from '@/lib/billing/types';
 
 /**
- * The plain statement shown wherever a payment is started or followed while the local test gateway is active:
- * nothing is charged and no money moves. Renders nothing for a live gateway.
+ * Explains how payment works when a live gateway is unavailable.
  */
 export function GatewayNotice({ config }: { config: BillingConfig | null | undefined }) {
   if (!config || config.liveGateway) return null;
+  if (config.provider === 'manual') {
+    return <Banner tone="info" text="Contact your clinic to pay. The clinic records payments it receives." />;
+  }
   return (
     <Banner
       tone="info"

@@ -111,7 +111,8 @@ public class DocumentController {
         // held), the row and the stored response commit together; a failed commit deletes the stored file.
         IdempotentResult<DocumentResponse> result = idempotencyService.execute(
                 UPLOAD_SCOPE, idempotencyKey, DocumentResponse.class, () -> documentService.storeUpload(command),
-                documentService::commitUpload, documentService::discardUpload);
+                documentService::commitUpload, documentService::discardUpload,
+                stored -> documentService.authorizeUploadReplay(command, stored));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

@@ -43,7 +43,7 @@ const byTime = (a: ScheduleEntry, b: ScheduleEntry) =>
 
 // GET /api/doctors/schedule/dashboard (DoctorDashboardResponse). The patient count is `totalElements` of
 // GET /api/doctors/patients/search?size=1, so no patient list is loaded to count it.
-export function useDoctorDashboard(): State {
+export function useDoctorDashboard(timeZone?: string): State {
   const [dashboard, setDashboard] = useState<DoctorDashboard | null>(null);
   const [loading,   setLoading]   = useState(true);
   const [error,     setError]     = useState<string | null>(null);
@@ -63,7 +63,7 @@ export function useDoctorDashboard(): State {
         const today    = toScheduleEntries((d?.todaySchedule ?? []) as ApiScheduleEntry[]).sort(byTime);
         // "Upcoming" is decided in clinic time, like the server does, never with the device clock.
         const upcoming = toScheduleEntries((d?.upcomingSchedule ?? []) as ApiScheduleEntry[])
-          .filter(e => ACTIVE.has(e.status) && isAfterClinicNow(e.scheduled_at))
+          .filter(e => ACTIVE.has(e.status) && isAfterClinicNow(e.scheduled_at, timeZone))
           .sort(byTime);
 
         setDashboard({
@@ -88,7 +88,7 @@ export function useDoctorDashboard(): State {
       .finally(() => { if (!cancelled) setLoading(false); });
 
     return () => { cancelled = true; };
-  }, [tick]);
+  }, [tick, timeZone]);
 
   return { dashboard, loading, error, refetch: () => setTick(t => t + 1) };
 }

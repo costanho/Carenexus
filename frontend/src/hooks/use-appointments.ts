@@ -6,7 +6,7 @@ import type { AppointmentDto, AppointmentListQuery, AppointmentStatus } from '@/
 import { describeCallJoin, type CallJoinInfo } from '@/lib/calls/join';
 import type { CallSessionStatus } from '@/lib/calls/types';
 import { cachedDoctorName, DOCTOR_NAME_FALLBACK, primeDoctorNames, resolveDoctorNames } from '@/lib/doctors/names';
-import { clinicNowLocal, clinicToday, formatClinicDateTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
+import { CLINIC_TIME_ZONE, clinicNowLocal, clinicToday, formatClinicDateTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 import { useCurrentUser } from './use-current-user';
 import { loadActiveDoctors, tidyDoctorName } from './use-doctors';
 import { useResource } from './use-resource';
@@ -67,6 +67,8 @@ export interface UseAppointmentsOptions {
    * so moving between sections does not reload it each time; a screen that must be current passes less.
    */
   maxAgeMs?: number;
+  /** Booking-rule time zone used to anchor time-based filters. */
+  timeZone?: string;
 }
 
 interface State {
@@ -204,8 +206,8 @@ function rowAwaitsOutcome(a: AppointmentDto, now: string): boolean {
  * Whether a row belongs in a filter's list. For AWAITING_OUTCOME the server query (started before `now`) also
  * returns visits still in progress; only those whose end has passed belong, the rule the card label uses.
  */
-function belongsIn(filter: AppointmentFilter, a: AppointmentDto, now: string): boolean {
-  const start = toClinicLocal(a.scheduledAt) ?? '';
+function belongsIn(filter: AppointmentFilter, a: AppointmentDto, now: string, timeZone: string): boolean {
+  const start = toClinicLocal(a.scheduledAt, timeZone) ?? '';
   switch (filter) {
     case 'ALL':              return true;
     case 'UPCOMING':         return isActiveStatus(a.status) && start >= now;
@@ -234,6 +236,7 @@ interface Snapshot {
 
 interface Store {
   filter:       AppointmentFilter;
+  timeZone:     string;
   pageSize:     number;
   snapshot:     Snapshot;
   /** The rows as the API sent them, in list order; the view models are rebuilt from these. */
@@ -259,13 +262,15 @@ const EMPTY: Snapshot = {
   key: null, appointments: [], loading: true, refreshing: false, loadingMore: false, error: null, hasMore: false, total: 0,
 };
 
-const stores = new Map<AppointmentFilter, Store>();
+const stores = new Map<string, Store>();
 
-function storeFor(filter: AppointmentFilter): Store {
-  const existing = stores.get(filter);
+function storeFor(filter: AppointmentFilter, timeZone = CLINIC_TIME_ZONE): Store {
+  const cacheKey = `${filter}:${timeZone}`;
+  const existing = stores.get(cacheKey);
   if (existing) return existing;
   const store: Store = {
     filter,
+    timeZone,
     pageSize:   filter === 'ALL' ? ALL_PAGE_SIZE : FILTER_PAGE_SIZE,
     snapshot:   EMPTY,
     rows:       [],
@@ -285,7 +290,7 @@ function storeFor(filter: AppointmentFilter): Store {
     },
     getSnapshot: () => store.snapshot,
   };
-  stores.set(filter, store);
+  stores.set(cacheKey, store);
   return store;
 }
 
@@ -371,7 +376,7 @@ function loadList(store: Store, key: string, options: { force?: boolean; maxAgeM
   store.busyMore = false;
 
   const generation = ++store.generation;
-  const anchor = clinicNowLocal();
+  const anchor = clinicNowLocal(new Date(), store.timeZone);
   // Specializations come from the doctor directory and only decorate the cards: the list is published as soon
   // as its own page arrives, and rebuilt once they are in.
   void loadSpecializations().then(() => {
@@ -414,11 +419,12 @@ function loadMoreOf(store: Store) {
   const pageToLoad = store.nextPage;
   store.busyMore = true;
   publish(store, { ...store.snapshot, loadingMore: true, error: null });
-  listAppointments(queryFor(store.filter, key, store.anchor || clinicNowLocal()), pageToLoad, store.pageSize)
+  const anchor = store.anchor || clinicNowLocal(new Date(), store.timeZone);
+  listAppointments(queryFor(store.filter, key, anchor), pageToLoad, store.pageSize)
     .then(page => {
       if (generation !== store.generation) return;
       const content = page.content ?? [];
-      const kept = keepRows(store, content, store.anchor || clinicNowLocal());
+      const kept = keepRows(store, content, anchor);
       store.rows = appendUnique(store.rows, kept);
       store.dropped += content.length - kept.length;
       store.nextPage = pageToLoad + 1;
@@ -465,11 +471,10 @@ function bumpVersion() {
  */
 export function applyAppointmentUpdate(updated: AppointmentDto, options: { created?: boolean } = {}): void {
   if (!updated || typeof updated.appointmentId !== 'number') return;
-  const now = clinicNowLocal();
   stores.forEach(store => {
     if (store.snapshot.key !== updated.patientSystemId || store.snapshot.loading) return;
     const index = store.rows.findIndex(r => r.appointmentId === updated.appointmentId);
-    const belongs = belongsIn(store.filter, updated, now);
+    const belongs = belongsIn(store.filter, updated, clinicNowLocal(new Date(), store.timeZone), store.timeZone);
     if (index < 0 && !belongs) return;
 
     let total = store.snapshot.total;
@@ -534,7 +539,7 @@ export function invalidateAppointments(): Promise<void> {
 
 export function useAppointments(options: UseAppointmentsOptions = {}): State {
   const { user, loading: userLoading, error: userError, refetch: refetchUser } = useCurrentUser();
-  const store = storeFor(options.filter ?? 'ALL');
+  const store = storeFor(options.filter ?? 'ALL', options.timeZone);
   const maxAgeMs = options.maxAgeMs;
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const key  = user?.system_id ?? null;

@@ -5,12 +5,14 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View
 import { apiErrorMessage } from '@/hooks/use-appointments';
 import { useCallStatus } from '@/hooks/use-call-status';
 import { useCurrentUser } from '@/hooks/use-current-user';
+import { useResource } from '@/hooks/use-resource';
 import { ROLE_HOME, type Role } from '@/lib/auth/auth.types';
 import {
   confirmCallTime, endCall, getCallToken, leaveCall, requestToJoin, startCall,
 } from '@/lib/calls/api';
 import { formatClinicDateTime, formatClinicTime, formatClinicWallClock } from '@/lib/calls/format';
 import type { CallStatusResponse, CallTokenResponse } from '@/lib/calls/types';
+import { getClinicTimeZone } from '@/lib/settings/api';
 import { confirmAction } from '@/lib/ui/dialogs';
 import { accessibleName, ariaLevel } from '@/components/web/ui/a11y';
 import { CallAdmissionPanel } from './call-admission-panel';
@@ -62,6 +64,7 @@ function windowState(s: CallStatusResponse): 'open' | 'before' | 'after' {
 export function CallScreen({ appointmentId }: { appointmentId: number }): React.JSX.Element {
   const router = useRouter();
   const { user } = useCurrentUser();
+  const timeZone = useResource(getClinicTimeZone, []).data ?? undefined;
   const { width } = useWindowDimensions();
   const wide = width >= 900;
 
@@ -370,14 +373,14 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
                 icon="calendar-outline"
                 label="Time"
                 value={status.scheduledStartUtc
-                  ? formatClinicDateTime(status.scheduledStartUtc)
-                  : status.scheduledAtLocal ? `${formatClinicWallClock(status.scheduledAtLocal)} (to be confirmed)` : '—'}
+                  ? formatClinicDateTime(status.scheduledStartUtc, timeZone)
+                  : status.scheduledAtLocal ? `${formatClinicWallClock(status.scheduledAtLocal, timeZone)} (to be confirmed)` : '—'}
               />
               {status.joinWindowOpensAt && status.joinWindowClosesAt && (
                 <InfoRow
                   icon="time-outline"
                   label="Call open"
-                  value={`${formatClinicTime(status.joinWindowOpensAt)} to ${formatClinicTime(status.joinWindowClosesAt)}`}
+                  value={`${formatClinicTime(status.joinWindowOpensAt, timeZone)} to ${formatClinicTime(status.joinWindowClosesAt, timeZone)}`}
                 />
               )}
             </Card>
@@ -386,6 +389,7 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
               {note && <Notice tone="warning">{note}</Notice>}
               <PrimaryArea
                 status={status}
+                timeZone={timeZone}
                 window={w}
                 isDoctor={isDoctor}
                 isAdmin={isAdmin}
@@ -430,6 +434,7 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
 
 function PrimaryArea(props: {
   status:           CallStatusResponse;
+  timeZone?:        string;
   window:           'open' | 'before' | 'after';
   isDoctor:         boolean;
   isAdmin:          boolean;
@@ -446,7 +451,7 @@ function PrimaryArea(props: {
   onReschedule:     () => void;
 }) {
   const s = props.status;
-  const opensText = `This call opens at ${formatClinicTime(s.joinWindowOpensAt)}.`;
+  const opensText = `This call opens at ${formatClinicTime(s.joinWindowOpensAt, props.timeZone)}.`;
   const windowNotice = props.window === 'before'
     ? <Notice title={opensText}>You can check your camera and microphone now. This page updates on its own.</Notice>
     : <Notice tone="warning" title="This call has closed">The time for this video call has passed.</Notice>;
@@ -469,7 +474,7 @@ function PrimaryArea(props: {
         <Text style={styles.body}>
           This appointment was booked before video calls were set up here. Confirm the time so the call can open.
         </Text>
-        <Text style={styles.strong}>{formatClinicWallClock(s.scheduledAtLocal) || 'Time unavailable'}</Text>
+        <Text style={styles.strong}>{formatClinicWallClock(s.scheduledAtLocal, props.timeZone) || 'Time unavailable'}</Text>
         <View style={styles.rowWrap}>
           {s.canConfirmTime && s.scheduledAtLocal && (
             <CallButton label="Confirm this time" icon="checkmark-outline" onPress={props.onConfirmTime} busy={props.busy === 'confirm'} />

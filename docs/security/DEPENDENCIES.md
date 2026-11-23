@@ -4,11 +4,12 @@ This file lists the third-party versions CareNexus ships, how they are scanned, 
 advisory that is accepted rather than fixed. It is the reference for the launch blocker
 "Unresolved exploitable dependency vulnerabilities".
 
-Status (2026-11-11): the backend has been upgraded to Spring Boot 4.1.2 and scanned before and after
+Status (2026-11-23): the backend has been upgraded to Spring Boot 4.1.2 and scanned before and after
 the upgrade. The OWASP dependency-check scan of the compile and runtime dependencies went from 156
 findings (23 with CVSS 9 or higher) to none. A second scanner (OSV.dev, test scope included) went from
-83 advisory matches to none. On the frontend, no patch-level update fixes any open advisory, so the
-lock file is unchanged. The remaining npm advisories are accepted in section 4, each with its reason.
+83 advisory matches to none. The frontend lockfile patch aligns Metro at 0.84.5 and removes both
+`image-size` advisories. The native dependencies now match the installed Expo SDK 56 compatibility
+ranges. Section 4 records the remaining frontend findings and their review dates.
 
 ## 1. Resolved versions
 
@@ -52,7 +53,7 @@ Java stays at 17, which Boot 4.1 supports.
 
 ### Frontend (`frontend`)
 
-Resolved from `frontend/package-lock.json` (lockfile version 3). Nothing changed in this step (section 3).
+Resolved from `frontend/package-lock.json` (lockfile version 3).
 
 | Component | Version | Notes |
 |---|---|---|
@@ -61,8 +62,9 @@ Resolved from `frontend/package-lock.json` (lockfile version 3). Nothing changed
 | React / React DOM | 19.2.3 | pinned exactly |
 | React Native | 0.85.3 | pinned exactly |
 | react-native-web | 0.21.2 | |
-| react-native-reanimated / react-native-screens | 4.3.1 / 4.25.2 | |
-| Metro (bundler) | 0.84.4 | through Expo |
+| react-native-reanimated / react-native-screens | 4.3.1 / 4.26.2 | Expo Router shares the resolved screens version |
+| @expo/ui / expo-image / expo-web-browser | 56.0.26 / 56.0.13 / 56.0.6 | aligned with Expo SDK 56 |
+| Metro (bundler) | 0.84.5 | used by Expo and React Native build tooling |
 | livekit-client | 2.23.0 | pinned exactly (video calls) |
 | @livekit/components-react | 2.9.24 | pinned exactly |
 | axios | 1.21.0 | |
@@ -184,20 +186,27 @@ Each one gets a row here with the reason, and is reviewed again by the date in t
 
 Backend: none. Both scanners report zero findings for the upgraded dependency set.
 
-Frontend: `npm audit` on the lock file (2026-11-11) reports 0 critical, 7 high, 16 moderate and 2 low
-packages. That is 25 packages but only 8 distinct advisories, because most packages are listed only
-because they depend on one of the eight. No patch-level update (same major.minor) fixes any of them:
-the affected packages are already on their newest patch, and every fix needs a new major version,
-which mostly means Expo SDK 58. CI does not fail on them (no critical advisory).
+On 2026-11-23, `npm audit` went from 22 flagged packages (0 critical, 7 high, 15 moderate) to 21
+(0 critical, 6 high, 15 moderate) after the Metro patch. The count represents five remaining
+advisories and the packages that depend on affected packages. Metro 0.84.5 removed `image-size`
+and resolved GHSA-5p2g-fcmc-qvqq and GHSA-w3rx-r6r6-pgpr. Both Expo SDK 56 and React Native 0.85
+already allow this Metro patch. GitHub withdrew the previously recorded `deepmerge` advisory on
+2026-11-16. [Metro 0.84.5 release](https://github.com/react/metro/releases/tag/v0.84.5) ·
+[Withdrawn advisory](https://github.com/advisories/GHSA-gcqx-w48m-w2h4)
+
+Aligning Expo UI, Image, WebBrowser and React Native Screens with SDK 56 left the audit counts
+unchanged. On Node 22, the clean install passed Expo's offline dependency check and native
+autolinking found no duplicate native modules.
 
 | Advisory | Package and version | CVSS | Found by | Why it is not exploitable here, or what blocks the fix | Accepted by / on | Review by |
 |---|---|---|---|---|---|---|
-| GHSA-mrhx-c7xc-m3w5 (zod memory exhaustion on oversized constrained collections) | `zod` 3.25.76, only the copy nested under `expo/node_modules` (used by `@expo/cli`) | 7.5 | npm audit | Expo CLI uses it to validate the project's own config files at development and build time. It never sees user input and is not in the web bundle. The app's own `zod` is 4.6.7, which is fixed. Expo SDK 56's CLI pins zod 3, and the fix needs zod 4.6.6 (Expo SDK 58). | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
-| GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr (image-size infinite loops in the JXL/HEIF and ICNS parsers) | `image-size` 1.2.1 (through `metro`) | 7.5 | npm audit | Metro reads the dimensions of the repository's own image assets while bundling. Uploaded files are handled by the API and never reach Metro. The fix is image-size 2.0.3 (a new major version), and Metro 0.84 requires ^1. | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
-| GHSA-vcc3-ghjq-m6fr, GHSA-qr28-fpjm-wq7f (decode-uri-component DoS on malformed percent-encoding) | `decode-uri-component` 0.2.2 through `query-string` 7.1.3 through `expo-router` 56.2.22 | unscored (rated high) | npm audit | This one ships in the web bundle: expo-router parses the browser's own URL query with it. A crafted link can at most make the victim's own tab slow or hang. The API never runs this code, and no data is exposed. The fix is decode-uri-component 0.5.1 (not compatible with query-string 7's `^0.2.2`), which needs expo-router 58 (Expo SDK 58). | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
+| GHSA-mrhx-c7xc-m3w5 (zod memory exhaustion on oversized constrained collections) | `zod` 3.25.76, nested under `expo/node_modules` through `@expo/cli` | 7.5 | npm audit | This copy serves Expo CLI and its development tooling. CareNexus uses the fixed `zod` 4.6.7 in application code. The SDK 56 CLI requires Zod 3, while the patched range starts at 4.6.6. | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
+| GHSA-vcc3-ghjq-m6fr, GHSA-qr28-fpjm-wq7f (decode-uri-component denial of service on malformed percent-encoding) | `decode-uri-component` 0.2.2 through `query-string` 7.1.3 and `expo-router` 56.2.22 | up to 8.2 (CVSS v4) | npm audit | Present in the web, iOS and Android bundles. Expo Router's default link parser uses URLSearchParams. Its bundled React Navigation fallback still calls `query-string`. The known impact is client availability, and CareNexus route reachability remains unverified. The decoder fix is 0.5.1 and `query-string` 7 requires `^0.2.2`. Expo Router's SDK 58 source drops `query-string`. | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
 | GHSA-3g3m-2fjr-6pw4 (glob AbortSignal cancellation bypass) | `glob` 13.0.6 (through `@expo/config`, `@expo/config-plugins`, `@expo/fingerprint`, `@expo/metro-config`, `@expo/cli`) | unscored (moderate) | npm audit | Build tooling that globs the repository's own files. No untrusted pattern or time-limited glob is involved. Fixed only in glob 14.0.2 (a new major version, Expo SDK 58). | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
 | GHSA-g3hv-75wg-m249 (minimatch DoS through glob-part amplification) | `minimatch` 10.2.6 (through `glob` and `@typescript-eslint` 8.72.2, dev) | unscored (moderate) | npm audit | Patterns come from the repository's own config and lint setup, never from users. Fixed only in minimatch 11.0.1 (a new major version; typescript-eslint 8.72.2 is the newest 8.x). | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 |
-| GHSA-gcqx-w48m-w2h4 (deepmerge prototype poisoning) | `deepmerge` 4.3.1 (through `@expo/config`) | 5.3 | npm audit | Expo merges the developer-written app config at build time; no request data is merged. 4.3.1 is the newest release, so no fixed version exists. | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 |
+
+[Expo Router SDK 56 link parsing](https://github.com/expo/expo/blob/sdk-56/packages/expo-router/src/fork/getStateFromPath-forks.ts) ·
+[Expo Router SDK 58 dependencies](https://github.com/expo/expo/blob/sdk-58/packages/expo-router/package.json)
 
 Rules:
 

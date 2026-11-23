@@ -301,8 +301,14 @@ public class OutboundMessageServiceTest extends CommittedIntegrationTest {
     void notBefore_delaysTheFirstAttempt() {
         // Clinic wall-clock time two hours from now, to the second.
         LocalDateTime notBefore = LocalDateTime.now(clock).plusHours(2).truncatedTo(ChronoUnit.SECONDS);
-        Integer id = outbound.queue(new OutboundRequest("EMAIL", "thomas@example.com", patient.getSystemId(),
-                "delivery-test", model(), null, null, null, "QUIET:1", 7, notBefore));
+        Integer notificationId = jdbc.queryForObject("""
+                INSERT INTO notifications (system_id, type, title, message, priority, category, is_read, created_at)
+                VALUES (?, 'APPOINTMENT', 'Appointment confirmed', 'Your appointment was booked.', 'NORMAL',
+                        'APPOINTMENT_CHANGE', FALSE, now())
+                RETURNING notification_id
+                """, Integer.class, patient.getSystemId());
+        Integer id = outbound.queue(new OutboundRequest("EMAIL", patient.getEmail(), patient.getSystemId(),
+                "delivery-test", model(), null, null, null, "QUIET:1", notificationId, notBefore));
 
         OutboundMessage message = row(id);
         assertEquals(notBefore.atZone(clock.getZone()).toInstant(), message.getNextAttemptAt(),

@@ -187,48 +187,9 @@ public class AppointmentService {
         String callerId = authorizationService.currentSystemId();
         String role = authorizationService.currentRole();
 
-        String patientSystemId = trimToNull(request.getPatientSystemId());
-        String doctorSystemId = trimToNull(request.getDoctorSystemId());
-
-        switch (role) {
-            case AuthorizationService.PATIENT -> {
-                if (patientSystemId == null) {
-                    patientSystemId = callerId;
-                } else if (!patientSystemId.equals(callerId)) {
-                    throw new AuthorizationException("You can only book appointments for yourself", RESOURCE, null);
-                }
-            }
-            case AuthorizationService.CAREGIVER -> {
-                if (patientSystemId == null) {
-                    throw new BadRequestException("Patient ID is required");
-                }
-                authorizationService.requirePatientAccess(patientSystemId, PatientPermission.MANAGE_APPOINTMENTS);
-            }
-            case AuthorizationService.DOCTOR -> {
-                if (patientSystemId == null) {
-                    throw new BadRequestException("Patient ID is required");
-                }
-                if (doctorSystemId == null) {
-                    doctorSystemId = callerId;
-                } else if (!doctorSystemId.equals(callerId)) {
-                    throw new AuthorizationException("Doctors can only book appointments in their own schedule", RESOURCE, null);
-                }
-                authorizationService.requirePatientAccess(patientSystemId, PatientPermission.MANAGE_APPOINTMENTS);
-            }
-            case AuthorizationService.ADMIN -> {
-                if (patientSystemId == null) {
-                    throw new BadRequestException("Patient ID is required");
-                }
-            }
-            default -> throw new AuthorizationException("Your role is not allowed to book appointments", RESOURCE, null);
-        }
-
-        if (doctorSystemId == null) {
-            throw new BadRequestException("Doctor ID is required");
-        }
-        if (patientSystemId.equals(doctorSystemId)) {
-            throw new BadRequestException("You cannot book an appointment with yourself");
-        }
+        BookingTarget target = authorizeBookingTarget(request, callerId, role);
+        String patientSystemId = target.patientSystemId();
+        String doctorSystemId = target.doctorSystemId();
         if (patientRepository.findBySystemId(patientSystemId).isEmpty()) {
             throw new ResourceNotFoundException("Patient not found");
         }
@@ -283,6 +244,69 @@ public class AppointmentService {
                 : null;
         publishCallChange(saved, callChange);
         return toResponse(saved, callInfoService.describeAfterChange(saved, callChange));
+    }
+
+    /** An old booking receipt can only answer a retry for the same patient, doctor and clinic start. */
+    public void authorizeBookingReplay(CreateAppointmentRequest request, AppointmentResponse stored) {
+        BookingTarget target = authorizeBookingTarget(request, authorizationService.currentSystemId(),
+                authorizationService.currentRole());
+        if (request.getScheduledAt() == null) {
+            throw new BadRequestException("Scheduled date/time is required");
+        }
+        LocalDateTime start = request.getScheduledAt().truncatedTo(ChronoUnit.MINUTES);
+        if (!target.patientSystemId().equals(stored.getPatientSystemId())
+                || !target.doctorSystemId().equals(stored.getDoctorSystemId())
+                || !start.equals(stored.getScheduledAt())) {
+            throw new ConflictException("This request key was used for a different appointment");
+        }
+    }
+
+    private record BookingTarget(String patientSystemId, String doctorSystemId) {}
+
+    private BookingTarget authorizeBookingTarget(CreateAppointmentRequest request, String callerId, String role) {
+        String patientSystemId = trimToNull(request.getPatientSystemId());
+        String doctorSystemId = trimToNull(request.getDoctorSystemId());
+
+        switch (role) {
+            case AuthorizationService.PATIENT -> {
+                if (patientSystemId == null) {
+                    patientSystemId = callerId;
+                } else if (!patientSystemId.equals(callerId)) {
+                    throw new AuthorizationException("You can only book appointments for yourself", RESOURCE, null);
+                }
+            }
+            case AuthorizationService.CAREGIVER -> {
+                if (patientSystemId == null) {
+                    throw new BadRequestException("Patient ID is required");
+                }
+                authorizationService.requirePatientAccess(patientSystemId, PatientPermission.MANAGE_APPOINTMENTS);
+            }
+            case AuthorizationService.DOCTOR -> {
+                if (patientSystemId == null) {
+                    throw new BadRequestException("Patient ID is required");
+                }
+                if (doctorSystemId == null) {
+                    doctorSystemId = callerId;
+                } else if (!doctorSystemId.equals(callerId)) {
+                    throw new AuthorizationException("Doctors can only book appointments in their own schedule", RESOURCE, null);
+                }
+                authorizationService.requirePatientAccess(patientSystemId, PatientPermission.MANAGE_APPOINTMENTS);
+            }
+            case AuthorizationService.ADMIN -> {
+                if (patientSystemId == null) {
+                    throw new BadRequestException("Patient ID is required");
+                }
+            }
+            default -> throw new AuthorizationException("Your role is not allowed to book appointments", RESOURCE, null);
+        }
+
+        if (doctorSystemId == null) {
+            throw new BadRequestException("Doctor ID is required");
+        }
+        if (patientSystemId.equals(doctorSystemId)) {
+            throw new BadRequestException("You cannot book an appointment with yourself");
+        }
+        return new BookingTarget(patientSystemId, doctorSystemId);
     }
 
     // ==================== READS ====================

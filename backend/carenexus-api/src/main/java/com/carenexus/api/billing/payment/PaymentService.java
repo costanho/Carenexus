@@ -115,6 +115,15 @@ public class PaymentService {
     public record InitiationResult(PaymentResponse payment, boolean created) {
     }
 
+    public void authorizeInitiationReplay(Integer invoiceId, PaymentResponse stored) {
+        authorizationService.requireRole(AuthorizationService.PATIENT, AuthorizationService.CAREGIVER,
+                AuthorizationService.ADMIN);
+        authorizationService.requirePatientAccess(stored.patientSystemId(), PatientPermission.MANAGE_BILLING);
+        if (!invoiceId.equals(stored.invoiceId())) {
+            throw new ConflictException("This request key was used for a different invoice");
+        }
+    }
+
     // =====================================================================================================
     // INITIATION
     // =====================================================================================================
@@ -336,7 +345,8 @@ public class PaymentService {
                 }
             }
         }
-        return new BillingConfigResponse(paymentGateway.name(), !isLocalGateway(), List.copyOf(supportedMethods),
+        return new BillingConfigResponse(paymentGateway.name(), !isLocalGateway() && paymentGateway.isConfigured(),
+                List.copyOf(supportedMethods),
                 List.copyOf(onlineMethods), systemSettingsService.getString(SettingKey.BILLING_DEFAULT_CURRENCY),
                 simulationAvailable());
     }

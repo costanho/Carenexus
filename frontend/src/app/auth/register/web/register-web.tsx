@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Controller, type Resolver, useForm } from 'react-hook-form';
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,7 +17,10 @@ import {
 } from 'react-native';
 import { ResendVerification } from '@/app/auth/login/web/login-web';
 import { PhoneInput } from '@/components/shared/phone-input';
-import { Banner, Button, ROLE_THEME, SelectField, UiThemeProvider, ariaLevel, webOnly } from '@/components/web/ui';
+import {
+  Banner, Button, ROLE_THEME, SelectField, UiThemeProvider, ariaLevel, selectRadioWithKeyboard,
+  webOnly, type WebKeyEvent,
+} from '@/components/web/ui';
 import { useResource } from '@/hooks/use-resource';
 import { applyFieldErrors } from '@/lib/api/form-errors';
 import { getCurrentLegal, register, registerFailure } from '@/lib/auth/auth.service';
@@ -317,19 +321,24 @@ export default function RegisterWeb() {
               {/* Role selector */}
               <Text style={styles.label} nativeID="register-role-label">I am a</Text>
               <View style={styles.roleRow} accessibilityRole="radiogroup" aria-labelledby="register-role-label">
-                {REGISTER_ROLES.map(r => {
+                {REGISTER_ROLES.map((r, index) => {
                   const on = role === r.key;
                   return (
-                    <TouchableOpacity
+                    <Pressable
                       key={r.key}
                       style={[styles.roleBtn, on && { borderColor: r.color, backgroundColor: r.bg }]}
                       onPress={() => chooseRole(r.key)}
-                      activeOpacity={0.8}
                       accessibilityRole="radio"
                       accessibilityLabel={r.desc ? `${r.label}, ${r.desc}` : r.label}
                       accessibilityState={{ checked: on }}
                       // react-native-web ignores accessibilityState; aria-checked tells screen readers which is selected.
                       aria-checked={on}
+                      tabIndex={on ? 0 : -1}
+                      {...webOnly({
+                        onKeyDown: (event: WebKeyEvent) => selectRadioWithKeyboard(
+                          event, index, REGISTER_ROLES.length, next => chooseRole(REGISTER_ROLES[next].key),
+                        ),
+                      })}
                     >
                       <Ionicons name={r.icon} size={20} color={on ? r.color : GRAY} aria-hidden />
                       <Text style={[styles.roleLabel, on && { color: r.color, fontWeight: '700' }]}>{r.label}</Text>
@@ -339,7 +348,7 @@ export default function RegisterWeb() {
                           <Ionicons name="checkmark" size={10} color={WHITE} aria-hidden />
                         </View>
                       )}
-                    </TouchableOpacity>
+                    </Pressable>
                   );
                 })}
               </View>

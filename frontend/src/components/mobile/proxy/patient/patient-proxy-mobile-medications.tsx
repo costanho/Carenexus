@@ -1,20 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { api } from '@/lib/auth/auth.interceptor';
-import { useCaregiverDependents, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { type PrescriptionDto, listDependentPrescriptions } from '@/hooks/use-dependent-records';
 import { daysUntilDateOnly, formatDateOnly } from '@/lib/ui/date-only';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import {
-  ALL, BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, RED, TEXT, WHITE,
-  canView, capitalize, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
-  ScreenHeader, StatRow, useDoctorNames, usePerDependentRecords, usePickedDependent, useScale, type IoniconsName,
+  BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, RED, TEXT, WHITE,
+  capitalize, CaregiverRecordProgress, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
+  ScreenHeader, StatRow, useDoctorNames, useScale, type IoniconsName,
 } from './patient-proxy-mobile-shared';
+import { useScopedCaregiverRecords } from './use-scoped-caregiver-records';
 
 interface Prescription {
   prescriptionId:      number;
   patientSystemId:     string;
   doctorSystemId:      string | null;
+  doctorName:      string | null;
   medicationName:      string;
   genericName:         string | null;
   dosage:              string | null;
@@ -32,36 +33,32 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : null;
 }
 
-function mapPrescription(r: any, patientSystemId: string): Prescription {
+function mapPrescription(r: PrescriptionDto): Prescription {
   return {
-    prescriptionId:      r?.prescriptionId ?? 0,
-    patientSystemId:     r?.patientSystemId ?? patientSystemId,
-    doctorSystemId:      str(r?.doctorSystemId),
-    medicationName:      str(r?.medicationName) ?? 'Medication',
-    genericName:         str(r?.genericName),
-    dosage:              str(r?.dosage),
-    frequency:           str(r?.frequency),
-    route:               str(r?.route),
-    quantity:            str(r?.quantity),
-    refillsAllowed:      typeof r?.refillsAllowed === 'number' ? r.refillsAllowed : null,
-    specialInstructions: str(r?.specialInstructions),
-    status:              str(r?.status) ?? 'ACTIVE',
-    prescribedDate:      str(r?.prescribedDate),
-    expiryDate:          str(r?.expiryDate),
+    prescriptionId:      r.prescriptionId ?? 0,
+    patientSystemId:     r.patientSystemId,
+    doctorSystemId:      str(r.doctorSystemId),
+    doctorName:      str(r.doctorName),
+    medicationName:      str(r.medicationName) ?? 'Medication',
+    genericName:         str(r.genericName),
+    dosage:              str(r.dosage),
+    frequency:           str(r.frequency),
+    route:               str(r.route),
+    quantity:            str(r.quantity),
+    refillsAllowed:      typeof r.refillsAllowed === 'number' ? r.refillsAllowed : null,
+    specialInstructions: str(r.specialInstructions),
+    status:              str(r.effectiveStatus) ?? 'UNKNOWN',
+    prescribedDate:      str(r.prescribedDate),
+    expiryDate:          str(r.expiryDate),
   };
-}
-
-// Module scope so usePerDependentRecords gets a stable loader
-function loadPrescriptions(dep: CaregiverDependent): Promise<Prescription[]> {
-  return api.get<any[]>(`/api/prescriptions/patient/${dep.patientSystemId}`)
-    .then(r => (Array.isArray(r.data) ? r.data : []).map(x => mapPrescription(x, dep.patientSystemId)));
 }
 
 function statusColors(s: string) {
   if (s === 'ACTIVE')    return { bg: '#D1FAE5', text: GREEN };
   if (s === 'COMPLETED') return { bg: '#F3F4F6', text: GRAY };
-  if (s === 'SUSPENDED') return { bg: '#FEF3C7', text: ORANGE };
-  return { bg: '#FEE2E2', text: RED };
+  if (s === 'ON_HOLD')   return { bg: '#FEF3C7', text: ORANGE };
+  if (s === 'CANCELLED' || s === 'EXPIRED') return { bg: '#FEE2E2', text: RED };
+  return { bg: '#F3F4F6', text: GRAY };
 }
 function routeIcon(route: string | null): IoniconsName {
   if (route === 'ORAL')    return 'tablet-portrait-outline';
@@ -170,38 +167,35 @@ function MedCard({ rx, person, showPerson, doctor }: { rx: Prescription; person:
   );
 }
 
-/** Medications: prescriptions for each loved one who shares them (GET /api/prescriptions/patient/{id}). */
+/** Medications: prescriptions for each loved one who shares them. */
 export default function PatientProxyMobileMedications({ initialPatientId, onBack }: {
   initialPatientId?: string;
   onBack: () => void;
 }) {
   const { s } = useScale();
-  const { dependents, loading: depsLoading, error: depsError, refetch: refetchDeps } = useCaregiverDependents();
-  const { items, loading, error, denied, refetch } =
-    usePerDependentRecords(dependents, 'canViewMedications', loadPrescriptions, 'Some medications could not be loaded.');
-  const doctorName = useDoctorNames();
-  const { value: who, setValue: setWho, selected } = usePickedDependent(dependents, initialPatientId, 'all');
   const [filter, setFilter] = useState<Filter>('all');
-
-  const isShared = (d: CaregiverDependent) => canView(d, 'canViewMedications') && !denied.includes(d.patientSystemId);
-  const notShared  = dependents.filter(d => !isShared(d));
-  const noneShared = dependents.length > 0 && notShared.length === dependents.length;
-
-  const scoped = useMemo(() => (who === ALL ? items : items.filter(r => r.patientSystemId === who)), [items, who]);
-  const visible = useMemo(() => {
-    const list = filter === 'all' ? [...scoped] : scoped.filter(r => r.status === filter);
-    // Active first, then newest prescription first ("YYYY-MM-DD" sorts as text)
-    return list.sort((a, b) =>
-      (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1)
-      || (b.prescribedDate ?? '').localeCompare(a.prescribedDate ?? ''));
-  }, [scoped, filter]);
-  const nameFor = (id: string) => depName(dependents.find(d => d.patientSystemId === id));
+  const {
+    dependents, depsLoading, depsError, refetchDeps, who, setWho, selected, unavailable, records,
+    notShared, hasFirstPageError, countsIncomplete,
+  } = useScopedCaregiverRecords(
+    initialPatientId, 'canViewMedications',
+    (patient, page, size) => listDependentPrescriptions(patient, { status: filter === 'all' ? undefined : filter }, page, size),
+    [filter], { keyOf: row => row.prescriptionId, errorMessage: 'Could not load medications.' },
+  );
+  const doctorName = useDoctorNames();
+  const visible = records.groups.flatMap(group => group.items
+    .filter(row => row.patientSystemId === group.patientSystemId)
+    .map(mapPrescription))
+    .sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1)
+      || (b.prescribedDate ?? '').localeCompare(a.prescribedDate ?? '') || b.prescriptionId - a.prescriptionId);
+  const nameFor = (id: string) => depName(dependents.find(dependent => dependent.patientSystemId === id));
 
   function renderBody() {
-    if (depsLoading && dependents.length === 0) return <LoadingState label="Loading loved ones" />;
-    if (depsError && dependents.length === 0)   return <ErrorState message={depsError} onRetry={refetchDeps} />;
+    if (depsLoading) return <LoadingState label="Loading loved ones" />;
+    if (depsError) return <ErrorState message={depsError} onRetry={refetchDeps} />;
+    if (unavailable) return <NotSharedState title="This loved one is unavailable" sub="Choose another loved one or select All." />;
     if (dependents.length === 0) return <EmptyState icon="people-outline" title="No loved ones linked yet" />;
-    if (selected && !isShared(selected)) {
+    if (selected && notShared.length > 0) {
       return (
         <NotSharedState
           title={`${depFirstName(selected)}'s medications are not shared with you`}
@@ -209,47 +203,40 @@ export default function PatientProxyMobileMedications({ initialPatientId, onBack
         />
       );
     }
-    if (!selected && noneShared) {
+    if (notShared.length === records.groups.length) {
       return <NotSharedState title="Medications are not shared with you" sub="Ask your loved ones to update the permissions on your caregiver access." />;
     }
-    const busy = loading && items.length === 0;
+    const busy = records.loading && visible.length === 0;
+    const total = records.loading ? '…' : hasFirstPageError ? '—' : String(records.total);
     return (
       <>
         <StatRow items={[
-          { label: 'Active', value: busy ? '…' : String(scoped.filter(r => r.status === 'ACTIVE').length), bg: '#D1FAE5', color: GREEN },
-          { label: 'Total',  value: busy ? '…' : String(scoped.length),                                    bg: PURPLE_BG, color: PURPLE },
+          { label: 'Total', value: total, bg: PURPLE_BG, color: PURPLE },
+          ...(filter === 'all' ? [{
+            label: countsIncomplete ? 'Active loaded' : 'Active', value: String(visible.filter(r => r.status === 'ACTIVE').length),
+            bg: '#D1FAE5', color: GREEN,
+          }] : []),
         ]} />
         <FilterTabs label="Medication filter" options={FILTERS} value={filter} onChange={setFilter} />
 
         {!selected && notShared.length > 0 && (
-          <NotSharedBanner text={`Medications for ${joinNames(notShared.map(depName))} are not shared with you.`} />
+          <NotSharedBanner text={`Medications for ${joinNames(notShared.map(group => depName(group.dependent)))} are not shared with you.`} />
         )}
 
-        {busy ? (
-          <LoadingState label="Loading medications" />
-        ) : error && items.length === 0 ? (
-          <ErrorState message={error} onRetry={refetch} />
-        ) : (
-          <>
-            {error ? <ErrorState compact message={error} onRetry={refetch} /> : null}
-            {visible.length === 0 ? (
-              <EmptyState
-                icon="medical-outline"
-                title={filter === 'ACTIVE' ? 'No active medications' : filter === 'COMPLETED' ? 'No completed medications' : 'No medications recorded'}
-              />
-            ) : (
-              visible.map(rx => (
-                <MedCard
-                  key={`${rx.patientSystemId}-${rx.prescriptionId}`}
-                  rx={rx}
-                  person={nameFor(rx.patientSystemId)}
-                  showPerson={!selected}
-                  doctor={doctorName(rx.doctorSystemId)}
-                />
-              ))
-            )}
-          </>
+        {busy && <LoadingState label="Loading medications" />}
+        {!busy && visible.length === 0 && !hasFirstPageError && (
+          <EmptyState icon="medical-outline" title={filter === 'ACTIVE' ? 'No active medications' : filter === 'COMPLETED' ? 'No completed medications' : 'No medications recorded'} />
         )}
+        {visible.map(rx => (
+          <MedCard
+            key={`${rx.patientSystemId}-${rx.prescriptionId}`}
+            rx={rx}
+            person={nameFor(rx.patientSystemId)}
+            showPerson={!selected}
+            doctor={rx.doctorName ?? doctorName(rx.doctorSystemId)}
+          />
+        ))}
+        <CaregiverRecordProgress records={records} showNames={!selected && dependents.length > 1} />
       </>
     );
   }

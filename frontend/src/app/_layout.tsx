@@ -3,9 +3,9 @@ import Head from 'expo-router/head';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { RouteErrorFallback } from '@/components/web/layout/error-boundary';
-import { onSessionExpired } from '@/lib/auth/auth.events';
-import { getUser, isAuthenticated } from '@/lib/auth/auth.storage';
-import { ROLE_HOME } from '@/lib/auth/auth.types';
+import { onLegalAcceptanceRequired, onSessionExpired } from '@/lib/auth/auth.events';
+import { getUser, isAuthenticated, updateSessionFlags } from '@/lib/auth/auth.storage';
+import { ACCEPT_TERMS_ROUTE, requiredAccountStep, ROLE_HOME } from '@/lib/auth/auth.types';
 import { rememberReturnTo } from '@/lib/nav/return-to';
 
 const LOGIN_ROUTE = Platform.OS === 'web'
@@ -37,6 +37,7 @@ export default function RootLayout() {
   const segments = useSegments() as readonly string[];
   const [authed, setAuthed] = useState<boolean | null>(null);
   const didRedirect = useRef(false);
+  const onDashboard = segments[0] === 'dashboard';
 
   // When the API layer can no longer refresh the session, go back to login.
   useEffect(() => {
@@ -47,6 +48,28 @@ export default function RootLayout() {
       router.replace(LOGIN_ROUTE as any);
     });
   }, [router]);
+
+  // The server may require a newer legal version during a session. The shared route works on web and native.
+  useEffect(() => {
+    if (!onDashboard) return;
+    let active = true;
+    let redirecting = false;
+    const unsubscribe = onLegalAcceptanceRequired(() => {
+      if (redirecting) return;
+      redirecting = true;
+      void updateSessionFlags({ legalActionRequired: true })
+        .then(flags => {
+          if (active) router.replace((requiredAccountStep(flags) ?? ACCEPT_TERMS_ROUTE) as any);
+        })
+        .catch(() => {
+          if (active) router.replace(ACCEPT_TERMS_ROUTE as any);
+        });
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [onDashboard, router]);
 
   useEffect(() => {
     isAuthenticated().then(setAuthed);

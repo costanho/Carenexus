@@ -1,5 +1,8 @@
 package com.carenexus.api.common.exception;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.carenexus.api.auth.service.TooManyLoginAttemptsException;
 import com.carenexus.api.common.dto.ValidationPatterns;
 import jakarta.validation.Valid;
@@ -10,6 +13,7 @@ import jakarta.validation.constraints.Size;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.InvalidDataAccessResourceUsageException;
@@ -27,6 +31,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -65,6 +73,14 @@ public class GlobalExceptionHandlerTest {
         @GetMapping("/sql")
         public void sql() {
             throw new InvalidDataAccessResourceUsageException("ERROR: column c.care_team_id does not exist");
+        }
+
+        @GetMapping("/logged/{value}")
+        public void logged(@PathVariable String value, @RequestParam boolean unavailable) {
+            if (unavailable) {
+                throw new IllegalStateException("synthetic clinical detail", new SQLException("synthetic database detail"));
+            }
+            throw new BadRequestException("Rejected value " + value);
         }
 
         @GetMapping("/dup-phone")
@@ -198,6 +214,37 @@ public class GlobalExceptionHandlerTest {
             mockMvc.perform(get(path))
                     .andExpect(status().isInternalServerError())
                     .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.GENERIC_ERROR));
+        }
+    }
+
+    @Test
+    void requestLogsKeepRouteTemplatesAndErrorTypesWithoutValuesOrExceptionText() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        ListAppender<ILoggingEvent> captured = new ListAppender<>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            mockMvc.perform(get("/t/logged/synthetic-private-path").param("unavailable", "false"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("Rejected value synthetic-private-path"));
+            mockMvc.perform(get("/t/logged/synthetic-private-path").param("unavailable", "true"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.GENERIC_ERROR));
+
+            assertEquals(2, captured.list.size());
+            assertTrue(captured.list.get(0).getFormattedMessage().contains("BadRequestException"));
+            assertTrue(captured.list.get(1).getFormattedMessage().contains("IllegalStateException"));
+            for (ILoggingEvent event : captured.list) {
+                String text = event.getFormattedMessage();
+                assertTrue(text.contains("/t/logged/{value}"));
+                assertFalse(text.contains("synthetic-private-path"));
+                assertFalse(text.contains("synthetic clinical detail"));
+                assertFalse(text.contains("synthetic database detail"));
+                assertNull(event.getThrowableProxy(), "never pass an exception with untrusted text to the logger");
+            }
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
         }
     }
 

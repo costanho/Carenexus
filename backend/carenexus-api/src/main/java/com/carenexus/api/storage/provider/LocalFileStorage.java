@@ -12,17 +12,18 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Local file storage ({@code carenexus.storage.provider=local}, the default): files live under one directory
@@ -37,8 +38,6 @@ public class LocalFileStorage implements FileStorage {
 
     public static final String PROVIDER = "local";
 
-    static final int MAX_KEY_LENGTH = 300;
-    private static final Pattern KEY_SEGMENT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]*$");
     private static final int BUFFER_SIZE = 16 * 1024;
 
     private final Path root;
@@ -53,6 +52,23 @@ public class LocalFileStorage implements FileStorage {
     /** The directory files are stored under. */
     public Path root() {
         return root;
+    }
+
+    /** A production operator provisions an already-mounted private volume. */
+    public void requirePersistentRoot() {
+        try {
+            Path systemTemp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || root.toRealPath().startsWith(systemTemp)) {
+                throw new StorageException("Production STORAGE_LOCAL_DIR must be a provisioned directory outside temporary storage");
+            }
+            PosixFileAttributeView posix = Files.getFileAttributeView(root, PosixFileAttributeView.class);
+            if (posix != null && posix.readAttributes().permissions().stream()
+                    .anyMatch(permission -> !permission.name().startsWith("OWNER_"))) {
+                throw new StorageException("Production STORAGE_LOCAL_DIR permissions must grant access only to its owner");
+            }
+        } catch (IOException exception) {
+            throw new StorageException("The production STORAGE_LOCAL_DIR could not be verified", exception);
+        }
     }
 
     /**
@@ -157,15 +173,7 @@ public class LocalFileStorage implements FileStorage {
 
     /** Validates the key and resolves it inside the root directory. */
     private Path resolve(String key) {
-        if (key == null || key.isEmpty() || key.length() > MAX_KEY_LENGTH) {
-            throw new StorageException("Invalid storage key");
-        }
-        for (String segment : key.split("/", -1)) {
-            if (!KEY_SEGMENT.matcher(segment).matches() || segment.endsWith(".tmp")) {
-                throw new StorageException("Invalid storage key");
-            }
-        }
-        Path target = root.resolve(key).normalize();
+        Path target = root.resolve(StorageKeys.validated(key)).normalize();
         if (!target.startsWith(root) || target.equals(root)) {
             throw new StorageException("Invalid storage key");
         }

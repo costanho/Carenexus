@@ -94,7 +94,8 @@ public class AppointmentController {
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey) {
         rateLimitGuard.check(BOOK_BUCKET, authorizationService.currentSystemId());
         IdempotentResult<AppointmentResponse> result = idempotencyService.execute(CREATE_SCOPE, idempotencyKey,
-                AppointmentResponse.class, () -> appointmentService.createAppointment(request));
+                AppointmentResponse.class, () -> appointmentService.createAppointment(request),
+                stored -> appointmentService.authorizeBookingReplay(request, stored));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

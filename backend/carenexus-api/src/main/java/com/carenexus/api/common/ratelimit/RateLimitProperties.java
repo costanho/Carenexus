@@ -50,14 +50,24 @@ public class RateLimitProperties {
     /** Master switch. When false, {@link RateLimitGuard#check} never refuses. */
     private boolean enabled = true;
 
-    /** Counter store: {@code memory} (per instance). */
+    /** Counter store: {@code memory} (per instance) or {@code redis} (shared). */
     private String store = "memory";
+
+    private Redis redis = new Redis();
 
     /** Upper bound on keys the in-memory store tracks at once; expired, then oldest, windows are evicted beyond it. */
     private int maxTrackedKeys = 100_000;
 
     /** Overrides per bucket name. */
     private Map<String, Bucket> buckets = new LinkedHashMap<>();
+
+    @Getter
+    @Setter
+    public static class Redis {
+        private String url;
+        private int timeoutMs = 1_000;
+        private String keyPrefix = "carenexus:rate";
+    }
 
     /** One configured bucket; a null field falls back to the code default. */
     @Getter

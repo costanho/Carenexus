@@ -36,8 +36,9 @@ public class BillingProperties {
     public static final String AUTO_INVOICE_SENT = "SENT";
     public static final String AUTO_INVOICE_OFF = "OFF";
 
-    /** Name of the built-in payment gateway and of the built-in claims provider. */
+    /** Names of the built-in payment modes and claims provider. */
     public static final String PROVIDER_LOCAL = "local";
+    public static final String PROVIDER_MANUAL = "manual";
     public static final String CLAIMS_PROVIDER_MANUAL = "manual";
 
     /** ISO-4217 code stamped on a new invoice when no administrator setting overrides it. */
@@ -63,7 +64,7 @@ public class BillingProperties {
     @Pattern(regexp = "DRAFT|SENT|OFF", message = "must be DRAFT, SENT or OFF")
     private String autoInvoice = AUTO_INVOICE_DRAFT;
 
-    /** Payment gateway selector. {@code local} = the built-in gateway that settles through a signed local callback. */
+    /** Payment mode: {@code local} for development simulation or {@code manual} for a staff-operated ledger. */
     @NotBlank
     private String provider = PROVIDER_LOCAL;
 

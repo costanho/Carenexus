@@ -6,6 +6,7 @@ import { CaregiverMessagingStatus } from '@/components/web/messages/caregiver-me
 import { NewConversation } from '@/components/web/messages/new-conversation';
 import { type PatientOption, PatientFilter } from '@/components/web/messages/patient-filter';
 import { BG, BORDER, DEFAULT_THEME, GRAY, type MessagesTheme, TEXT, ThemeContext, WHITE } from '@/components/web/messages/ui';
+import { useAction } from '@/hooks/use-action';
 import { apiErrorMessage } from '@/hooks/use-appointments';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { refreshUnreadCounts } from '@/hooks/use-notifications';
@@ -14,6 +15,7 @@ import { setThreadArchived } from '@/lib/communications/api';
 import { clearAllDrafts } from '@/lib/communications/drafts';
 import { clearAllOutboxes } from '@/lib/communications/outbox';
 import type { Message, MessagingMode, Thread } from '@/lib/communications/types';
+import { openSupportThread } from '@/lib/support/api';
 import { showMessage } from '@/lib/ui/dialogs';
 import { MobileThreadList } from './mobile-thread-list';
 import { MobileThreadView } from './mobile-thread-view';
@@ -46,7 +48,9 @@ export function MobileMessagesScreen({ mode, theme = DEFAULT_THEME, openThreadId
 
   const threads = useThreads({ archived, patientSystemId: patient?.systemId ?? null });
   const mySystemId = user?.system_id ?? null;
-  const myRole = user?.role ?? mode;
+  const contactSupport = useAction(() => openSupportThread(), {
+    errorMessage: 'The support conversation could not be opened. Please try again.',
+  });
 
   // Unsent text of anyone else who used this device is never shown and need not be kept.
   useEffect(() => {
@@ -137,6 +141,14 @@ export function MobileMessagesScreen({ mode, theme = DEFAULT_THEME, openThreadId
     threads.refetch();
   }
 
+  async function startSupport() {
+    const result = await contactSupport.run();
+    if (result.ok) {
+      setPatient(null);
+      onCreated(result.data);
+    }
+  }
+
   let content;
   if (pane.kind === 'thread') {
     const selected = threads.threads.find(t => t.threadId === pane.id) ?? known[pane.id] ?? null;
@@ -146,7 +158,7 @@ export function MobileMessagesScreen({ mode, theme = DEFAULT_THEME, openThreadId
         threadId={pane.id}
         initialThread={selected}
         mySystemId={mySystemId}
-        myRole={myRole}
+        myRole={mode}
         onBack={backToList}
         onThreadChanged={remember}
         onRead={onRead}
@@ -183,6 +195,19 @@ export function MobileMessagesScreen({ mode, theme = DEFAULT_THEME, openThreadId
             <Text style={styles.newBtnText}>New</Text>
           </TouchableOpacity>
         </View>
+        <TouchableOpacity
+          style={[styles.supportBtn, { borderColor: theme.accent }]}
+          onPress={startSupport}
+          disabled={!mySystemId || contactSupport.pending}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !mySystemId || contactSupport.pending, busy: contactSupport.pending }}
+        >
+          <Ionicons name="headset-outline" size={19} color={theme.accent} importantForAccessibility="no" />
+          <Text style={[styles.supportBtnText, { color: theme.accent }]}>
+            {contactSupport.pending ? 'Opening support…' : 'Contact support'}
+          </Text>
+        </TouchableOpacity>
+        {contactSupport.error && <Text accessibilityRole="alert" style={styles.supportError}>{contactSupport.error}</Text>}
         <View style={styles.tabs} accessibilityRole="tablist">
           {[{ key: false, label: 'Inbox' }, { key: true, label: 'Archived' }].map(tab => {
             const on = archived === tab.key;
@@ -242,6 +267,9 @@ const styles = StyleSheet.create({
   pageSub:    { fontSize: 13, color: GRAY, marginTop: 2 },
   newBtn:     { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 9, marginTop: 4 },
   newBtnText: { color: WHITE, fontSize: 14, fontWeight: '600' },
+  supportBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, minHeight: 44 },
+  supportBtnText: { fontSize: 14, fontWeight: '600' },
+  supportError: { fontSize: 13, color: '#B91C1C' },
   tabs:       { flexDirection: 'row', gap: 20 },
   tab:        { paddingVertical: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
   tabText:    { fontSize: 14, color: GRAY, fontWeight: '500' },

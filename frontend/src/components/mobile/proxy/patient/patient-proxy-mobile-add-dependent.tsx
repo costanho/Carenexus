@@ -1,12 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
-import * as Clipboard from 'expo-clipboard';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text,
+  ActivityIndicator, AppState, BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text,
   TextInput, TouchableOpacity, useWindowDimensions, View,
 } from 'react-native';
-import { api } from '@/lib/auth/auth.interceptor';
-import { daysUntilDateOnly, isValidDateOnly } from '@/lib/ui/date-only';
+import { apiError } from '@/lib/api/errors';
+import { useIdempotencyKey } from '@/lib/api/idempotency';
+import { ACCESS_LEVEL_OPTIONS, allDataFlags, PERMISSION_OPTIONS, presetDataFlags } from '@/lib/caregiver/access';
+import { createDependent } from '@/lib/caregiver/api';
+import { CREATE_DEPENDENT_STEPS, createDependentSchema, toCreateDependentBody } from '@/lib/caregiver/schemas';
+import type { AccessLevel, BloodType, CreateDependentBody, DataFlags, Gender } from '@/lib/caregiver/types';
+import { confirmAction } from '@/lib/ui/dialogs';
 
 const WHITE      = '#FFFFFF';
 const TEXT       = '#111827';
@@ -18,24 +22,17 @@ const PURPLE     = '#7C3AED';
 const PURPLE_BG  = '#F5F3FF';
 const PURPLE_LIGHT = '#EDE9FE';
 const GREEN      = '#047857';
-const ORANGE     = '#B45309';
 const RED        = '#B91C1C';
 
 // ─── Scaling ──────────────────────────────────────────────────────────────────
 
 function useScale() {
-  const { width, height } = useWindowDimensions();
-  const s  = (n: number) => Math.round(n * (width  / 390));
-  const sh = (n: number) => Math.round(n * (height / 844));
-  return { s, sh, width };
+  const { width } = useWindowDimensions();
+  const s = (n: number) => Math.round(n * (width / 390));
+  return { s };
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-type AccessLevel = 'FULL_ACCESS' | 'VIEW_ONLY' | 'EDIT_ONLY' | 'CUSTOM';
-type Gender      = 'MALE' | 'FEMALE' | 'OTHER';
-type HealthStat  = 'STABLE' | 'MONITOR' | 'CRITICAL';
-type BloodType   = 'A+' | 'A-' | 'B+' | 'B-' | 'O+' | 'O-' | 'AB+' | 'AB-';
 
 interface PersonalForm {
   first_name: string; last_name: string;
@@ -43,16 +40,11 @@ interface PersonalForm {
 }
 interface HealthForm {
   date_of_birth: string; gender: Gender | '';
-  blood_type: BloodType | ''; health_status: HealthStat;
+  blood_type: BloodType | '';
   allergies: string[]; chronic_conditions: string[];
 }
-interface AccessForm {
+interface AccessForm extends DataFlags {
   relationship: string; access_level: AccessLevel; expires_at: string;
-  can_view_records: boolean; can_view_appointments: boolean;
-  can_view_medications: boolean; can_view_lab_results: boolean;
-  can_view_imaging: boolean;
-  can_view_consultations: boolean; can_schedule_appointments: boolean;
-  can_manage_care_plan: boolean;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -60,44 +52,24 @@ interface AccessForm {
 // Temporary password: 12 random characters with at least one letter and one digit (backend rule:
 // at least 8 characters with a letter and a number).
 function generatePassword() {
+  const crypto = globalThis.crypto;
+  if (typeof crypto?.getRandomValues !== 'function') return '';
   const letters = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ';
   const digits  = '23456789';
   const all     = letters + digits;
-  const pick = (set: string) => {
-    const buf = new Uint32Array(1);
-    if (typeof globalThis.crypto?.getRandomValues === 'function') globalThis.crypto.getRandomValues(buf);
-    else buf[0] = Math.floor(Math.random() * 0xffffffff);
-    return set[buf[0] % set.length];
-  };
+  const buf = new Uint8Array(1);
+  function index(length: number) {
+    const limit = 256 - (256 % length);
+    do { crypto.getRandomValues(buf); } while (buf[0] >= limit);
+    return buf[0] % length;
+  }
+  const pick = (set: string) => set[index(set.length)];
   const chars = [pick(letters), pick(digits), ...Array.from({ length: 10 }, () => pick(all))];
   for (let i = chars.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = index(i + 1);
     [chars[i], chars[j]] = [chars[j], chars[i]];
   }
   return chars.join('');
-}
-
-// Dates are typed as YYYY-MM-DD and checked on their Y-M-D parts only (see lib/ui/date-only): parsing them
-// through Date shifts the day in time zones ahead of UTC. An expiry date means "until the end of that day".
-
-// Messaging is not part of an access level: it is a separate request the patient approves, so it stays off here.
-function permissionsForLevel(level: AccessLevel): Partial<AccessForm> {
-  if (level === 'FULL_ACCESS') return {
-    can_view_records: true, can_view_appointments: true, can_view_medications: true,
-    can_view_lab_results: true, can_view_imaging: true,
-    can_view_consultations: true, can_schedule_appointments: true, can_manage_care_plan: true,
-  };
-  if (level === 'VIEW_ONLY') return {
-    can_view_records: true, can_view_appointments: true, can_view_medications: true,
-    can_view_lab_results: true, can_view_imaging: false,
-    can_view_consultations: true, can_schedule_appointments: false, can_manage_care_plan: false,
-  };
-  if (level === 'EDIT_ONLY') return {
-    can_view_records: true, can_view_appointments: true, can_view_medications: true,
-    can_view_lab_results: true, can_view_imaging: true,
-    can_view_consultations: true, can_schedule_appointments: true, can_manage_care_plan: false,
-  };
-  return {};
 }
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
@@ -110,9 +82,9 @@ function MLabel({ text, required, s }: { text: string; required?: boolean; s: (n
   );
 }
 
-function MInput({ value, onChange, placeholder, error, secureTextEntry, keyboardType, label, s }: {
+function MInput({ value, onChange, placeholder, error, secureTextEntry, sensitive, keyboardType, label, s }: {
   value: string; onChange: (v: string) => void; placeholder?: string;
-  error?: string; secureTextEntry?: boolean; keyboardType?: any;
+  error?: string; secureTextEntry?: boolean; sensitive?: boolean; keyboardType?: any;
   /** Spoken name of the field (the visible label is a separate Text). */
   label?: string;
   s: (n: number) => number;
@@ -126,6 +98,7 @@ function MInput({ value, onChange, placeholder, error, secureTextEntry, keyboard
         placeholder={placeholder}
         placeholderTextColor={GRAY2}
         secureTextEntry={secureTextEntry}
+        contextMenuHidden={sensitive}
         keyboardType={keyboardType}
         autoCapitalize="none"
         accessibilityLabel={label}
@@ -295,156 +268,181 @@ export default function PatientProxyMobileAddDependent({
   const [step, setStep] = useState(0);
 
   const [personal, setPersonal] = useState<PersonalForm>({
-    first_name: '', last_name: '', email: '', phone: '',
-    password: generatePassword(),
+    first_name: '', last_name: '', email: '', phone: '', password: '',
   });
   const [health, setHealth] = useState<HealthForm>({
-    date_of_birth: '', gender: '', blood_type: '',
-    health_status: 'STABLE', allergies: [], chronic_conditions: [],
+    date_of_birth: '', gender: '', blood_type: '', allergies: [], chronic_conditions: [],
   });
-  const [access, setAccess] = useState<AccessForm>({
-    relationship: '', access_level: 'FULL_ACCESS', expires_at: '',
-    can_view_records: true, can_view_appointments: true, can_view_medications: true,
-    can_view_lab_results: true, can_view_imaging: true,
-    can_view_consultations: true, can_schedule_appointments: true, can_manage_care_plan: true,
-  });
+  const [access, setAccess] = useState<AccessForm>(() => ({
+    relationship: '', access_level: 'FULL_ACCESS', expires_at: '', ...allDataFlags(true),
+  }));
 
-  const [errors,     setErrors]     = useState<Record<string, string>>({});
+  const [guardianAttested, setGuardianAttested] = useState(false);
+  const [giveSignIn, setGiveSignIn] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [submitErr,  setSubmitErr]  = useState('');
-  const [success,    setSuccess]    = useState(false);
-  const [pwVisible,  setPwVisible]  = useState(false);
-  const [pwCopied,   setPwCopied]   = useState(false);
+  const [submitErr, setSubmitErr] = useState('');
+  const [created, setCreated] = useState<CreateDependentBody | null>(null);
+  const [retryBody, setRetryBody] = useState<CreateDependentBody | null>(null);
+  const [pwVisible, setPwVisible] = useState(false);
+  const busy = useRef(false);
+  const key = useIdempotencyKey();
+  const dirty = !!(personal.first_name || personal.last_name || personal.email || personal.phone || health.date_of_birth);
 
-  // "Copied" reverts after a moment so the button can be used again.
-  useEffect(() => {
-    if (!pwCopied) return;
-    const t = setTimeout(() => setPwCopied(false), 2500);
-    return () => clearTimeout(t);
-  }, [pwCopied]);
-
-  async function copyPassword() {
-    try {
-      await Clipboard.setStringAsync(personal.password);
-      setPwCopied(true);
-    } catch {
-      // Clipboard unavailable: the password can still be revealed and long-pressed to copy.
-      setPwCopied(false);
+  const goBack = useCallback(async () => {
+    if (busy.current) return;
+    if (created) { onDone(); return; }
+    if (step > 0 && !retryBody) { setStep(step - 1); return; }
+    if (retryBody) {
+      const confirmed = await confirmAction(
+        'Leave without confirming?',
+        'Check your loved ones before starting another request. This one may already have succeeded.',
+        'Leave',
+      );
+      if (!confirmed) return;
+    } else if (dirty && !await confirmAction('Discard this draft?', 'Your unsaved details will be cleared.', 'Discard', true)) {
+      return;
     }
-  }
+    onCancel();
+  }, [created, dirty, onCancel, onDone, retryBody, step]);
 
-  function setP(k: keyof PersonalForm, v: string) {
-    setPersonal(p => ({ ...p, [k]: v }));
-    if (errors[k]) setErrors(e => ({ ...e, [k]: '' }));
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { void goBack(); return true; });
+    const app = AppState.addEventListener('change', state => {
+      if (state !== 'active') setPwVisible(false);
+    });
+    return () => { back.remove(); app.remove(); };
+  }, [goBack]);
+
+  function setP(k: keyof PersonalForm, value: string) {
+    setPersonal(p => ({ ...p, [k]: value }));
   }
-  function setH(k: keyof HealthForm, v: any) {
-    setHealth(h => ({ ...h, [k]: v }));
-    if (errors[k]) setErrors(e => ({ ...e, [k]: '' }));
+  function setH<K extends keyof HealthForm>(k: K, value: HealthForm[K]) {
+    setHealth(h => ({ ...h, [k]: value }));
   }
-  function setA(k: keyof AccessForm, v: any) {
-    setAccess(a => ({ ...a, [k]: v }));
-    if (errors[k]) setErrors(e => ({ ...e, [k]: '' }));
+  function setA<K extends keyof AccessForm>(k: K, value: AccessForm[K]) {
+    setAccess(a => ({ ...a, [k]: value }));
   }
 
   function changeAccessLevel(level: AccessLevel) {
-    setAccess(a => ({ ...a, access_level: level, ...permissionsForLevel(level) }));
+    setAccess(a => ({ ...a, access_level: level, ...presetDataFlags(level, a) }));
+  }
+
+  function changeSignIn(enabled: boolean) {
+    setGiveSignIn(enabled);
+    if (!enabled) {
+      setPersonal(p => ({ ...p, email: '', password: '' }));
+      setPwVisible(false);
+    }
   }
 
   function regeneratePassword() {
-    setP('password', generatePassword());
+    const password = generatePassword();
+    if (password) setP('password', password);
+    else setErrors(previous => ({ ...previous, password: 'Enter a temporary password to continue.' }));
   }
 
-  function validateStep1() {
-    const e: Record<string, string> = {};
-    if (!personal.first_name.trim()) e.first_name = 'Required';
-    if (!personal.last_name.trim())  e.last_name  = 'Required';
-    if (!personal.email.trim())      e.email      = 'Required';
-    else if (!/\S+@\S+\.\S+/.test(personal.email)) e.email = 'Invalid email';
-    if (!personal.phone.trim())      e.phone      = 'Required';
-    if (personal.password.length < 8 || !/[A-Za-z]/.test(personal.password) || !/\d/.test(personal.password))
-      e.password = 'At least 8 characters with a letter and a number';
-    setErrors(e);
-    return Object.keys(e).length === 0;
-  }
-
-  function validateStep2() {
-    const e: Record<string, string> = {};
-    const dob = health.date_of_birth.trim();
-    if (!dob) e.date_of_birth = 'Required';
-    else if (!isValidDateOnly(dob)) e.date_of_birth = 'Use a real date as YYYY-MM-DD';
-    else if ((daysUntilDateOnly(dob) ?? 0) > 0) e.date_of_birth = 'Date of birth cannot be in the future';
-    if (!health.gender)        e.gender        = 'Select a gender';
-    if (!health.blood_type)    e.blood_type    = 'Select blood type';
-    setErrors(e);
-    return Object.keys(e).length === 0;
-  }
-
-  function validateStep3() {
-    const e: Record<string, string> = {};
-    if (!access.relationship.trim()) e.relationship = 'Required';
-    const expiry = access.expires_at.trim();
-    if (expiry && !isValidDateOnly(expiry)) e.expires_at = 'Use a real date as YYYY-MM-DD';
-    else if (expiry && (daysUntilDateOnly(expiry) ?? 0) < 0) e.expires_at = 'Expiry date cannot be in the past';
-    setErrors(e);
-    return Object.keys(e).length === 0;
+  function validatedDraft() {
+    return createDependentSchema.safeParse({
+      ...access,
+      firstName: personal.first_name,
+      lastName: personal.last_name,
+      email: giveSignIn ? personal.email : '',
+      phone: personal.phone,
+      password: giveSignIn ? personal.password : '',
+      dateOfBirth: health.date_of_birth.trim(),
+      gender: health.gender,
+      bloodType: health.blood_type,
+      allergies: health.allergies,
+      chronicConditions: health.chronic_conditions,
+      accessLevel: access.access_level,
+      expiresOn: access.expires_at.trim(),
+      guardianAttested,
+      canMessageCareTeam: false,
+      canJoinCalls: false,
+    });
   }
 
   function nextStep() {
-    if (step === 0 && !validateStep1()) return;
-    if (step === 1 && !validateStep2()) return;
-    setStep(s => s + 1);
+    const result = validatedDraft();
+    const issues = result.success ? [] : result.error.issues;
+    const fieldErrors = Object.fromEntries(CREATE_DEPENDENT_STEPS[step].flatMap(field => {
+      const issue = issues.find(issue => issue.path[0] === field);
+      return issue ? [[field, issue.message]] : [];
+    }));
+    if (step === 0 && giveSignIn && !personal.email.trim()) fieldErrors.email = 'Email address is required';
+    setErrors(fieldErrors);
+    if (Object.keys(fieldErrors).length === 0) setStep(current => current + 1);
   }
 
-  async function handleSubmit() {
-    if (!validateStep3()) return;
+  async function submit(body: CreateDependentBody) {
+    if (busy.current) return;
+    busy.current = true;
     setSubmitting(true);
     setSubmitErr('');
-
     try {
-      // One atomic call: the backend creates the patient account, the health profile and this caregiver's
-      // access grant in a single transaction (nothing is created if any part fails). The caregiver is taken
-      // from the signed-in session, never from this body.
-      await api.post('/api/caregiver/dependents', {
-        firstName:   personal.first_name.trim(),
-        lastName:    personal.last_name.trim(),
-        email:       personal.email.trim().toLowerCase(),
-        phone:       personal.phone.trim(),
-        password:    personal.password,
-
-        dateOfBirth:       health.date_of_birth.trim(),
-        gender:            health.gender || null,
-        bloodType:         health.blood_type || null,
-        healthStatus:      health.health_status,
-        allergies:         health.allergies,
-        chronicConditions: health.chronic_conditions,
-
-        relationship:            access.relationship.trim().toLowerCase(),
-        accessLevel:             access.access_level,
-        expiresAt:               access.expires_at.trim() || null,
-        canViewRecords:          access.can_view_records,
-        canViewAppointments:     access.can_view_appointments,
-        canViewMedications:      access.can_view_medications,
-        canViewLabResults:       access.can_view_lab_results,
-        canViewImaging:          access.can_view_imaging,
-        // Never requested from here: messaging is a separate request the patient approves.
-        canMessageCareTeam:      false,
-        canViewConsultations:    access.can_view_consultations,
-        canScheduleAppointments: access.can_schedule_appointments,
-        canManageCarePlan:       access.can_manage_care_plan,
-      });
-
-      setSuccess(true);
-    } catch (err: any) {
-      const msg = err?.response?.data?.message
-        ?? (err?.response ? 'Something went wrong. Please try again.' : 'Unable to reach the server. Please check your connection.');
-      setSubmitErr(msg);
+      await createDependent(body, key.current());
+      setRetryBody(null);
+      setPwVisible(false);
+      setCreated(body);
+      setPersonal(p => ({ ...p, password: '' }));
+    } catch (err) {
+      const failure = apiError(err, 'Could not add your loved one. Please try again.');
+      if (failure.status === 0 || failure.status >= 500 || failure.code === 'IDEMPOTENCY_IN_PROGRESS') {
+        setRetryBody(body);
+        setSubmitErr('We could not confirm that your loved one was added. Retry to send the same request.');
+      } else {
+        setRetryBody(null);
+        key.renew();
+        setSubmitErr(failure.message);
+      }
     } finally {
+      busy.current = false;
       setSubmitting(false);
     }
   }
 
+  function handleSubmit() {
+    const result = validatedDraft();
+    if (!result.success || (giveSignIn && !personal.email.trim())) {
+      const errors: Record<string, string> = result.success
+        ? {}
+        : Object.fromEntries(result.error.issues.map(issue => [String(issue.path[0]), issue.message]));
+      if (giveSignIn && !personal.email.trim()) errors.email = 'Email address is required';
+      setErrors(errors);
+      const invalid = CREATE_DEPENDENT_STEPS.findIndex(fields => fields.some(field => errors[field]));
+      if (invalid >= 0) setStep(invalid);
+      return;
+    }
+    void submit(toCreateDependentBody(result.data));
+  }
+
+  if (retryBody) {
+    return (
+      <ScrollView contentContainerStyle={{ padding: s(16) }} style={{ flex: 1, backgroundColor: BG }}>
+        <MCard title="Confirm the request" sub="Retry the same request to avoid creating a second account." s={s}>
+          {submitErr ? <Text accessibilityRole="alert" style={styles.errorBannerText}>{submitErr}</Text> : null}
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Retry adding loved one"
+            accessibilityState={{ disabled: submitting, busy: submitting }}
+            disabled={submitting}
+            onPress={() => { void submit(retryBody); }}
+            style={[styles.primaryBtn, { borderRadius: s(10), padding: s(12) }]}
+          >
+            <Text style={[styles.primaryBtnText, { fontSize: s(14) }]}>{submitting ? 'Retrying…' : 'Retry adding loved one'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" disabled={submitting} onPress={() => { void goBack(); }}>
+            <Text style={styles.backBtnText}>Back to dashboard</Text>
+          </TouchableOpacity>
+        </MCard>
+      </ScrollView>
+    );
+  }
+
   // ── Success ──────────────────────────────────────────────────────────────────
-  if (success) {
+  if (created) {
     return (
       <ScrollView
         style={{ flex: 1, backgroundColor: BG }}
@@ -457,45 +455,39 @@ export default function PatientProxyMobileAddDependent({
           </View>
           <Text style={[styles.successTitle, { fontSize: s(22), textAlign: 'center' }]} accessibilityRole="header">Loved One Added!</Text>
           <Text style={[styles.cardSub, { fontSize: s(13), textAlign: 'center', lineHeight: s(20) }]}>
-            {personal.first_name} {personal.last_name} has been added as a linked patient under your care.
+            {created.firstName} {created.lastName} has been added as a linked patient under your care.
           </Text>
 
-          <View style={[styles.credentialsBox, { borderRadius: s(12), padding: s(16), gap: s(10) }]}>
-            <Text style={[styles.cardTitle, { fontSize: s(13), marginBottom: s(4) }]}>
-              Login Credentials for {personal.first_name}
-            </Text>
-            <View style={[styles.credRow, { gap: s(8) }]}>
-              <Text style={[styles.cardSub, { fontSize: s(12) }]}>Email</Text>
-              <Text style={[styles.credValue, { fontSize: s(13) }]} numberOfLines={1} selectable>{personal.email}</Text>
-            </View>
-            <View style={[styles.credRow, { gap: s(8) }]}>
-              <Text style={[styles.cardSub, { fontSize: s(12) }]}>Password</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(6), flexShrink: 1 }}>
-                <Text style={[styles.credValue, { fontSize: s(13) }]} selectable={pwVisible}>
-                  {pwVisible ? personal.password : '••••••••••••'}
+          {created.email && created.password ? (
+            <View style={[styles.credentialsBox, { borderRadius: s(12), padding: s(16), gap: s(10) }]}>
+              <Text style={[styles.cardTitle, { fontSize: s(13) }]}>Sign-in details</Text>
+              <View style={[styles.credRow, { gap: s(8) }]}>
+                <Text style={[styles.cardSub, { fontSize: s(12) }]}>Email</Text>
+                <Text style={[styles.credValue, { fontSize: s(13) }]} numberOfLines={2}>{created.email}</Text>
+              </View>
+              <View style={[styles.credRow, { gap: s(8) }]}>
+                <Text style={[styles.cardSub, { fontSize: s(12) }]}>Temporary password</Text>
+                <Text style={[styles.credValue, { fontSize: s(13) }]}>
+                  {pwVisible ? created.password : '••••••••'}
                 </Text>
                 <TouchableOpacity
-                  onPress={() => setPwVisible(v => !v)}
-                  hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}
+                  onPress={() => setPwVisible(value => !value)}
                   accessibilityRole="button"
                   accessibilityLabel={pwVisible ? 'Hide password' : 'Show password'}
+                  hitSlop={8}
                 >
-                  <Ionicons name={pwVisible ? 'eye-off-outline' : 'eye-outline'} size={s(16)} color={GRAY} importantForAccessibility="no" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={copyPassword}
-                  hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}
-                  accessibilityRole="button"
-                  accessibilityLabel={pwCopied ? 'Password copied' : 'Copy password'}
-                >
-                  <Ionicons name={pwCopied ? 'checkmark-outline' : 'copy-outline'} size={s(16)} color={pwCopied ? '#047857' : GRAY} importantForAccessibility="no" />
+                  <Ionicons name={pwVisible ? 'eye-off-outline' : 'eye-outline'} size={s(18)} color={GRAY} importantForAccessibility="no" />
                 </TouchableOpacity>
               </View>
+              <Text style={[styles.cardSub, { fontSize: s(11) }]}>
+                Share the temporary password with {created.firstName} in person. This screen shows it only once.
+              </Text>
             </View>
-            <Text style={[styles.cardSub, { fontSize: s(11), fontStyle: 'italic', marginTop: s(2) }]}>
-              Share these credentials with {personal.first_name} securely, in person or by phone. Do not send the password by email or SMS.
+          ) : (
+            <Text style={[styles.cardSub, { fontSize: s(13) }]}>
+              You manage this account for now. Open the loved one’s profile to invite them to sign in.
             </Text>
-          </View>
+          )}
 
           <TouchableOpacity
             style={[styles.primaryBtn, { borderRadius: s(12), paddingVertical: s(14), marginTop: s(4) }]}
@@ -525,7 +517,7 @@ export default function PatientProxyMobileAddDependent({
       <View style={[styles.pageHeader, { gap: s(4), marginBottom: s(16) }]}>
         <TouchableOpacity
           style={[styles.backBtn, { gap: s(6), marginBottom: s(6) }]}
-          onPress={onCancel}
+          onPress={() => { void goBack(); }}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel="Back to dashboard"
@@ -547,45 +539,51 @@ export default function PatientProxyMobileAddDependent({
             <View style={{ flexDirection: 'row', gap: s(10) }}>
               <View style={{ flex: 1 }}>
                 <MLabel text="First Name" required s={s} />
-                <MInput value={personal.first_name} onChange={v => setP('first_name', v)} placeholder="Thomas" error={errors.first_name} label="First name" s={s} />
+                <MInput value={personal.first_name} onChange={v => setP('first_name', v)} placeholder="Thomas" error={errors.firstName} label="First name" s={s} />
               </View>
               <View style={{ flex: 1 }}>
                 <MLabel text="Last Name" required s={s} />
-                <MInput value={personal.last_name} onChange={v => setP('last_name', v)} placeholder="Dube" error={errors.last_name} label="Last name" s={s} />
+                <MInput value={personal.last_name} onChange={v => setP('last_name', v)} placeholder="Dube" error={errors.lastName} label="Last name" s={s} />
               </View>
             </View>
 
-            <MLabel text="Email Address" required s={s} />
-            <MInput value={personal.email} onChange={v => setP('email', v)} placeholder="thomas.dube@email.com" keyboardType="email-address" error={errors.email} label="Email address" s={s} />
+            <MLabel text="Phone number (optional)" s={s} />
+            <MInput value={personal.phone} onChange={value => setP('phone', value)} placeholder="+263771234567"
+              keyboardType="phone-pad" error={errors.phone} label="Phone number" s={s} />
 
-            <MLabel text="Phone Number" required s={s} />
-            <MInput value={personal.phone} onChange={v => setP('phone', v)} placeholder="+263771234567" keyboardType="phone-pad" error={errors.phone} label="Phone number" s={s} />
-
-            <MLabel text="Temporary Password" s={s} />
-            <View style={{ flexDirection: 'row', gap: s(8), alignItems: 'center' }}>
-              <View style={{ flex: 1 }}>
-                <MInput value={personal.password} onChange={v => setP('password', v)} secureTextEntry={!pwVisible} error={errors.password} label="Temporary password" s={s} />
-              </View>
-              <TouchableOpacity
-                style={[styles.iconBtn, { width: s(42), height: s(42), borderRadius: s(10) }]}
-                onPress={() => setPwVisible(v => !v)}
-                accessibilityRole="button"
-                accessibilityLabel={pwVisible ? 'Hide password' : 'Show password'}
-              >
-                <Ionicons name={pwVisible ? 'eye-off-outline' : 'eye-outline'} size={s(18)} color={GRAY} importantForAccessibility="no" />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.iconBtn, { width: s(42), height: s(42), borderRadius: s(10) }]}
-                onPress={regeneratePassword}
-                accessibilityRole="button"
-                accessibilityLabel="Generate a new password"
-              >
-                <Ionicons name="refresh-outline" size={s(18)} color={PURPLE} importantForAccessibility="no" />
-              </TouchableOpacity>
-            </View>
-            <Text style={[styles.hint, { fontSize: s(11) }]}>
-              Share this temporary password securely with the patient.
-            </Text>
+            <MPermSwitch label="Add sign-in details" value={giveSignIn} onChange={changeSignIn} s={s} />
+            {giveSignIn ? (
+              <>
+                <MLabel text="Email address" required s={s} />
+                <MInput value={personal.email} onChange={value => setP('email', value)} placeholder="you@example.com"
+                  keyboardType="email-address" error={errors.email} label="Email address" s={s} />
+                <MLabel text="Temporary password" required s={s} />
+                <View style={{ flexDirection: 'row', gap: s(8), alignItems: 'center' }}>
+                  <View style={{ flex: 1 }}>
+                    <MInput value={personal.password} onChange={value => setP('password', value)} secureTextEntry={!pwVisible}
+                      sensitive error={errors.password} label="Temporary password" s={s} />
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.iconBtn, { width: s(42), height: s(42), borderRadius: s(10) }]}
+                    onPress={() => setPwVisible(value => !value)}
+                    accessibilityRole="button"
+                    accessibilityLabel={pwVisible ? 'Hide password' : 'Show password'}
+                  >
+                    <Ionicons name={pwVisible ? 'eye-off-outline' : 'eye-outline'} size={s(16)} color={GRAY} importantForAccessibility="no" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.iconBtn, { width: s(42), height: s(42), borderRadius: s(10) }]}
+                    onPress={regeneratePassword}
+                    accessibilityRole="button"
+                    accessibilityLabel="Generate a temporary password"
+                  >
+                    <Ionicons name="refresh-outline" size={s(16)} color={PURPLE} importantForAccessibility="no" />
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <Text style={[styles.hint, { fontSize: s(11) }]}>Manage this account for now and invite your loved one to sign in later.</Text>
+            )}
           </View>
         </MCard>
       )}
@@ -594,10 +592,10 @@ export default function PatientProxyMobileAddDependent({
       {step === 1 && (
         <MCard title="Health Profile" sub="Medical and demographic information" s={s}>
           <View style={{ gap: s(6) }}>
-            <MLabel text="Date of Birth" required s={s} />
-            <MInput value={health.date_of_birth} onChange={v => setH('date_of_birth', v)} placeholder="YYYY-MM-DD" error={errors.date_of_birth} label="Date of birth, YYYY-MM-DD" s={s} />
+            <MLabel text="Date of birth (optional)" s={s} />
+            <MInput value={health.date_of_birth} onChange={v => setH('date_of_birth', v)} placeholder="YYYY-MM-DD" error={errors.dateOfBirth} label="Date of birth, YYYY-MM-DD" s={s} />
 
-            <MLabel text="Gender" required s={s} />
+            <MLabel text="Gender (optional)" s={s} />
             <MSelectRow<Gender>
               options={[{ value: 'MALE', label: 'Male' }, { value: 'FEMALE', label: 'Female' }, { value: 'OTHER', label: 'Other' }]}
               value={health.gender}
@@ -607,7 +605,7 @@ export default function PatientProxyMobileAddDependent({
             />
             {errors.gender ? <Text style={[styles.errorText, { fontSize: s(11) }]}>{errors.gender}</Text> : null}
 
-            <MLabel text="Blood Type" required s={s} />
+            <MLabel text="Blood type (optional)" s={s} />
             <MSelectRow<BloodType>
               options={(['A+','A-','B+','B-','O+','O-','AB+','AB-'] as BloodType[]).map(v => ({ value: v, label: v }))}
               value={health.blood_type}
@@ -615,20 +613,7 @@ export default function PatientProxyMobileAddDependent({
               label="Blood type"
               s={s}
             />
-            {errors.blood_type ? <Text style={[styles.errorText, { fontSize: s(11) }]}>{errors.blood_type}</Text> : null}
-
-            <MLabel text="Health Status" required s={s} />
-            <MSelectRow<HealthStat>
-              options={[
-                { value: 'STABLE',   label: 'Stable'   },
-                { value: 'MONITOR',  label: 'Monitor'  },
-                { value: 'CRITICAL', label: 'Critical' },
-              ]}
-              value={health.health_status}
-              onChange={v => setH('health_status', v)}
-              label="Health status"
-              s={s}
-            />
+            {errors.bloodType ? <Text style={[styles.errorText, { fontSize: s(11) }]}>{errors.bloodType}</Text> : null}
 
             <MLabel text="Known Allergies" s={s} />
             <MTagInput
@@ -660,33 +645,28 @@ export default function PatientProxyMobileAddDependent({
 
             <MLabel text="Access Level" required s={s} />
             <View style={{ gap: s(8), marginBottom: s(4) }} accessibilityRole="radiogroup" accessibilityLabel="Access level">
-              {([
-                { value: 'FULL_ACCESS', label: 'Full Access',  sub: 'All permissions enabled',           color: GREEN  },
-                { value: 'VIEW_ONLY',   label: 'View Only',    sub: 'Read records, no actions',          color: PURPLE },
-                { value: 'EDIT_ONLY',   label: 'Edit Only',    sub: 'View + schedule',                   color: ORANGE },
-                { value: 'CUSTOM',      label: 'Custom',        sub: 'Set individual permissions below', color: GRAY   },
-              ] as { value: AccessLevel; label: string; sub: string; color: string }[]).map(opt => (
+              {ACCESS_LEVEL_OPTIONS.map(opt => (
                 <TouchableOpacity
                   key={opt.value}
                   style={[
                     styles.accessCard,
                     { borderRadius: s(12), padding: s(12), gap: s(10) },
-                    access.access_level === opt.value && { borderColor: opt.color, borderWidth: 2 },
+                    access.access_level === opt.value && { borderColor: PURPLE, borderWidth: 2 },
                   ]}
                   activeOpacity={0.7}
                   onPress={() => changeAccessLevel(opt.value)}
                   accessibilityRole="radio"
-                  accessibilityLabel={`${opt.label}: ${opt.sub}`}
+                  accessibilityLabel={`${opt.label}: ${opt.description}`}
                   accessibilityState={{ selected: access.access_level === opt.value, checked: access.access_level === opt.value }}
                 >
-                  <View style={[styles.accessRadio, { width: s(18), height: s(18), borderRadius: s(9) }, access.access_level === opt.value && { borderColor: opt.color }]}>
+                  <View style={[styles.accessRadio, { width: s(18), height: s(18), borderRadius: s(9) }, access.access_level === opt.value && { borderColor: PURPLE }]}>
                     {access.access_level === opt.value && (
-                      <View style={[styles.accessRadioDot, { width: s(8), height: s(8), borderRadius: s(4), backgroundColor: opt.color }]} />
+                      <View style={[styles.accessRadioDot, { width: s(8), height: s(8), borderRadius: s(4), backgroundColor: PURPLE }]} />
                     )}
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.accessCardLabel, { fontSize: s(13) }, access.access_level === opt.value && { color: opt.color }]}>{opt.label}</Text>
-                    <Text style={[styles.cardSub, { fontSize: s(11) }]}>{opt.sub}</Text>
+                    <Text style={[styles.accessCardLabel, { fontSize: s(13) }, access.access_level === opt.value && { color: PURPLE }]}>{opt.label}</Text>
+                    <Text style={[styles.cardSub, { fontSize: s(11) }]}>{opt.description}</Text>
                   </View>
                 </TouchableOpacity>
               ))}
@@ -695,24 +675,20 @@ export default function PatientProxyMobileAddDependent({
             {access.access_level === 'CUSTOM' && (
               <View style={[styles.permBox, { borderRadius: s(12), padding: s(14) }]}>
                 <Text style={[styles.cardTitle, { fontSize: s(13), marginBottom: s(10) }]} accessibilityRole="header">Individual Permissions</Text>
-                {([
-                  { key: 'can_view_records',          label: 'View Medical Records'     },
-                  { key: 'can_view_appointments',     label: 'View Appointments'        },
-                  { key: 'can_view_medications',      label: 'View Medications'         },
-                  { key: 'can_view_lab_results',      label: 'View Lab Results'         },
-                  { key: 'can_view_imaging',          label: 'View Imaging Results'     },
-                  { key: 'can_view_consultations',    label: 'View Consultations'       },
-                  { key: 'can_schedule_appointments', label: 'Schedule Appointments'    },
-                  { key: 'can_manage_care_plan',      label: 'Manage Care Plan'         },
-                ] as { key: keyof AccessForm; label: string }[]).map(p => (
-                  <MPermSwitch key={p.key} label={p.label} value={access[p.key] as boolean} onChange={v => setA(p.key, v)} s={s} />
+                {PERMISSION_OPTIONS.map(permission => (
+                  <MPermSwitch key={permission.flag} label={permission.label} value={access[permission.flag]}
+                    onChange={value => setA(permission.flag, value)} s={s} />
                 ))}
               </View>
             )}
 
             <MLabel text="Access Expiry Date (optional)" s={s} />
-            <MInput value={access.expires_at} onChange={v => setA('expires_at', v)} placeholder="YYYY-MM-DD" error={errors.expires_at} label="Access expiry date, YYYY-MM-DD, optional" s={s} />
+            <MInput value={access.expires_at} onChange={v => setA('expires_at', v)} placeholder="YYYY-MM-DD" error={errors.expiresOn} label="Access expiry date, YYYY-MM-DD, optional" s={s} />
             <Text style={[styles.hint, { fontSize: s(11) }]}>Leave blank if this proxy access should not expire.</Text>
+            <MPermSwitch label="I am this person’s parent or legal guardian" value={guardianAttested}
+              onChange={setGuardianAttested} s={s} />
+            {errors.guardianAttested ? <Text accessibilityRole="alert" style={styles.errorText}>{errors.guardianAttested}</Text> : null}
+
           </View>
         </MCard>
       )}
@@ -729,7 +705,8 @@ export default function PatientProxyMobileAddDependent({
       <View style={[styles.navRow, { gap: s(12) }]}>
         <TouchableOpacity
           style={[styles.outlineBtn, { flex: 1, borderRadius: s(10), paddingVertical: s(13), gap: s(6) }]}
-          onPress={step > 0 ? () => setStep(st => st - 1) : onCancel}
+          onPress={() => { void goBack(); }}
+          disabled={submitting}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel={step > 0 ? 'Previous step' : 'Cancel'}

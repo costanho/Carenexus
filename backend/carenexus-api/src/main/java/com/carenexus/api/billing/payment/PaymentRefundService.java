@@ -26,10 +26,10 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 
 /**
- * Administrator refunds of completed payments (POST /api/admin/billing/payments/{id}/refund). One transaction:
- * the invoice's amountPaid is lowered first ({@code invoiceService.reversePayment}, which may refuse with 409), then
- * the gateway is asked to return the money when it handled the payment; a gateway failure rolls everything back
- * (503). Partial refunds are allowed until {@code refundedAmount} reaches {@code amount}.
+ * Administrator refunds of completed payments (POST /api/admin/billing/payments/{id}/refund). An online payment
+ * requires its original gateway and provider reference. For an eligible refund, the transaction reverses the invoice
+ * balance and calls the gateway when applicable. A gateway failure rolls the ledger reversal back (503). Partial
+ * refunds are allowed until {@code refundedAmount} reaches {@code amount}.
  */
 @Slf4j
 @Service
@@ -41,6 +41,9 @@ public class PaymentRefundService {
     static final String ALREADY_REFUNDED = "This payment has already been refunded in full";
     static final String ONLY_COMPLETED = "Only a completed payment can be refunded";
     static final String REFUND_EXCEEDS = "Refund exceeds the refundable amount";
+    static final String METHOD_NOT_RECORDED = "This payment has no recorded method";
+    static final String ONLINE_REFUND_REQUIRES_GATEWAY =
+            "Online payment refund requires its original gateway and provider reference";
 
     private final PaymentRepository paymentRepository;
     private final InvoiceService invoiceService;
@@ -61,7 +64,8 @@ public class PaymentRefundService {
 
         Payment payment = paymentRepository.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new ResourceNotFoundException(PaymentService.PAYMENT_NOT_FOUND));
-        if (PaymentMethod.TYPE_INSURANCE.equals(payment.getMethod())) {
+        String method = payment.getMethod();
+        if (PaymentMethod.TYPE_INSURANCE.equals(method)) {
             throw new ConflictException(INSURANCE_NOT_REFUNDABLE);
         }
         if (payment.getInvoiceId() == null) {
@@ -73,17 +77,27 @@ public class PaymentRefundService {
         if (!Payment.STATUS_COMPLETED.equals(payment.getStatus())) {
             throw new ConflictException(ONLY_COMPLETED);
         }
+        if (method == null) {
+            throw new ConflictException(METHOD_NOT_RECORDED);
+        }
         BigDecimal refundable = PaymentResponseMapper.refundableAmount(payment);
         BigDecimal amount = request.getAmount() == null ? refundable : PaymentResponseMapper.money(request.getAmount());
         if (amount.signum() <= 0 || amount.compareTo(refundable) > 0) {
             throw new ConflictException(REFUND_EXCEEDS);
         }
 
+        String providerReference = payment.getProviderReference();
+        boolean refundThroughGateway = paymentGateway.name().equals(payment.getGateway())
+                && providerReference != null && !providerReference.isBlank();
+        if (PaymentService.ONLINE_METHODS.contains(method) && !refundThroughGateway) {
+            throw new ConflictException(ONLINE_REFUND_REQUIRES_GATEWAY);
+        }
+
         invoiceService.reversePayment(payment.getInvoiceId(), amount);
 
-        if (paymentGateway.name().equals(payment.getGateway()) && payment.getProviderReference() != null) {
+        if (refundThroughGateway) {
             try {
-                paymentGateway.refund(payment.getProviderReference(), amount, payment.getCurrency(),
+                paymentGateway.refund(providerReference, amount, payment.getCurrency(),
                         idempotencyKey == null || idempotencyKey.isBlank()
                                 ? "refund_" + payment.getPaymentId() + "_" + PaymentResponseMapper.money(payment.getRefundedAmount()).toPlainString()
                                 : idempotencyKey.trim());

@@ -64,7 +64,12 @@ export function DoctorDashboardMobile() {
     if (activeKey === 'notifications') {
       return (
         <Suspense fallback={loader}>
-          <MobileNotificationsScreen theme={DOCTOR_THEME} onOpenThread={openThread} />
+          <MobileNotificationsScreen
+            theme={DOCTOR_THEME}
+            role="doctor"
+            onOpenThread={openThread}
+            onOpenSection={setActiveKey}
+          />
         </Suspense>
       );
     }

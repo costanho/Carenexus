@@ -37,6 +37,7 @@ import com.carenexus.api.communications.notify.NotificationPriority;
 import com.carenexus.api.communications.notify.NotificationPublisher;
 import com.carenexus.api.communications.notify.NotificationTarget;
 import com.carenexus.api.communications.notify.NotificationType;
+import com.carenexus.api.documents.model.DocumentTypes;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -56,6 +57,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -65,6 +68,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Insurance claims: submission by the patient's side, the reads, the appeal, and the administrator's adjudication
@@ -157,11 +161,39 @@ public class InsuranceClaimService {
     // SUBMIT
     // =====================================================================================================
 
+    public void authorizeSubmissionReplay(Integer invoiceId, InsuranceClaimResponse stored) {
+        requireClaimRole();
+        authorizationService.requirePatientAccess(stored.patientSystemId(), PatientPermission.MANAGE_BILLING);
+        if (!invoiceId.equals(stored.invoiceId())) {
+            throw new ConflictException("This request key was used for a different invoice");
+        }
+        requireAttachmentAccess(stored.patientSystemId(), stored.documentIds(),
+                () -> new ResourceNotFoundException("Claim attachment not found"));
+    }
+
+    private void requireAttachmentAccess(String patient, List<Integer> ids,
+                                         Supplier<? extends RuntimeException> unavailable) {
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        Map<Integer, DocumentRow> documents = lookups.usableDocuments(ids);
+        Set<PatientPermission> required = EnumSet.noneOf(PatientPermission.class);
+        for (Integer id : ids) {
+            DocumentRow doc = documents.get(id);
+            if (doc == null || !patient.equals(doc.patientSystemId())) {
+                throw unavailable.get();
+            }
+            required.add(DocumentTypes.readPermission(doc.documentType()));
+        }
+        required.forEach(permission -> authorizationService.requirePatientAccess(patient, permission));
+    }
+
     /**
      * Submits a claim for an issued invoice (POST /api/billing/invoices/{invoiceId}/claims). The invoice's PATIENT,
      * a CAREGIVER with MANAGE_BILLING, or an ADMIN on the patient's behalf. The invoice must be SENT, PARTIALLY_PAID
      * or OVERDUE, without an open claim; the amount defaults to (and must not exceed) the outstanding balance; every
-     * document must be a usable document of the invoice's patient. Publishes InsuranceClaimStatusChangedEvent
+     * attachment requires current read access and must be a usable document of the invoice's patient.
+     * Publishes InsuranceClaimStatusChangedEvent
      * (previousStatus null) and notifies the administrators. Audited as CREATE.
      */
     @Transactional
@@ -188,10 +220,7 @@ public class InsuranceClaimService {
             throw new ConflictException(CLAIM_EXCEEDS_BALANCE);
         }
         List<Integer> documentIds = distinct(request.getDocumentIds());
-        if (!documentIds.isEmpty()
-                && lookups.countUsableDocuments(patient, new HashSet<>(documentIds)) != documentIds.size()) {
-            throw new BadRequestException(DOCUMENTS_NOT_OF_PATIENT);
-        }
+        requireAttachmentAccess(patient, documentIds, () -> new BadRequestException(DOCUMENTS_NOT_OF_PATIENT));
 
         LocalDateTime now = now();
         InsuranceClaim claim = InsuranceClaim.builder()
@@ -655,6 +684,8 @@ public class InsuranceClaimService {
         }
         Map<String, String> names = lookups.namesOf(patients);
         Map<Integer, DocumentRow> documents = lookups.usableDocuments(allDocumentIds);
+        Map<String, Map<PatientPermission, Boolean>> attachmentAccess = new HashMap<>();
+        boolean caregiver = AuthorizationService.CAREGIVER.equals(authorizationService.currentRole());
 
         List<InsuranceClaimResponse> responses = new ArrayList<>(claims.size());
         for (InsuranceClaim claim : claims) {
@@ -664,8 +695,15 @@ public class InsuranceClaimService {
                     .map(documents::get)
                     .filter(Objects::nonNull)
                     .filter(doc -> Objects.equals(doc.patientSystemId(), claim.getPatientSystemId()))
+                    .filter(doc -> !caregiver || attachmentAccess
+                            .computeIfAbsent(doc.patientSystemId(), ignored -> new EnumMap<>(PatientPermission.class))
+                            .computeIfAbsent(DocumentTypes.readPermission(doc.documentType()),
+                                    permission -> authorizationService.canAccessPatient(doc.patientSystemId(), permission)))
                     .map(doc -> new ClaimDocument(doc.documentId(), doc.title()))
                     .toList();
+            if (caregiver) {
+                ids = attached.stream().map(ClaimDocument::documentId).toList();
+            }
             responses.add(new InsuranceClaimResponse(
                     claim.getClaimId(),
                     claim.getClaimNo(),

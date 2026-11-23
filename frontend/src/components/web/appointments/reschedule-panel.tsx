@@ -8,7 +8,7 @@ import { useBookingRules } from '@/hooks/use-doctor-slots';
 import { getAppointment, moveAppointment } from '@/lib/appointments/api';
 import { bookingFailureKind, bookingWindow, dayClosedReason, isActiveStatus } from '@/lib/appointments/rules';
 import type { AppointmentDto } from '@/lib/appointments/types';
-import { clinicToday, formatClinicDateTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
+import { formatClinicDateTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 import { rescheduleFormSchema } from '@/lib/validation/appointment';
 import { CalendarPicker } from './calendar-picker';
 import { SlotPicker } from './slot-picker';
@@ -41,19 +41,20 @@ export interface ReschedulePanelProps {
   theme?:  RoleTheme;
 }
 
-function minuteOf(value: string | null | undefined): string {
-  return (toClinicLocal(value) ?? '').slice(0, 16);
+function minuteOf(value: string | null | undefined, timeZone: string): string {
+  return (toClinicLocal(value, timeZone) ?? '').slice(0, 16);
 }
 
 /** Whether the appointment can still be given a new time: open and not started yet in clinic time. */
-function canStillMove(a: AppointmentDto): boolean {
-  return isActiveStatus(a.status) && isAfterClinicNow(a.scheduledAt);
+function canStillMove(a: AppointmentDto, timeZone: string): boolean {
+  return isActiveStatus(a.status) && isAfterClinicNow(a.scheduledAt, timeZone);
 }
 
 function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<ReschedulePanelProps, 'theme'>) {
   const { rules } = useBookingRules();
-  const today = clinicToday();
-  const bookable = bookingWindow(rules, today);
+  const { timeZone } = rules;
+  const bookable = bookingWindow(rules);
+  const today = bookable.firstDay;
 
   const [date, setDate] = useState('');
   const [slotStart, setSlotStart] = useState('');
@@ -84,7 +85,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
 
   async function save() {
     setFormError(null);
-    const parsed = rescheduleFormSchema.safeParse({ date, slotStart });
+    const parsed = rescheduleFormSchema(timeZone).safeParse({ date, slotStart });
     if (!parsed.success) {
       const issues = parsed.error.issues;
       setDateError(issues.find(i => i.path[0] === 'date')?.message ?? null);
@@ -96,7 +97,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
 
     const result = await move.run(parsed.data.slotStart);
     if (result.ok) {
-      onDone(result.data, minuteOf(result.data.scheduledAt) !== minuteOf(appointment.scheduledAt));
+      onDone(result.data, minuteOf(result.data.scheduledAt, timeZone) !== minuteOf(appointment.scheduledAt, timeZone));
       return;
     }
     const failure = result.error;
@@ -110,7 +111,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
       } catch {
         // Not readable now: treat the refusal as a slot conflict, which keeps the panel usable.
       }
-      if (latest && !canStillMove(latest)) {
+      if (latest && !canStillMove(latest, timeZone)) {
         if (onStale) onStale(latest, failure.message);
         else setFormError(failure.message);
         return;
@@ -132,7 +133,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
       <View style={styles.heading}>
         <Text style={styles.title} accessibilityRole="header" {...ariaLevel(3)}>Choose a new date and time</Text>
         <Text style={styles.sub}>
-          Currently {formatClinicDateTime(appointment.scheduledAt, 'not set')}, {appointment.durationMinutes} minutes.
+          Currently {formatClinicDateTime(appointment.scheduledAt, 'not set', timeZone)}, {appointment.durationMinutes} minutes.
           The length of the appointment stays the same.
         </Text>
       </View>
@@ -144,6 +145,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
               <CalendarPicker
                 value={date}
                 onChange={chooseDate}
+                timeZone={timeZone}
                 minDate={bookable.firstDay}
                 maxDate={bookable.lastDay}
                 disabledReason={d => dayClosedReason(d, rules, today)}
@@ -156,6 +158,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
           <View style={[styles.card, !!slotError && styles.cardInvalid]}>
             <SlotPicker
               label="New time"
+              timeZone={timeZone}
               doctorSystemId={appointment.doctorSystemId}
               date={date}
               durationMinutes={appointment.durationMinutes}

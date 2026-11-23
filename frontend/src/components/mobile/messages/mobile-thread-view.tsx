@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Keyboard, KeyboardAvoidingView, Modal, type NativeScrollEvent, type NativeSyntheticEvent, Platform, ScrollView,
   StyleSheet, Text, TouchableOpacity, View,
@@ -10,12 +10,15 @@ import {
   BG, BORDER, Banner, Empty, ErrorBlock, GRAY, LIGHT, Loading, RED, RED_BG, TEXT, UrgentTag, WHITE, useTheme,
 } from '@/components/web/messages/ui';
 import { apiErrorMessage } from '@/hooks/use-appointments';
+import { usePolling } from '@/hooks/use-page-active';
 import { type LocalMessage, useThreadMessages } from '@/hooks/use-thread-messages';
 import { fetchThread, httpStatus } from '@/lib/communications/api';
 import { threadDraftKey } from '@/lib/communications/drafts';
 import { clockTime, dayHeading, dayKey, fullTime, threadTitle } from '@/lib/communications/format';
 import { threadOutboxKey } from '@/lib/communications/outbox';
 import { NO_THREAD_ACCESS_TEXT, type Message, type Thread } from '@/lib/communications/types';
+import { isClosedSupportThread, isSupportThread, keepClosed, supportThreadTitle } from '@/lib/support/format';
+import { SUPPORT_CLOSED_TEXT } from '@/lib/support/types';
 import { showMessage } from '@/lib/ui/dialogs';
 import { MobileComposer } from './mobile-composer';
 
@@ -50,6 +53,11 @@ export function MobileThreadView({
   const msgs = useThreadMessages(threadId, { outboxKey, onRead, onSent });
   const forbidden = threadDenied || msgs.forbidden;
   const notFound  = threadMissing || msgs.notFound;
+  const support = isSupportThread(thread);
+  const closed = support && (isClosedSupportThread(thread) || isClosedSupportThread(initialThread)
+    || msgs.pending.some(p => p.status === 'failed' && p.error === SUPPORT_CLOSED_TEXT));
+  const onThreadChangedRef = useRef(onThreadChanged);
+  useEffect(() => { onThreadChangedRef.current = onThreadChanged; }, [onThreadChanged]);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +77,17 @@ export function MobileThreadView({
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
+
+  const refreshSupportThread = useCallback(async () => {
+    try {
+      const latest = await fetchThread(threadId);
+      setThread(prev => keepClosed(prev, latest));
+      onThreadChangedRef.current(latest);
+    } catch {
+      // The shared message polling reports access and connectivity failures.
+    }
+  }, [threadId]);
+  usePolling(refreshSupportThread, 15_000, support && !closed && !forbidden && !notFound);
 
   // Losing access while the members sheet is open closes it.
   useEffect(() => { if (forbidden || notFound) setShowMembers(false); }, [forbidden, notFound]);
@@ -110,8 +129,9 @@ export function MobileThreadView({
   }
 
   function send(body: string, urgent: boolean) {
+    if (closed || !thread) return;
     nearBottomRef.current = true;
-    msgs.send(body, urgent);
+    msgs.send(body, urgent && !support);
   }
 
   async function toggleArchive() {
@@ -119,7 +139,7 @@ export function MobileThreadView({
     setArchiving(true);
     try {
       await onArchived(thread.threadId, !thread.archived);
-      setThread({ ...thread, archived: !thread.archived });
+      setThread(prev => prev ? { ...prev, archived: !thread.archived } : prev);
     } catch (e) {
       showMessage('Could not update conversation', apiErrorMessage(e, 'Please try again.'));
     } finally {
@@ -127,10 +147,11 @@ export function MobileThreadView({
     }
   }
 
-  const title = thread ? threadTitle(thread, mySystemId) : 'Conversation';
-  const subtitle = thread
-    ? [thread.type === 'CARE_TEAM' ? 'Care team' : 'Private', `About ${thread.patientName}`, `${thread.members.length} members`].join(' · ')
-    : '';
+  const title = thread ? (support ? supportThreadTitle(thread, mySystemId) : threadTitle(thread, mySystemId)) : 'Conversation';
+  const subtitle = !thread ? '' : support
+    ? (closed ? 'Support · Closed' : 'Support')
+    : [thread.type === 'CARE_TEAM' ? 'Care team' : 'Private', thread.patientName ? `About ${thread.patientName}` : null, `${thread.members.length} members`]
+      .filter(Boolean).join(' · ');
   const draftKey = mySystemId ? threadDraftKey(mySystemId, threadId) : null;
 
   return (
@@ -145,14 +166,16 @@ export function MobileThreadView({
         </View>
         {thread && !forbidden && !notFound && (
           <>
-            <TouchableOpacity
-              style={styles.iconBtn}
-              onPress={() => setShowMembers(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Show members"
-            >
-              <Ionicons name="people-outline" size={21} color={GRAY} importantForAccessibility="no" />
-            </TouchableOpacity>
+            {!support && (
+              <TouchableOpacity
+                style={styles.iconBtn}
+                onPress={() => setShowMembers(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Show members"
+              >
+                <Ionicons name="people-outline" size={21} color={GRAY} importantForAccessibility="no" />
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={styles.iconBtn}
               onPress={toggleArchive}
@@ -170,6 +193,9 @@ export function MobileThreadView({
       {forbidden && <Banner tone="danger" icon="lock-closed-outline" text={NO_THREAD_ACCESS_TEXT} />}
       {notFound && <Banner tone="danger" icon="help-circle-outline" text="This conversation could not be found." />}
       {threadError && !forbidden && !notFound && <Banner tone="info" icon="alert-circle-outline" text={threadError} />}
+      {support && !closed && !forbidden && !notFound && (
+        <Banner tone="info" icon="headset-outline" text="For account and app help. If you need urgent medical help, call your local emergency number." />
+      )}
       {msgs.stale && !forbidden && !notFound && (
         <Banner tone="warning" icon="sync-outline" text="Not up to date. Could not reach CareNexus, retrying…" />
       )}
@@ -216,7 +242,7 @@ export function MobileThreadView({
           {msgs.error && <Text style={styles.inlineError} accessibilityRole="alert">{msgs.error}</Text>}
 
           {msgs.messages.length === 0 && msgs.pending.length === 0 ? (
-            <Empty icon="chatbubble-outline" title="No messages yet" sub="Send the first message below." />
+            <Empty icon="chatbubble-outline" title="No messages yet" sub={closed ? undefined : 'Send the first message below.'} />
           ) : (
             <View>
               {msgs.messages.map((m, i) => (
@@ -231,7 +257,7 @@ export function MobileThreadView({
                 <PendingBubble
                   key={p.clientMessageId}
                   local={p}
-                  onRetry={() => msgs.retry(p.clientMessageId)}
+                  onRetry={closed ? undefined : () => msgs.retry(p.clientMessageId)}
                   onDiscard={() => msgs.discard(p.clientMessageId)}
                 />
               ))}
@@ -242,13 +268,14 @@ export function MobileThreadView({
 
       <MobileComposer
         draftKey={draftKey}
-        disabled={forbidden || notFound}
-        disabledReason={forbidden ? NO_THREAD_ACCESS_TEXT : 'This conversation is not available.'}
+        disabled={forbidden || notFound || closed || !thread}
+        disabledReason={forbidden ? NO_THREAD_ACCESS_TEXT : closed ? SUPPORT_CLOSED_TEXT : 'This conversation is not available.'}
+        allowUrgent={!support}
         onSend={send}
       />
 
       <Modal
-        visible={showMembers && !!thread}
+        visible={showMembers && !!thread && !support}
         animationType="slide"
         presentationStyle="pageSheet"
         onRequestClose={() => setShowMembers(false)}
@@ -305,7 +332,7 @@ function Bubble({ message: m, showSender }: { message: Message; showSender: bool
   );
 }
 
-function PendingBubble({ local, onRetry, onDiscard }: { local: LocalMessage; onRetry: () => void; onDiscard: () => void }) {
+function PendingBubble({ local, onRetry, onDiscard }: { local: LocalMessage; onRetry?: () => void; onDiscard: () => void }) {
   const { accent } = useTheme();
   const failed = local.status === 'failed';
   return (
@@ -327,9 +354,11 @@ function PendingBubble({ local, onRetry, onDiscard }: { local: LocalMessage; onR
       {failed && (
         <View style={styles.failRow}>
           <Text style={styles.failText} accessibilityRole="alert">{local.error ?? 'Message not sent.'}</Text>
-          <TouchableOpacity onPress={onRetry} style={styles.failBtn} accessibilityRole="button" accessibilityLabel="Retry sending message">
-            <Text style={[styles.failBtnText, { color: accent }]}>Retry</Text>
-          </TouchableOpacity>
+          {onRetry && (
+            <TouchableOpacity onPress={onRetry} style={styles.failBtn} accessibilityRole="button" accessibilityLabel="Retry sending message">
+              <Text style={[styles.failBtnText, { color: accent }]}>Retry</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity onPress={onDiscard} style={styles.failBtn} accessibilityRole="button" accessibilityLabel="Discard unsent message">
             <Text style={[styles.failBtnText, { color: GRAY }]}>Discard</Text>
           </TouchableOpacity>

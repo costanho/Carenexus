@@ -7,7 +7,9 @@ import {
   type CaregiverAppointment,
 } from '@/hooks/use-caregiver-dependents';
 import { isAfterClinicNow } from '@/hooks/use-appointments';
+import { hasCaregiverPermission } from '@/lib/caregiver/permissions';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
+import { ProxyWebAction } from './proxy-web-action';
 import {
   ALL, BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, PURPLE_LIGHT, RED, TEXT, WHITE,
   canView, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
@@ -242,6 +244,9 @@ export default function PatientProxyMobileAppointments({ initialPatientId, onBac
         onBack={onBack}
         backLabel="Back to profile"
       />
+      {!depsError && dependents.some(dependent => hasCaregiverPermission(dependent, 'MANAGE_APPOINTMENTS')) && (
+        <ProxyWebAction destination="booking" label="Book for a loved one on the web" />
+      )}
       <DependentPicker dependents={dependents} value={who} onChange={setWho} />
       {renderBody()}
     </ScrollView>

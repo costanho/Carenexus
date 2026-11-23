@@ -62,6 +62,21 @@ async function pickCalendarDay(scope: Locator, date: string): Promise<void> {
   await expect(day).toHaveAttribute('aria-pressed', 'true');
 }
 
+test('the website booking form displays the clinic time zone supplied by the API', async ({ browser }) => {
+  const patient = await signedInPage(browser, THOMAS);
+  try {
+    await patient.page.route('**/api/appointments/booking-rules', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), timeZone: 'Africa/Lagos' } });
+    });
+    await openAt(patient.page, 'patient', 'book-appointment', 'Book Appointment');
+    const main = sectionMain(patient.page, 'Book Appointment');
+    await expect(main.getByText('Clinic time (Africa/Lagos)', { exact: true })).toBeVisible();
+  } finally {
+    await patient.context.close();
+  }
+});
+
 test.describe('flow: booking from a doctor\'s availability', () => {
   test.describe.configure({ mode: 'serial' });
 

@@ -46,6 +46,9 @@ export interface PaymentMethodsManagerProps {
   patientSystemId: string | null | undefined;
   /** True for the owning patient: add, make default and remove. Anyone else sees the list read-only. */
   canManage:       boolean;
+  /** Wait until billing configuration has loaded before collecting payment details. */
+  canAdd?:         boolean;
+  insuranceOnly?:  boolean;
   /** Change the value to make the list load again. */
   refreshKey?:     string | number;
   /** Called after a method was added, made the default or removed. */
@@ -111,7 +114,7 @@ function MethodRow({ method, canManage, busy, onMakeDefault, onRemove }: {
  * loading, failed (with Retry), empty and no-access states.
  */
 export function PaymentMethodsManager({
-  patientSystemId, canManage, refreshKey, onChanged, onForbidden,
+  patientSystemId, canManage, canAdd = true, insuranceOnly = false, refreshKey, onChanged, onForbidden,
 }: PaymentMethodsManagerProps) {
   const methods = usePaymentMethods(patientSystemId);
   const { refetch } = methods;
@@ -169,7 +172,8 @@ export function PaymentMethodsManager({
 
   const list = methods.data ?? [];
   const full = list.length >= MAX_SAVED_METHODS;
-  const addButton = canManage && !full ? (
+  const addAllowed = canManage && canAdd && !full;
+  const addButton = addAllowed ? (
     <Button label="Add payment method" icon="add-outline" variant="secondary" size="sm" onPress={() => { setNotice(null); setAdding(true); }} />
   ) : undefined;
 
@@ -186,10 +190,12 @@ export function PaymentMethodsManager({
         compact
         icon="wallet-outline"
         title="No saved payment methods"
-        sub={canManage
+        sub={insuranceOnly
+          ? 'Save an insurance policy for your claims.'
+          : canManage
           ? 'Save a card, an M-PESA number or an insurance policy to choose it quickly when you pay or claim.'
           : 'No payment methods have been saved.'}
-        action={canManage ? { label: 'Add payment method', icon: 'add-outline', onPress: () => setAdding(true) } : undefined}
+        action={addAllowed ? { label: 'Add payment method', icon: 'add-outline', onPress: () => setAdding(true) } : undefined}
       />
     );
   } else {
@@ -219,7 +225,9 @@ export function PaymentMethodsManager({
   return (
     <SectionCard
       title="Payment methods"
-      subtitle="Only a masked label is kept: the last four digits of a card or phone number, or of a policy number. Full card numbers are never stored."
+      subtitle={insuranceOnly
+        ? 'You can add an insurance policy. Older saved methods can be removed here.'
+        : 'Only a masked label is shown. Full card numbers are never stored.'}
       action={addButton}
     >
       <View style={styles.listWrap}>
@@ -227,8 +235,10 @@ export function PaymentMethodsManager({
         {body}
       </View>
       <AddPaymentMethodDialog
-        open={adding}
+        key={String(insuranceOnly)}
+        open={adding && addAllowed}
         hasMethods={list.length > 0}
+        insuranceOnly={insuranceOnly}
         onClose={() => setAdding(false)}
         onAdded={method => {
           setAdding(false);
@@ -247,6 +257,7 @@ export interface AddPaymentMethodDialogProps {
   open:        boolean;
   /** Whether the patient already has a method (otherwise the new one becomes the default anyway). */
   hasMethods:  boolean;
+  insuranceOnly?: boolean;
   onClose:     () => void;
   onAdded:     (method: PaymentMethod) => void;
 }
@@ -257,11 +268,12 @@ export function AddPaymentMethodDialog(props: AddPaymentMethodDialogProps) {
   return <AddBody {...props} />;
 }
 
-function AddBody({ hasMethods, onClose, onAdded }: AddPaymentMethodDialogProps) {
+function AddBody({ hasMethods, insuranceOnly = false, onClose, onAdded }: AddPaymentMethodDialogProps) {
   const { control, handleSubmit, setError, formState: { isDirty } } = useForm<PaymentMethodFormValues>({
     resolver: zodResolver(paymentMethodFormSchema),
     defaultValues: {
-      type: 'MPESA', provider: '', lastFour: '', mpesaPhone: '', insurerName: '', policyNumber: '', memberNumber: '',
+      type: insuranceOnly ? 'INSURANCE' : 'MPESA',
+      provider: '', lastFour: '', mpesaPhone: '', insurerName: '', policyNumber: '', memberNumber: '',
       makeDefault: !hasMethods,
     },
   });
@@ -312,7 +324,9 @@ function AddBody({ hasMethods, onClose, onAdded }: AddPaymentMethodDialogProps) 
       )}
     >
       <FormError message={formError} />
-      <SelectField label="Type" control={control} name="type" options={TYPE_OPTIONS} required disabled={submitting} />
+      <SelectField label="Type" control={control} name="type"
+        options={insuranceOnly ? TYPE_OPTIONS.filter(option => option.value === 'INSURANCE') : TYPE_OPTIONS}
+        required disabled={submitting} />
 
       {type === 'CARD' ? (
         <View style={styles.pair}>
@@ -372,7 +386,8 @@ function AddBody({ hasMethods, onClose, onAdded }: AddPaymentMethodDialogProps) 
         control={control}
         name="makeDefault"
         disabled={submitting || !hasMethods}
-        description={hasMethods ? 'The default is selected first when you pay.' : 'Your first payment method is always the default.'}
+        description={!hasMethods ? 'Your first payment method is always the default.'
+          : insuranceOnly ? 'Mark this policy as your default saved method.' : 'The default is selected first when you pay.'}
       />
     </Modal>
   );

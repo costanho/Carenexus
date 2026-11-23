@@ -4,6 +4,8 @@ import { useCurrentUser } from '@/hooks/use-current-user';
 import { greetingForHour, useDoctorDashboard } from '@/hooks/use-doctor-dashboard';
 import type { ScheduleEntry } from '@/hooks/use-doctor-schedule';
 import { doctorDisplayName } from '@/hooks/use-doctors';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { clinicNowLocal, formatClinicDate, formatClinicTime, toClinicLocal } from '@/lib/time/clinic';
 
 const WHITE  = '#FFFFFF';
 const TEXT   = '#111827';
@@ -26,14 +28,6 @@ function useScale() {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
-}
-
-function formatDay(iso: string) {
-  return new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-}
 
 function initials(name: string) {
   return name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
@@ -86,17 +80,17 @@ function StatCard({ icon, iconBg, iconColor, label, value, sub, subColor }: Stat
 
 // ─── Appointment Row ──────────────────────────────────────────────────────────
 
-function AppointmentRow({ entry, showDay }: { entry: ScheduleEntry; showDay?: boolean }) {
+function AppointmentRow({ entry, showDay, timeZone }: { entry: ScheduleEntry; showDay?: boolean; timeZone: string }) {
   const { s } = useScale();
   const badge = statusBadge(entry.status);
   return (
     <View style={[styles.apptRow, { gap: s(8) }]}>
       <View style={{ width: s(62) }}>
         <Text style={[styles.apptTime, { fontSize: s(11) }]}>
-          {showDay ? formatDay(entry.scheduled_at) : formatTime(entry.scheduled_at)}
+          {showDay ? formatClinicDate(entry.scheduled_at, '', timeZone) : formatClinicTime(entry.scheduled_at, '', timeZone)}
         </Text>
         <Text style={[styles.apptDur,  { fontSize: s(10) }]}>
-          {showDay ? formatTime(entry.scheduled_at) : `${entry.duration_minutes} mins`}
+          {showDay ? formatClinicTime(entry.scheduled_at, '', timeZone) : `${entry.duration_minutes} mins`}
         </Text>
       </View>
       <View style={[styles.avatar, { width: s(36), height: s(36), borderRadius: s(18), backgroundColor: avatarColor(entry.patient_name) }]}>
@@ -184,18 +178,19 @@ function EmptyLine({ icon, text, s }: { icon: IoniconsName; text: string; s: (n:
 export function DoctorMainDashboardAreaMobile({ onNavigate }: { onNavigate?: (key: string) => void }) {
   const { s, sh } = useScale();
   const { user } = useCurrentUser();
-  const { dashboard, loading, error, refetch } = useDoctorDashboard();
+  const { rules: { timeZone } } = useBookingRules();
+  const { dashboard, loading, error, refetch } = useDoctorDashboard(timeZone);
 
   const first = dashboard?.first_name || user?.first_name || '';
   const last  = dashboard?.last_name  || user?.last_name  || '';
   const name  = doctorDisplayName(first, last) || 'Doctor';
-  const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const now = clinicNowLocal(new Date(), timeZone);
+  const today = formatClinicDate(now, '', timeZone);
 
   const todayEntries = dashboard?.today ?? [];
   const upcoming     = dashboard?.upcoming ?? [];
-  const nowMs        = Date.now();
   const stillToCome  = todayEntries.filter(e =>
-    (e.status === 'SCHEDULED' || e.status === 'RESCHEDULED') && new Date(e.scheduled_at).getTime() >= nowMs,
+    (e.status === 'SCHEDULED' || e.status === 'RESCHEDULED') && (toClinicLocal(e.scheduled_at, timeZone) ?? '') > now,
   ).length;
   const todayActive  = todayEntries.filter(e => e.status !== 'CANCELLED').length;
 
@@ -235,7 +230,7 @@ export function DoctorMainDashboardAreaMobile({ onNavigate }: { onNavigate?: (ke
           {/* Stat Cards — horizontal scroll */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: s(20) }} contentContainerStyle={{ gap: s(10), paddingRight: s(4) }}>
             <StatCard icon="calendar-outline"          iconBg="#EEF2FF" iconColor={BLUE}    label="Today's Appts"   value={String(todayActive)}                              sub={`${stillToCome} still to come`} subColor={BLUE}   />
-            <StatCard icon="time-outline"              iconBg="#F5F3FF" iconColor={PURPLE}  label="Upcoming"        value={String(upcoming.length)}                          sub="Scheduled ahead"                subColor={GRAY}   />
+            <StatCard icon="time-outline"              iconBg="#F5F3FF" iconColor={PURPLE}  label="Upcoming"        value={String(dashboard?.upcoming_appointments ?? 0)}                          sub="Scheduled ahead"                subColor={GRAY}   />
             <StatCard icon="checkmark-circle-outline"  iconBg="#D1FAE5" iconColor={GREEN}   label="Consultations"   value={String(dashboard?.completed_consultations ?? 0)}  sub="Completed"                      subColor={GREEN}  />
             <StatCard icon="document-text-outline"     iconBg="#FEF3C7" iconColor={ORANGE}  label="Open Consults"   value={String(dashboard?.pending_consultations ?? 0)}    sub="Draft or in progress"           subColor={ORANGE} />
             <StatCard icon="people-outline"            iconBg="#EFF6FF" iconColor="#1D4ED8" label="My Patients"     value={dashboard?.my_patients != null ? String(dashboard.my_patients) : '—'} sub="With appointments" subColor={GRAY} />
@@ -248,7 +243,7 @@ export function DoctorMainDashboardAreaMobile({ onNavigate }: { onNavigate?: (ke
             ) : todayEntries.map((e, i) => (
               <View key={e.appointment_id}>
                 {i > 0 && <View style={[styles.sep, { marginVertical: s(10) }]} />}
-                <AppointmentRow entry={e} />
+                <AppointmentRow entry={e} timeZone={timeZone} />
               </View>
             ))}
           </Card>
@@ -260,7 +255,7 @@ export function DoctorMainDashboardAreaMobile({ onNavigate }: { onNavigate?: (ke
             ) : upcoming.slice(0, 5).map((e, i) => (
               <View key={e.appointment_id}>
                 {i > 0 && <View style={[styles.sep, { marginVertical: s(10) }]} />}
-                <AppointmentRow entry={e} showDay />
+                <AppointmentRow entry={e} timeZone={timeZone} showDay />
               </View>
             ))}
           </Card>

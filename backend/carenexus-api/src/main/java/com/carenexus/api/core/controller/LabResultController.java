@@ -5,6 +5,7 @@ import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.core.dto.request.CreateLabResultRequest;
 import com.carenexus.api.core.dto.request.ReviewResultRequest;
 import com.carenexus.api.core.dto.request.UpdateLabResultRequest;
@@ -36,6 +37,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Lab results. Thin: every access rule, transition rule, audit row and event lives in {@link LabResultService}.
@@ -79,8 +81,11 @@ public class LabResultController {
             @Parameter(description = "Optional duplicate-request key: 8 to 64 characters of [A-Za-z0-9_-]")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreateLabResultRequest request) {
-        IdempotentResult<LabResultResponse> result = idempotencyService.execute(SCOPE_CREATE, idempotencyKey,
-                LabResultResponse.class, () -> labResultService.createLabResult(request));
+        IdempotentResult<LabResultResponse> result = idempotencyService.executeForPatientTarget(SCOPE_CREATE, idempotencyKey,
+                LabResultResponse.class, () -> labResultService.createLabResult(request),
+                request.getPatientSystemId(), LabResultResponse::getPatientSystemId, PatientPermission.LAB_RESULTS,
+                stored -> Objects.equals(request.getConsultationId(), stored.getConsultationId())
+                        && Objects.equals(request.getDocumentId(), stored.getDocumentId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

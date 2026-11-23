@@ -69,7 +69,6 @@ carenexus:
     # Tests run CaregiverAccessExpirySweeper.sweepOnce explicitly.
     access-expiry-sweep-interval-ms: 3600000
   # Every provider seam uses its local implementation, whatever the environment of the machine running the tests says.
-  allow-local-providers: false
   livekit:
     # The calls tests replace the provider with FakeCallProviderConfig; no LiveKit server is contacted.
     enabled: false

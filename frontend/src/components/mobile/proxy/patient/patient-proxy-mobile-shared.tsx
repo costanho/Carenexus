@@ -1,7 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
-import { isForbidden, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { ClinicalListProgress } from '@/components/mobile/shared/clinical-list-progress';
+import { ErrorState } from '@/components/web/proxy/patient/proxy-states';
+import type { CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import type { DependentRecordsState } from '@/hooks/use-dependent-records';
 import { tidyDoctorName, useDoctors } from '@/hooks/use-doctors';
 
 // Shared pieces for the caregiver's per-loved-one record screens (schedule, medications, documents,
@@ -80,73 +83,27 @@ export function useDoctorNames(): (doctorSystemId: string | null | undefined) =>
   return useCallback((id) => (id ? names.get(id) || null : null), [names]);
 }
 
-// ─── Per-loved-one records (one request per loved one the caregiver may see) ───
-
-interface RecordsState<T> {
-  items:   T[];
-  /** True until the first round of requests has finished. */
-  loading: boolean;
-  error:   string | null;
-  /** Loved ones the server refused (403) although their grant looked allowed. */
-  denied:  string[];
-  refetch: () => void;
-}
-
-/**
- * Loads `load(dep)` for every loved one whose grant has `flag`, and merges the results. A 403 marks that
- * loved one as not shared; any other failure sets `error` (the records that did load are kept).
- * `load` must be a stable (module-scope) function.
- */
-export function usePerDependentRecords<T>(
-  dependents: CaregiverDependent[],
-  flag: ViewFlag,
-  load: (dep: CaregiverDependent) => Promise<T[]>,
-  failMessage: string,
-): RecordsState<T> {
-  const [items,     setItems]     = useState<T[]>([]);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [fetching,  setFetching]  = useState(false);
-  const [error,     setError]     = useState<string | null>(null);
-  const [denied,    setDenied]    = useState<string[]>([]);
-  const [tick,      setTick]      = useState(0);
-
-  const depsRef = useRef(dependents);
-  depsRef.current = dependents;
-  const key = dependents.map(d => `${d.patientSystemId}:${canView(d, flag) ? 1 : 0}`).join(',');
-
-  useEffect(() => {
-    const allowed = depsRef.current.filter(d => canView(d, flag));
-    if (allowed.length === 0) {
-      setItems([]); setDenied([]); setError(null); setLoadedKey(key); setFetching(false);
-      return;
-    }
-    let cancelled = false;
-    setFetching(true);
-    Promise.allSettled(allowed.map(d => load(d)))
-      .then(settled => {
-        if (cancelled) return;
-        const all: T[] = [];
-        const refused: string[] = [];
-        let failed = 0;
-        settled.forEach((res, i) => {
-          if (res.status === 'fulfilled') all.push(...res.value);
-          else if (isForbidden(res.reason)) refused.push(allowed[i].patientSystemId);
-          else failed++;
-        });
-        setItems(all);
-        setDenied(refused);
-        setError(failed > 0 ? failMessage : null);
-        setLoadedKey(key);
-      })
-      .finally(() => { if (!cancelled) setFetching(false); });
-    return () => { cancelled = true; };
-    // `key` captures the loved ones and their permission; `load`, `flag` and `failMessage` are constants per screen
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tick]);
-
-  const refetch = useCallback(() => setTick(t => t + 1), []);
-  // Loading until the results match the current loved ones (no empty-state flash before the first request starts)
-  return { items, loading: fetching || loadedKey !== key, error, denied, refetch };
+/** One pager and retry control per dependent, so a failed page cannot block the others. */
+export function CaregiverRecordProgress<T>({ records, showNames }: {
+  records: DependentRecordsState<T, CaregiverDependent>;
+  showNames: boolean;
+}) {
+  return records.groups.map(group => {
+    if (group.status !== 'failed' && !group.hasMore) return null;
+    const nextPage = () => records.loadMore(group.patientSystemId);
+    return (
+      <View key={group.patientSystemId}>
+        {showNames && <Text accessibilityRole="header" style={styles.recordProgressName}>{depName(group.dependent)}</Text>}
+        {group.status === 'failed' ? (
+          <ErrorState compact message={group.error ?? 'Could not load records.'} onRetry={() => records.retry(group.patientSystemId)} />
+        ) : group.error ? (
+          <ErrorState compact message={group.error} onRetry={nextPage} />
+        ) : (
+          <ClinicalListProgress hasMore={group.hasMore} loadingMore={group.loadingMore} loadMore={nextPage} countsFromLoaded={false} />
+        )}
+      </View>
+    );
+  });
 }
 
 // ─── Header ───────────────────────────────────────────────────────────────────
@@ -335,6 +292,7 @@ export function SectionCard({ title, children }: { title?: string; children: Rea
 }
 
 const styles = StyleSheet.create({
+  recordProgressName: { color: TEXT, fontSize: 14, fontWeight: '600', marginTop: 8 },
   backBtn:  { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start' },
   backText: { color: PURPLE, fontWeight: '500' },
   title:    { fontWeight: '700', color: TEXT },

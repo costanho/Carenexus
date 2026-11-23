@@ -5,6 +5,7 @@ import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.core.dto.request.CreateImagingResultRequest;
 import com.carenexus.api.core.dto.request.ReviewResultRequest;
 import com.carenexus.api.core.dto.request.UpdateImagingResultRequest;
@@ -36,6 +37,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Imaging results. Thin: every access rule, transition rule, audit row and event lives in
@@ -78,8 +80,11 @@ public class ImagingResultController {
             @Parameter(description = "Optional duplicate-request key: 8 to 64 characters of [A-Za-z0-9_-]")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreateImagingResultRequest request) {
-        IdempotentResult<ImagingResultResponse> result = idempotencyService.execute(SCOPE_CREATE, idempotencyKey,
-                ImagingResultResponse.class, () -> imagingResultService.createImagingResult(request));
+        IdempotentResult<ImagingResultResponse> result = idempotencyService.executeForPatientTarget(SCOPE_CREATE, idempotencyKey,
+                ImagingResultResponse.class, () -> imagingResultService.createImagingResult(request),
+                request.getPatientSystemId(), ImagingResultResponse::getPatientSystemId, PatientPermission.IMAGING,
+                stored -> Objects.equals(request.getConsultationId(), stored.getConsultationId())
+                        && Objects.equals(request.getDocumentId(), stored.getDocumentId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

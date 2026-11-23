@@ -29,6 +29,9 @@ RUN npm ci --no-audit --no-fund
 # Only what the export needs: no host node_modules, no .env files, no e2e output.
 COPY app.json tsconfig.json expo-types.d.ts ./
 COPY assets ./assets
+COPY config ./config
+COPY docker/security-headers.inc.template ./docker/
+COPY scripts/write-mobile-associations.mjs scripts/render-web-security-headers.mjs ./scripts/
 COPY src ./src
 
 ARG EXPO_PUBLIC_API_URL=http://localhost:9000
@@ -37,6 +40,12 @@ ENV EXPO_PUBLIC_API_URL=${EXPO_PUBLIC_API_URL} \
     EXPO_PUBLIC_SUPPORT_EMAIL=${EXPO_PUBLIC_SUPPORT_EMAIL}
 
 RUN npx expo export --platform web --output-dir dist
+RUN node scripts/render-web-security-headers.mjs dist docker/security-headers.inc.template > security-headers.inc.template
+
+ARG CARENEXUS_IOS_LINK_APP_ID=
+ARG CARENEXUS_ANDROID_PACKAGE=
+ARG CARENEXUS_ANDROID_LINK_FINGERPRINTS=
+RUN node scripts/write-mobile-associations.mjs dist
 
 # ---- Stage 2: static server -------------------------------------------------------------------------------------
 FROM nginxinc/nginx-unprivileged:1.28-alpine
@@ -47,7 +56,7 @@ ENV NGINX_ENVSUBST_FILTER=^CSP_ \
     CSP_CONNECT_SRC="http://localhost:9000 ws://localhost:7880"
 
 COPY docker/default.conf.template /etc/nginx/templates/default.conf.template
-COPY docker/security-headers.inc.template /etc/nginx/templates/security-headers.inc.template
+COPY --from=build /app/security-headers.inc.template /etc/nginx/templates/security-headers.inc.template
 COPY --from=build /app/dist /usr/share/nginx/html
 
 EXPOSE 8081

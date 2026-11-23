@@ -88,7 +88,7 @@ public class ApplicationConfigurationTest extends BaseIntegrationTest {
         assertEquals("graceful", environment.getProperty("server.shutdown"));
         assertEquals("10MB", environment.getProperty("spring.servlet.multipart.max-file-size"));
         assertEquals("validate", environment.getProperty("spring.jpa.hibernate.ddl-auto"));
-        assertEquals("false", environment.getProperty("carenexus.allow-local-providers"));
+        assertEquals("", environment.getProperty("carenexus.production-provider-approvals"));
         assertEquals("local", environment.getProperty("carenexus.delivery.email.provider"));
         assertEquals("local", environment.getProperty("carenexus.delivery.sms.provider"));
         assertEquals("local", environment.getProperty("carenexus.delivery.push.provider"));

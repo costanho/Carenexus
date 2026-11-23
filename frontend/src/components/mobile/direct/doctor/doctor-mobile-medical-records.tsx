@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
@@ -227,7 +228,7 @@ function RecordCard({ record, expanded, onToggle, s, sh }: {
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function DoctorMobileMedicalRecords() {
-  const { records, loading, error, refetch } = useDoctorMedicalRecords();
+  const { records, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorMedicalRecords();
   const { width, height } = useWindowDimensions();
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -380,10 +381,6 @@ export default function DoctorMobileMedicalRecords() {
           })}
         </ScrollView>
 
-        {!!error && (
-          <Text style={{ fontSize: s(12), color: RED, paddingHorizontal: s(16), marginBottom: sh(4) }} accessibilityRole="alert">{error}</Text>
-        )}
-
         {/* Result count */}
         <Text style={{ fontSize: s(12), color: GRAY, fontWeight: '500', paddingHorizontal: s(16), marginBottom: sh(4) }}>
           {filtered.length} record{filtered.length !== 1 ? 's' : ''}
@@ -394,13 +391,20 @@ export default function DoctorMobileMedicalRecords() {
           {filtered.length === 0 ? (
             <View style={{ alignItems: 'center', gap: sh(10), paddingVertical: sh(60) }}>
               <Ionicons name="folder-open-outline" size={s(60)} color={BORDER} />
-              <Text style={{ fontSize: s(16), fontWeight: '600', color: TEXT }}>No records found</Text>
+              <Text style={{ fontSize: s(16), fontWeight: '600', color: TEXT }}>{hasMore ? 'No matching records in loaded results' : 'No records found'}</Text>
               <Text style={{ fontSize: s(13), color: GRAY }}>Try adjusting your filter or search</Text>
             </View>
           ) : (
             filtered.map(r => <RecordCard key={r.record_id} record={r} expanded={expandedIds.has(r.record_id)} onToggle={toggleExpand} s={s} sh={sh} />)
           )}
         </View>
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={records.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </View>
   );

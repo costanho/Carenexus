@@ -162,6 +162,20 @@ public class ConsultationService {
         return doctorSystemId;
     }
 
+    /** The appointment determines the patient when a consultation request omits that id. */
+    public void authorizeCreationReplay(CreateConsultationRequest request, ConsultationResponse stored) {
+        String doctor = requireTreatingDoctor(stored.getPatientSystemId(), null, PatientPermission.CONSULTATIONS);
+        if (!doctor.equals(stored.getDoctorSystemId())) {
+            throw new AuthorizationException("You can only document consultations for your own appointments",
+                    RESOURCE, stored.getConsultationId());
+        }
+        String requestedPatient = trimToNull(request.getPatientSystemId());
+        if (!Objects.equals(request.getAppointmentId(), stored.getAppointmentId())
+                || (requestedPatient != null && !requestedPatient.equals(stored.getPatientSystemId()))) {
+            throw new ConflictException("This request key was used for a different consultation target");
+        }
+    }
+
     /**
      * The caller must be the DOCTOR who authored the row (or an ADMIN when {@code allowAdmin}).
      * Denials are audited as ACCESS_DENIED.

@@ -18,6 +18,8 @@ import com.carenexus.api.common.ratelimit.RateLimitProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.event.ApplicationEvents;
@@ -155,6 +157,23 @@ class BillingPaymentReleaseGateTest extends CommittedIntegrationTest {
 
         assertError(pay(invoice, patient, Map.of("method", "CARD"), "short"), 400,
                 "Idempotency-Key must be 8 to 64 characters: letters, digits, '_' or '-'");
+    }
+
+    @Test
+    void paymentReplayRequiresCurrentBillingPermissionAndTheSameInvoice() throws Exception {
+        Invoice first = invoice(patient, "1500.00", Invoice.STATUS_SENT);
+        Invoice other = invoice(patient, "700.00", Invoice.STATUS_SENT);
+        grantAccess(caregiver, patient, access -> {
+            access.setCanViewBilling(true);
+            access.setCanManageBilling(true);
+        });
+        String key = clientId();
+        assertEquals(201, pay(first, caregiver, Map.of("method", "CARD"), key).getResponse().getStatus());
+
+        assertEquals(409, pay(other, caregiver, Map.of("method", "CARD"), key).getResponse().getStatus());
+        grantAccess(caregiver, patient, access -> access.setCanViewBilling(true));
+        assertEquals(403, pay(first, caregiver, Map.of("method", "CARD"), key).getResponse().getStatus());
+        assertEquals(1, paymentRepository.count());
     }
 
     @Test
@@ -624,6 +643,29 @@ class BillingPaymentReleaseGateTest extends CommittedIntegrationTest {
                 Map.of("reason", "x")), 409, "This payment is not linked to an invoice");
         assertError(doPost("/api/admin/billing/payments/999999/refund", admin, Map.of("reason", "x")), 404,
                 "Payment not found");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CARD,legacy-gateway,old-charge", "MPESA,local,", "CARD,local,'   '"})
+    void refund_onlinePaymentRequiresItsOriginalGatewayAndReference(String method, String gateway, String reference)
+            throws Exception {
+        Invoice invoice = invoice(patient, "2900.00", Invoice.STATUS_PAID);
+        int paymentId = paymentRepository.saveAndFlush(Payment.builder()
+                .patientSystemId(patient.getSystemId()).invoiceId(invoice.getInvoiceId()).amount(invoice.getTotal())
+                .method(method).status(Payment.STATUS_COMPLETED).gateway(gateway).providerReference(reference)
+                .paidAt(LocalDateTime.now(clock)).build()).getPaymentId();
+
+        assertError(doPost("/api/admin/billing/payments/" + paymentId + "/refund", admin, Map.of("reason", "Duplicate")),
+                409, "Online payment refund requires its original gateway and provider reference");
+
+        Invoice stillPaid = invoiceRepository.findById(invoice.getInvoiceId()).orElseThrow();
+        assertEquals(Invoice.STATUS_PAID, stillPaid.getStatus());
+        assertMoney("2900.00", stillPaid.getAmountPaid());
+        Payment payment = paymentRepository.findById(paymentId).orElseThrow();
+        assertEquals(Payment.STATUS_COMPLETED, payment.getStatus());
+        assertMoney("0.00", payment.getRefundedAmount());
+        assertEquals(0, paymentEvents(PaymentRecordedEvent.REFUNDED));
+        assertEquals(0, auditRows("UPDATE", paymentId));
     }
 
     // =====================================================================================================

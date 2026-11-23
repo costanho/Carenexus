@@ -1,0 +1,42 @@
+# Example thresholds for the initial staging rehearsal. The on-call owner approves production values.
+groups:
+  - name: carenexus-release
+    rules:
+      - alert: CareNexusMetricsUnavailable
+        expr: absent(up{job="carenexus-api"} == 1)
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: CareNexus has no successful API metrics target
+          description: Check HTTPS reachability and the dedicated scrape credential, then compare the health probes.
+      - alert: CareNexusJobFailed
+        # Prometheus adds job="carenexus-api" and retains the application job as exported_job.
+        # A new failure label first appears with a nonzero value. Include it even before increase() can see a change.
+        expr: >-
+          sum by (exported_job) (
+            (increase(carenexus_jobs_runs_total{job="carenexus-api",outcome="failure"}[10m]) > 0)
+            or (
+              carenexus_jobs_runs_total{job="carenexus-api",outcome="failure"} > 0
+              unless carenexus_jobs_runs_total{job="carenexus-api",outcome="failure"} offset 10m
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: CareNexus job {{ $labels.exported_job }} recorded a failure
+          description: Inspect the worker and provider errors, then confirm subsequent successful runs.
+      - alert: CareNexusDeliveryFailed
+        expr: >-
+          sum by (channel) (
+            (increase(carenexus_outbound_messages_total{job="carenexus-api",outcome="failed"}[10m]) > 0)
+            or (
+              carenexus_outbound_messages_total{job="carenexus-api",outcome="failed"} > 0
+              unless carenexus_outbound_messages_total{job="carenexus-api",outcome="failed"} offset 10m
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: CareNexus recorded terminal {{ $labels.channel }} delivery failures
+          description: Check provider status and the aggregate outbox queue before retrying any operation.

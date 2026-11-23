@@ -69,6 +69,6 @@ class LicenseRegistryConfigTest {
     private static LocalProviderGuard guard(String environment, boolean allowLocal, String... profiles) {
         MockEnvironment spring = new MockEnvironment();
         spring.setActiveProfiles(profiles);
-        return new LocalProviderGuard(new EnvironmentInfo(spring, environment), allowLocal);
+        return new LocalProviderGuard(new EnvironmentInfo(spring, environment), allowLocal ? "licence-registry:manual" : "");
     }
 }

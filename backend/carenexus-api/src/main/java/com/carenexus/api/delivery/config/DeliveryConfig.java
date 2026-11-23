@@ -3,7 +3,10 @@ package com.carenexus.api.delivery.config;
 import com.carenexus.api.delivery.email.DisabledEmailSender;
 import com.carenexus.api.delivery.email.EmailSender;
 import com.carenexus.api.delivery.email.LocalOutboxEmailSender;
+import com.carenexus.api.delivery.email.SmtpEmailSender;
 import com.carenexus.api.delivery.push.DisabledPushSender;
+import com.carenexus.api.delivery.push.ExpoPushReceipts;
+import com.carenexus.api.delivery.push.ExpoPushSender;
 import com.carenexus.api.delivery.push.LocalOutboxPushSender;
 import com.carenexus.api.delivery.push.PushSender;
 import com.carenexus.api.delivery.sms.DisabledSmsSender;
@@ -32,6 +35,7 @@ public class DeliveryConfig {
         String provider = properties.getEmail().providerId();
         return switch (provider) {
             case DeliveryProperties.LOCAL -> new LocalOutboxEmailSender();
+            case SmtpEmailSender.PROVIDER -> new SmtpEmailSender(properties.getEmail().getSmtp());
             case DeliveryProperties.DISABLED -> new DisabledEmailSender();
             default -> throw unknown("email", provider);
         };
@@ -48,17 +52,23 @@ public class DeliveryConfig {
     }
 
     @Bean
-    public PushSender pushSender(DeliveryProperties properties) {
+    public PushSender pushSender(DeliveryProperties properties, ExpoPushReceipts receipts) {
         String provider = properties.getPush().providerId();
         return switch (provider) {
             case DeliveryProperties.LOCAL -> new LocalOutboxPushSender();
+            case ExpoPushSender.PROVIDER -> new ExpoPushSender(properties.getPush().getExpoAccessToken(), receipts);
             case DeliveryProperties.DISABLED -> new DisabledPushSender();
             default -> throw unknown("push", provider);
         };
     }
 
     private static IllegalStateException unknown(String channel, String provider) {
+        String options = switch (channel) {
+            case "email" -> "'local', 'smtp' or 'disabled'";
+            case "push" -> "'local', 'expo' or 'disabled'";
+            default -> "'local' or 'disabled'";
+        };
         return new IllegalStateException("carenexus.delivery." + channel + ".provider is '" + provider
-                + "', which this build does not support. Use 'local' or 'disabled', or add the provider adapter.");
+                + "', which this build does not support. Use " + options + ".");
     }
 }

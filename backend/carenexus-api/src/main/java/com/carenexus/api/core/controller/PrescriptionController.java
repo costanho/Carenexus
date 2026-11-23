@@ -5,6 +5,7 @@ import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.core.dto.request.CreatePrescriptionRequest;
 import com.carenexus.api.core.dto.request.UpdatePrescriptionRequest;
 import com.carenexus.api.core.dto.response.PrescriptionResponse;
@@ -27,6 +28,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Prescriptions ({@code /api/prescriptions}). Authorization and audit live in {@link PrescriptionService}.
@@ -79,8 +81,10 @@ public class PrescriptionController {
             @Valid @RequestBody CreatePrescriptionRequest request,
             @Parameter(description = "Optional duplicate-request key, 8 to 64 characters of letters, digits, '_' or '-'")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey) {
-        IdempotentResult<PrescriptionResponse> result = idempotencyService.execute(CREATE_SCOPE, idempotencyKey,
-                PrescriptionResponse.class, () -> prescriptionService.createPrescription(request));
+        IdempotentResult<PrescriptionResponse> result = idempotencyService.executeForPatientTarget(CREATE_SCOPE, idempotencyKey,
+                PrescriptionResponse.class, () -> prescriptionService.createPrescription(request),
+                request.getPatientSystemId(), PrescriptionResponse::getPatientSystemId, PatientPermission.MEDICATIONS,
+                stored -> Objects.equals(request.getConsultationId(), stored.getConsultationId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

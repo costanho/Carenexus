@@ -7,7 +7,8 @@ export {
 } from './tokens';
 export { UiThemeProvider, useUiTheme } from './theme';
 export {
-  ariaHidden, ariaLevel, ariaPressed, accessibleName, decorative, describedBy, webOnly, IS_WEB, type WebKeyEvent,
+  ariaHidden, ariaLevel, ariaPressed, accessibleName, decorative, describedBy, selectRadioWithKeyboard,
+  webOnly, IS_WEB, type WebKeyEvent,
 } from './a11y';
 export { Icon, type IoniconsName } from './icon';
 

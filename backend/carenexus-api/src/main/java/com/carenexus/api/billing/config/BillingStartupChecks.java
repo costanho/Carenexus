@@ -12,8 +12,7 @@ import org.springframework.stereotype.Component;
 /**
  * Startup rules of the payment seam (CONTRACTS.v2 5.7):
  * <ul>
- *   <li>{@link LocalProviderGuard} decides whether the local gateway may run in this environment (production refuses
- *       it unless {@code carenexus.allow-local-providers=true}; other non-developer environments log one WARN);</li>
+ *   <li>production refuses the local test gateway; use the manual payment ledger;</li>
  *   <li>outside the developer profiles (local, docker, test) the local gateway refuses a development webhook secret
  *       (the committed code default, or any value marked dev-only, test-only or NOT-FOR-PRODUCTION) and a secret
  *       shorter than {@value #MIN_SECRET_LENGTH} characters, like {@code LiveKitStartupChecks};</li>
@@ -37,6 +36,10 @@ public class BillingStartupChecks {
     @PostConstruct
     void check() {
         boolean local = paymentGateway instanceof LocalPaymentGateway;
+        if (local && environmentInfo.isProduction()) {
+            throw new IllegalStateException("The payment-gateway provider 'local' is for testing. "
+                    + "Set BILLING_PROVIDER=manual for the production ledger.");
+        }
         localProviderGuard.check(SEAM, paymentGateway.name(), local);
         if (!local || environmentInfo.isDevProfile()) {
             return;

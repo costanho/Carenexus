@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,11 +12,24 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { api } from '@/lib/auth/auth.interceptor';
-import { caregiverErrorMessage, caregiverSaveErrorMessage, parseList, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { caregiverSaveErrorMessage, parseList, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
 import { MobileMessageCareTeamButton } from '../../messages/messaging-actions';
 import { useCurrentUser } from '@/hooks/use-current-user';
-import { ageFromDateOnly, dateOnlyParts, daysUntilDateOnly, formatDateOnly, isValidDateOnly } from '@/lib/ui/date-only';
+import { useResource } from '@/hooks/use-resource';
+import {
+  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, keepableDataFlags, lockedBy, narrowingDraftOf, narrowingExpiryError,
+  narrowingLevels, PERMISSION_OPTIONS, planNarrowing,
+} from '@/lib/caregiver/access';
+import { fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
+import { effectivePermission, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
+import {
+  healthChanges, healthDefaults, healthProfileSchema, personalChanges, personalDefaults, personalDetailsSchema,
+} from '@/lib/caregiver/profile';
+import { inviteSchema } from '@/lib/caregiver/schemas';
+import type { BloodType, DataFlag, Gender, UpdateDependentProfileBody } from '@/lib/caregiver/types';
+import { clinicToday } from '@/lib/time/clinic';
+import { ageFromDateOnly, dateOnlyParts, formatDateOnly, isValidDateOnly } from '@/lib/ui/date-only';
+import { confirmAction } from '@/lib/ui/dialogs';
 
 const WHITE        = '#FFFFFF';
 const TEXT         = '#111827';
@@ -31,25 +44,8 @@ const ORANGE       = '#B45309';
 const RED          = '#B91C1C';
 
 type IoniconsName = React.ComponentProps<typeof Ionicons>['name'];
-type AccessLevel  = 'FULL_ACCESS' | 'VIEW_ONLY' | 'EDIT_ONLY' | 'CUSTOM';
-type Gender       = 'MALE' | 'FEMALE' | 'OTHER';
-type HealthStat   = 'STABLE' | 'MONITOR' | 'CRITICAL';
-type BloodType    = 'A+' | 'A-' | 'B+' | 'B-' | 'O+' | 'O-' | 'AB+' | 'AB-';
-
 const GENDERS:     Gender[]     = ['MALE', 'FEMALE', 'OTHER'];
 const BLOOD_TYPES: BloodType[]  = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'];
-const STATUSES:    HealthStat[] = ['STABLE', 'MONITOR', 'CRITICAL'];
-
-interface PatientDetail {
-  userId: number;
-  firstName: string; lastName: string; phone: string; email: string;
-  role: string; isActive: boolean;
-  patientSystemId: string;
-  // The health fields are null when the caregiver may not view records (the backend redacts them).
-  dateOfBirth: string | null; gender: string | null; bloodType: string | null;
-  allergies: string | null; chronicConditions: string | null;
-  healthStatus: string | null; createdAt: string; updatedAt: string;
-}
 
 // ─── Scale ────────────────────────────────────────────────────────────────────
 
@@ -79,9 +75,6 @@ function capitalize(s: string | null | undefined) {
   if (!s) return '—';
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
-function oneOf<T extends string>(value: string | null | undefined, options: readonly T[]): T | '' {
-  return value && (options as readonly string[]).includes(value) ? (value as T) : '';
-}
 function healthColors(status: string | null) {
   if (status === 'STABLE')   return { bg: '#D1FAE5', text: GREEN };
   if (status === 'MONITOR')  return { bg: '#FEF3C7', text: ORANGE };
@@ -107,46 +100,6 @@ function accessLabel(level: string) {
   if (level === 'CUSTOM')      return 'Custom';
   return level;
 }
-// Messaging is not part of an access level: only the patient can turn it on, so it is never sent from here.
-function permissionsForLevel(level: AccessLevel) {
-  if (level === 'FULL_ACCESS') return { canViewRecords:true,canViewAppointments:true,canViewMedications:true,canViewLabResults:true,canViewImaging:true,canViewConsultations:true,canScheduleAppointments:true,canManageCarePlan:true };
-  if (level === 'VIEW_ONLY')   return { canViewRecords:true,canViewAppointments:true,canViewMedications:true,canViewLabResults:true,canViewImaging:false,canViewConsultations:true,canScheduleAppointments:false,canManageCarePlan:false };
-  if (level === 'EDIT_ONLY')   return { canViewRecords:true,canViewAppointments:true,canViewMedications:true,canViewLabResults:true,canViewImaging:true,canViewConsultations:true,canScheduleAppointments:true,canManageCarePlan:false };
-  return {};
-}
-
-type Perms = ReturnType<typeof permsFrom>;
-function permsFrom(d: CaregiverDependent) {
-  return {
-    canViewRecords:          !!d.canViewRecords,
-    canViewAppointments:     !!d.canViewAppointments,
-    canViewMedications:      !!d.canViewMedications,
-    canViewLabResults:       !!d.canViewLabResults,
-    canViewImaging:          !!d.canViewImaging,
-    canViewConsultations:    !!d.canViewConsultations,
-    canScheduleAppointments: !!d.canScheduleAppointments,
-    canManageCarePlan:       !!d.canManageCarePlan,
-  };
-}
-
-const PERMS: { key: keyof Perms; icon: IoniconsName; label: string }[] = [
-  { key: 'canViewRecords',          icon: 'document-text-outline', label: 'View Records'    },
-  { key: 'canViewAppointments',     icon: 'calendar-outline',      label: 'Appointments'    },
-  { key: 'canViewMedications',      icon: 'medical-outline',       label: 'Medications'     },
-  { key: 'canViewLabResults',       icon: 'flask-outline',         label: 'Lab Results'     },
-  { key: 'canViewImaging',          icon: 'scan-outline',          label: 'Imaging'         },
-  { key: 'canViewConsultations',    icon: 'people-outline',        label: 'Consultations'   },
-  { key: 'canScheduleAppointments', icon: 'add-circle-outline',    label: 'Schedule'        },
-  { key: 'canManageCarePlan',       icon: 'clipboard-outline',     label: 'Care Plan'       },
-];
-
-const LEVEL_OPTIONS: { value: AccessLevel; label: string; sub: string; color: string }[] = [
-  { value:'FULL_ACCESS', label:'Full Access',  sub:'All permissions enabled',          color:GREEN  },
-  { value:'VIEW_ONLY',   label:'View Only',    sub:'Read records, no actions',         color:PURPLE },
-  { value:'EDIT_ONLY',   label:'Edit Only',    sub:'View + schedule',                  color:ORANGE },
-  { value:'CUSTOM',      label:'Custom',       sub:'Set individual permissions below', color:GRAY   },
-];
-
 // ─── Field components (module scope so inputs keep focus and state across re-renders) ─────────────
 
 function Card({ title, onEdit, children }: { title: string; onEdit?: () => void; children: React.ReactNode }) {
@@ -257,16 +210,19 @@ function MTagInput({ tags, onAdd, onRemove, placeholder, label }: {
   );
 }
 
-function MPermSwitch({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) {
+function MPermSwitch({ label, value, onChange, disabled = false }: {
+  label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean;
+}) {
   const { s } = useScale();
   return (
     <TouchableOpacity
       style={[styles.permRow, { paddingVertical: s(10) }]}
       onPress={() => onChange(!value)}
+      disabled={disabled}
       activeOpacity={0.7}
       accessibilityRole="switch"
       accessibilityLabel={label}
-      accessibilityState={{ checked: value }}
+      accessibilityState={{ checked: value, disabled }}
     >
       <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
       <View style={[styles.toggle, { width: s(38), height: s(21), borderRadius: s(11) }, value && styles.toggleOn]}>
@@ -276,14 +232,17 @@ function MPermSwitch({ label, value, onChange }: { label: string; value: boolean
   );
 }
 
-function SaveRow({ onSave, onCancel, saving }: { onSave: () => void; onCancel: () => void; saving: boolean }) {
+function SaveRow({ onSave, onCancel, saving, submitText = 'Save' }: {
+  onSave: () => void; onCancel: () => void; saving: boolean; submitText?: string;
+}) {
   const { s } = useScale();
   return (
     <View style={[styles.saveRow, { gap: s(10), marginTop: s(6) }]}>
       <TouchableOpacity
         style={[styles.cancelBtn, { borderRadius: s(10), paddingHorizontal: s(16), paddingVertical: s(11), flex: 1 }]}
-        onPress={onCancel} activeOpacity={0.7}
+        onPress={onCancel} activeOpacity={0.7} disabled={saving}
         accessibilityRole="button"
+        accessibilityState={{ disabled: saving }}
       >
         <Text style={[styles.cancelBtnText, { fontSize: s(14) }]}>Cancel</Text>
       </TouchableOpacity>
@@ -291,12 +250,12 @@ function SaveRow({ onSave, onCancel, saving }: { onSave: () => void; onCancel: (
         style={[styles.saveBtn, { borderRadius: s(10), paddingHorizontal: s(16), paddingVertical: s(11), flex: 1 }, saving && { opacity: 0.5 }]}
         onPress={onSave} disabled={saving} activeOpacity={0.8}
         accessibilityRole="button"
-        accessibilityLabel={saving ? 'Saving' : 'Save'}
+        accessibilityLabel={submitText}
         accessibilityState={{ disabled: saving, busy: saving }}
       >
         {saving
           ? <ActivityIndicator size="small" color={WHITE} />
-          : <Text style={[styles.saveBtnText, { fontSize: s(14) }]}>Save</Text>
+          : <Text style={[styles.saveBtnText, { fontSize: s(14) }]}>{submitText}</Text>
         }
       </TouchableOpacity>
     </View>
@@ -330,7 +289,7 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 export type ProxyRecordKey = 'schedule' | 'medications' | 'documents' | 'health-summary';
 
 // Record screens reachable from this profile; `flag` is the permission the loved one must share (none: always shown).
-const QUICK_ACTIONS: { key: ProxyRecordKey; label: string; icon: IoniconsName; flag?: keyof Perms }[] = [
+const QUICK_ACTIONS: { key: ProxyRecordKey; label: string; icon: IoniconsName; flag?: DataFlag }[] = [
   { key: 'schedule',       label: 'View Appointments', icon: 'calendar-outline',   flag: 'canViewAppointments' },
   { key: 'medications',    label: 'View Medications',  icon: 'medical-outline',    flag: 'canViewMedications' },
   { key: 'documents',      label: 'View Lab Results',  icon: 'flask-outline',      flag: 'canViewLabResults' },
@@ -359,156 +318,163 @@ export default function PatientProxyMobileProfile({
   const [dependent, setDependent] = useState<CaregiverDependent>(initialDependent);
   useEffect(() => { setDependent(initialDependent); }, [initialDependent]);
 
-  const [patient,    setPatient]    = useState<PatientDetail | null>(null);
-  const [loading,    setLoading]    = useState(true);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const grantActive = isGrantActive(dependent);
+  const profile = useResource(
+    () => fetchDependentProfile(dependent.patientSystemId), [dependent.patientSystemId],
+    { enabled: grantActive, errorMessage: 'Could not load this profile.' },
+  );
+  const accessActive = grantActive && profile.errorStatus !== 403 && profile.errorStatus !== 404;
+  const patient = accessActive ? profile.data : null;
+  const loading = profile.loading;
+  const fetchError = profile.error;
 
   const [editingPersonal, setEditingPersonal] = useState(false);
-  const [editingHealth,   setEditingHealth]   = useState(false);
-  const [editingAccess,   setEditingAccess]   = useState(false);
-  const [saving,          setSaving]          = useState(false);
-  const [saveError,       setSaveError]       = useState('');
-  const [fieldErrors,     setFieldErrors]     = useState<Record<string, string>>({});
+  const [editingHealth, setEditingHealth] = useState(false);
+  const [editingAccess, setEditingAccess] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [saveStatus, setSaveStatus] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const busy = useRef(false);
 
   const [pFirst, setPFirst] = useState('');
-  const [pLast,  setPLast]  = useState('');
+  const [pLast, setPLast] = useState('');
   const [pPhone, setPPhone] = useState('');
-
-  const [hDob,        setHDob]        = useState('');
-  const [hGender,     setHGender]     = useState<Gender | ''>('');
-  const [hBlood,      setHBlood]      = useState<BloodType | ''>('');
-  const [hStatus,     setHStatus]     = useState<HealthStat | ''>('');
-  const [hAllergies,  setHAllergies]  = useState<string[]>([]);
+  const [pDob, setPDob] = useState('');
+  const [pGender, setPGender] = useState<Gender | ''>('');
+  const [hBlood, setHBlood] = useState<BloodType | ''>('');
+  const [hAllergies, setHAllergies] = useState<string[]>([]);
   const [hConditions, setHConditions] = useState<string[]>([]);
+  const [accessDraft, setAccessDraft] = useState(() => narrowingDraftOf(initialDependent));
+  const [editingInvite, setEditingInvite] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState('');
 
-  const [aLevel,  setALevel]  = useState<AccessLevel>(initialDependent.accessLevel);
-  const [aExpires,setAExpires]= useState('');
-  const [aPerms,  setAPerms]  = useState<Perms>(() => permsFrom(initialDependent));
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setFetchError(null);
-    setPatient(null);
-    api.get<PatientDetail>(`/api/profile/user/${dependent.patientSystemId}`)
-      .then(({ data }) => { if (!cancelled) setPatient(data); })
-      .catch(err => { if (!cancelled) setFetchError(caregiverErrorMessage(err, 'Could not load full details. Showing available data.')); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [dependent.patientSystemId]);
-
-  // Edits always start from the saved values, never from defaults.
   function startEditingPersonal() {
     if (!patient) return;
-    setSaveError(''); setFieldErrors({});
-    setPFirst(patient.firstName ?? '');
-    setPLast(patient.lastName ?? '');
-    setPPhone(patient.phone ?? '');
+    setSaveError(''); setSaveStatus(''); setFieldErrors({});
+    const values = personalDefaults(patient);
+    setPFirst(values.firstName);
+    setPLast(values.lastName);
+    setPPhone(values.phone);
+    setPDob(values.dateOfBirth);
+    setPGender(values.gender);
     setEditingPersonal(true);
   }
   function startEditingHealth() {
     if (!patient) return;
-    setSaveError(''); setFieldErrors({});
-    setHDob(dateOnlyParts(patient.dateOfBirth) ? (patient.dateOfBirth ?? '').slice(0, 10) : '');
-    setHGender(oneOf(patient.gender, GENDERS));
-    setHBlood(oneOf(patient.bloodType, BLOOD_TYPES));
-    setHStatus(oneOf(patient.healthStatus, STATUSES));
-    setHAllergies(parseList(patient.allergies));
-    setHConditions(parseList(patient.chronicConditions));
+    setSaveError(''); setSaveStatus(''); setFieldErrors({});
+    const values = healthDefaults(patient);
+    setHBlood(values.bloodType);
+    setHAllergies(values.allergies);
+    setHConditions(values.chronicConditions);
     setEditingHealth(true);
   }
   function startEditingAccess() {
-    setSaveError(''); setFieldErrors({});
-    setALevel(dependent.accessLevel);
-    // Pre-fill the date only: the stored value is a date-time ("until the end of that day")
-    setAExpires(dateOnlyParts(dependent.expiresAt) ? (dependent.expiresAt ?? '').slice(0, 10) : '');
-    setAPerms(permsFrom(dependent));
+    setSaveError(''); setSaveStatus(''); setFieldErrors({});
+    setAccessDraft(narrowingDraftOf(dependent));
     setEditingAccess(true);
   }
 
-  function changeAccessLevel(level: AccessLevel) {
-    setALevel(level);
-    if (level !== 'CUSTOM') setAPerms(prev => ({ ...prev, ...permissionsForLevel(level) }));
+  async function saveProfile(body: UpdateDependentProfileBody, onSaved: () => void, label: string) {
+    if (busy.current) return;
+    if (!Object.keys(body).length) {
+      onSaved();
+      return;
+    }
+    busy.current = true;
+    setSaving(true);
+    setSaveError('');
+    setSaveStatus('');
+    try {
+      const updated = await updateDependentProfile(dependent.patientSystemId, body);
+      profile.setData(updated);
+      onSaved();
+      setSaveStatus(label + ' saved.');
+    } catch (err) {
+      setSaveError(caregiverSaveErrorMessage(err, 'Could not save ' + label.toLowerCase() + '.'));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
   }
 
-  async function savePersonal() {
-    if (!patient) return;
-    const e: Record<string, string> = {};
-    if (!pFirst.trim()) e.first = 'Required';
-    if (!pLast.trim())  e.last  = 'Required';
-    setFieldErrors(e);
-    if (Object.keys(e).length) return;
-    setSaving(true); setSaveError('');
-    try {
-      await api.put(`/api/profile/user/${dependent.patientSystemId}`, { firstName: pFirst.trim(), lastName: pLast.trim(), phone: pPhone.trim() });
-      const { data } = await api.get<PatientDetail>(`/api/profile/user/${dependent.patientSystemId}`);
-      setPatient(data);
-      setEditingPersonal(false);
-    } catch (err) { setSaveError(caregiverSaveErrorMessage(err, 'Failed to save personal details.')); }
-    finally { setSaving(false); }
+  function savePersonal() {
+    if (!patient || !canEditPersonal) return;
+    const result = personalDetailsSchema(personalDefaults(patient)).safeParse({
+      firstName: pFirst, lastName: pLast, phone: pPhone, dateOfBirth: pDob.trim(), gender: pGender,
+    });
+    setFieldErrors(result.success ? {} : Object.fromEntries(result.error.issues.map(issue => [String(issue.path[0]), issue.message])));
+    if (!result.success) return;
+    void saveProfile(personalChanges(result.data, patient), () => setEditingPersonal(false), 'Personal details');
   }
 
-  async function saveHealth() {
-    const e: Record<string, string> = {};
-    const dob = hDob.trim();
-    if (!dob) e.dob = 'Required';
-    else if (!isValidDateOnly(dob)) e.dob = 'Use a real date as YYYY-MM-DD';
-    else if ((daysUntilDateOnly(dob) ?? 0) > 0) e.dob = 'Date of birth cannot be in the future';
-    if (!hGender) e.gender = 'Select a gender';
-    if (!hBlood)  e.blood  = 'Select a blood type';
-    setFieldErrors(e);
-    if (Object.keys(e).length) return;
-    setSaving(true); setSaveError('');
-    try {
-      // Only values the caregiver actually set are sent (no made-up defaults).
-      const { data } = await api.put<PatientDetail>(`/api/profile/user/${dependent.patientSystemId}`, {
-        dateOfBirth: dob, gender: hGender, bloodType: hBlood,
-        ...(hStatus ? { healthStatus: hStatus } : {}),
-        allergies: JSON.stringify(hAllergies), chronicConditions: JSON.stringify(hConditions),
-      });
-      setPatient(data);
-      setEditingHealth(false);
-    } catch (err) { setSaveError(caregiverSaveErrorMessage(err, 'Failed to save health profile.')); }
-    finally { setSaving(false); }
+  function saveHealth() {
+    if (!patient || !canEditHealth) return;
+    const result = healthProfileSchema.safeParse({
+      bloodType: hBlood, allergies: hAllergies, chronicConditions: hConditions,
+    });
+    setFieldErrors(result.success ? {} : Object.fromEntries(result.error.issues.map(issue => [String(issue.path[0]), issue.message])));
+    if (!result.success) return;
+    void saveProfile(healthChanges(result.data, patient), () => setEditingHealth(false), 'Health profile');
   }
 
   const currentExpiry = dateOnlyParts(dependent.expiresAt) ? (dependent.expiresAt ?? '').slice(0, 10) : null;
 
   async function saveAccess() {
-    const e: Record<string, string> = {};
-    const expiry = aExpires.trim();
-    if (expiry) {
-      if (!isValidDateOnly(expiry)) e.expires = 'Use a real date as YYYY-MM-DD';
-      else if ((daysUntilDateOnly(expiry) ?? 0) < 0) e.expires = 'The end date cannot be in the past';
-      // Valid YYYY-MM-DD strings compare correctly as text
-      else if (currentExpiry && expiry > currentExpiry) e.expires = `You cannot extend your access past ${formatDateOnly(currentExpiry)}`;
-    }
-    setFieldErrors(e);
-    if (Object.keys(e).length) return;
-    setSaving(true); setSaveError('');
+    if (!accessActive || busy.current) return;
+    const expiry = accessDraft.expiresOn.trim();
+    const error = expiry && !isValidDateOnly(expiry)
+      ? 'Use a real date as YYYY-MM-DD'
+      : narrowingExpiryError(dependent.expiresAt, expiry, clinicToday(), firstName);
+    setFieldErrors(error ? { expires: error } : {});
+    if (error) return;
+
+    const plan = planNarrowing(dependent, { ...accessDraft, expiresOn: expiry });
+    if (!plan.changed) { setEditingAccess(false); return; }
+    busy.current = true;
+    setSaving(true);
+    setSaveError('');
+    setSaveStatus('');
     try {
-      // The backend only lets a caregiver reduce their own access. Messaging and video calls are left out
-      // (= unchanged): only the patient can turn them on.
-      const { data } = await api.patch<CaregiverDependent>(`/api/caregiver/dependents/${dependent.accessId}`, {
-        accessLevel:              aLevel,
-        expiresAt:                expiry || null, // null keeps the current expiry
-        canViewRecords:           aPerms.canViewRecords,
-        canViewAppointments:      aPerms.canViewAppointments,
-        canViewMedications:       aPerms.canViewMedications,
-        canViewLabResults:        aPerms.canViewLabResults,
-        canViewImaging:           aPerms.canViewImaging,
-        canViewConsultations:     aPerms.canViewConsultations,
-        canScheduleAppointments:  aPerms.canScheduleAppointments,
-        canManageCarePlan:        aPerms.canManageCarePlan,
-      });
-      if (data) {
-        const updated = { ...dependent, ...data };
-        setDependent(updated);
-        onDependentChange?.(updated);
-      }
+      const confirmed = await confirmAction('Reduce your access?', plan.removed.join('\n'), 'Reduce access');
+      if (!confirmed) return;
+      const updated = await narrowDependentAccess(dependent.accessId, plan.body);
+      setDependent(updated);
+      onDependentChange?.(updated);
       setEditingAccess(false);
-    } catch (err) { setSaveError(caregiverSaveErrorMessage(err, 'Failed to save access settings.')); }
-    finally { setSaving(false); }
+      setSaveStatus('Access settings saved.');
+    } catch (err) {
+      setSaveError(caregiverSaveErrorMessage(err, 'Could not save access settings.'));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function saveInvitation() {
+    if (!accessActive || !dependent.canInvite || busy.current) return;
+    const result = inviteSchema.safeParse({ email: inviteEmail });
+    if (!result.success) {
+      setFieldErrors({ inviteEmail: result.error.issues[0].message });
+      return;
+    }
+    busy.current = true;
+    setSaving(true);
+    setSaveError('');
+    setSaveStatus('');
+    setFieldErrors({});
+    try {
+      const updated = await inviteDependent(dependent.accessId, result.data.email);
+      setDependent(updated);
+      onDependentChange?.(updated);
+      setEditingInvite(false);
+      setSaveStatus('Invitation requested. Your loved one can check their inbox for the sign-in link.');
+    } catch (err) {
+      setSaveError(caregiverSaveErrorMessage(err, 'Could not send the invitation.'));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
   }
 
   const name       = patient ? `${patient.firstName} ${patient.lastName}`.trim() : dependent.patientName ?? 'Unknown Patient';
@@ -520,20 +486,16 @@ export default function PatientProxyMobileProfile({
   const createdAt  = patient?.createdAt;
   const memberSince = dateOnlyParts(createdAt) ? String(dateOnlyParts(createdAt)!.y) : '—';
 
-  // The backend redacts blood type, allergies, conditions and status (sends null) when records are not shared.
-  const recordsShared = patient
-    ? patient.healthStatus != null || patient.bloodType != null || patient.allergies != null || patient.chronicConditions != null
-    : dependent.patientHealthStatus != null || dependent.patientBloodType != null;
-  const status     = patient ? patient.healthStatus : dependent.patientHealthStatus ?? null;
-  const bloodType  = patient ? patient.bloodType : dependent.patientBloodType;
-  const allergies  = parseList(patient?.allergies);
-  const conditions = parseList(patient?.chronicConditions);
-
-  // Same rule as the backend (PatientPermission.MANAGE_PROFILE): FULL_ACCESS, or can_manage_care_plan and not VIEW_ONLY.
-  const accessActive   = dependent.accessStatus !== 'EXPIRED' && dependent.accessStatus !== 'REVOKED';
-  const canEditProfile = accessActive && (dependent.accessLevel === 'FULL_ACCESS' || (!!dependent.canManageCarePlan && dependent.accessLevel !== 'VIEW_ONLY'));
+  const recordsShared = accessActive && hasCaregiverPermission(dependent, 'RECORDS');
+  const status = recordsShared ? patient?.healthStatus ?? dependent.patientHealthStatus ?? null : null;
+  const bloodType = recordsShared ? patient ? patient.bloodType : dependent.patientBloodType : null;
+  const allergies = recordsShared ? parseList(patient?.allergies) : [];
+  const conditions = recordsShared ? parseList(patient?.chronicConditions) : [];
+  const canEditProfile = accessActive && hasCaregiverPermission(dependent, 'MANAGE_PROFILE');
   const canEditPersonal = canEditProfile && !!patient;
-  const canEditHealth   = canEditProfile && !!patient && recordsShared;
+  const canEditHealth = canEditProfile && !!patient && recordsShared;
+  const allowedLevels = narrowingLevels(narrowingDraftOf(dependent).level);
+  const keepableFlags = keepableDataFlags(dependent);
 
   const authorizedBy = !dependent.authorizedBySystemId ? '—'
     : user && dependent.authorizedBySystemId === user.system_id ? 'You'
@@ -544,6 +506,17 @@ export default function PatientProxyMobileProfile({
   const dc = dotColor(recordsShared ? status : null);
   const lc = accessColors(dependent.accessLevel);
   const statusLabel = recordsShared ? capitalize(status) : 'Not shared';
+
+  if (!accessActive) {
+    return (
+      <View style={{ padding: s(16), gap: s(12) }}>
+        <ErrorBanner message="This profile is no longer available with your caregiver access." />
+        <TouchableOpacity accessibilityRole="button" onPress={onBack}>
+          <Text style={styles.backText}>Back to dashboard</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -564,8 +537,16 @@ export default function PatientProxyMobileProfile({
         <View style={{ width: s(64) }} />
       </View>
 
-      {fetchError ? <ErrorBanner message={fetchError} /> : null}
+      {fetchError ? (
+        <View style={{ gap: s(6), marginBottom: s(10) }}>
+          <ErrorBanner message={fetchError} />
+          <TouchableOpacity accessibilityRole="button" onPress={profile.refetch} disabled={profile.refreshing}>
+            <Text style={styles.backText}>Retry loading this profile</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       {saveError ? <ErrorBanner message={saveError} /> : null}
+      {saveStatus ? <Text accessibilityLiveRegion="polite" style={styles.saveStatus}>{saveStatus}</Text> : null}
 
       {/* Message the care team (or why not yet) */}
       <View style={{ marginBottom: s(12) }}>
@@ -623,20 +604,26 @@ export default function PatientProxyMobileProfile({
 
       {/* ── Personal Details ── */}
       <Card title="Personal Details" onEdit={canEditPersonal && !editingPersonal ? startEditingPersonal : undefined}>
-        {editingPersonal ? (
+        {editingPersonal && canEditPersonal ? (
           <View style={{ gap: s(10) }}>
             <View style={{ flexDirection: 'row', gap: s(10) }}>
               <View style={{ flex: 1 }}>
                 <MLabel text="First Name" required />
-                <MInput value={pFirst} onChange={setPFirst} placeholder="First name" label="First name" error={fieldErrors.first} autoCapitalize="words" />
+                <MInput value={pFirst} onChange={setPFirst} placeholder="First name" label="First name" error={fieldErrors.firstName} autoCapitalize="words" />
               </View>
               <View style={{ flex: 1 }}>
                 <MLabel text="Last Name" required />
-                <MInput value={pLast} onChange={setPLast} placeholder="Last name" label="Last name" error={fieldErrors.last} autoCapitalize="words" />
+                <MInput value={pLast} onChange={setPLast} placeholder="Last name" label="Last name" error={fieldErrors.lastName} autoCapitalize="words" />
               </View>
             </View>
             <MLabel text="Phone" />
-            <MInput value={pPhone} onChange={setPPhone} placeholder="+263…" keyboardType="phone-pad" label="Phone" />
+            <MInput value={pPhone} onChange={setPPhone} placeholder="+263…" keyboardType="phone-pad" label="Phone" error={fieldErrors.phone} />
+            <MLabel text="Date of birth" />
+            <MInput value={pDob} onChange={setPDob} placeholder="YYYY-MM-DD" label="Date of birth, YYYY-MM-DD" error={fieldErrors.dateOfBirth} />
+            <MLabel text="Gender" />
+            <MChipRow<Gender | ''> label="Gender" value={pGender} onChange={setPGender} options={[
+              { value: '', label: 'Not known' }, ...GENDERS.map(value => ({ value, label: capitalize(value) })),
+            ]} />
             <SaveRow onSave={savePersonal} onCancel={() => { setFieldErrors({}); setEditingPersonal(false); }} saving={saving} />
           </View>
         ) : (
@@ -658,39 +645,30 @@ export default function PatientProxyMobileProfile({
 
       {/* ── Health Profile ── */}
       <Card title="Health Profile" onEdit={canEditHealth && !editingHealth ? startEditingHealth : undefined}>
-        {editingHealth ? (
+        {editingHealth && canEditHealth ? (
           <View style={{ gap: s(12) }}>
             <View>
-              <MLabel text="Date of Birth" required />
-              <MInput value={hDob} onChange={setHDob} placeholder="YYYY-MM-DD" label="Date of birth, YYYY-MM-DD" error={fieldErrors.dob} />
-            </View>
-            <View>
-              <MLabel text="Gender" required />
-              <MChipRow<Gender> label="Gender" options={[{value:'MALE',label:'Male'},{value:'FEMALE',label:'Female'},{value:'OTHER',label:'Other'}]} value={hGender} onChange={setHGender} />
-              {fieldErrors.gender ? <Text style={[styles.errorText, { fontSize: s(11), marginTop: s(3) }]}>{fieldErrors.gender}</Text> : null}
-            </View>
-            <View>
-              <MLabel text="Blood Type" required />
-              <MChipRow<BloodType> label="Blood type" options={BLOOD_TYPES.map(v=>({value:v,label:v}))} value={hBlood} onChange={setHBlood} />
-              {fieldErrors.blood ? <Text style={[styles.errorText, { fontSize: s(11), marginTop: s(3) }]}>{fieldErrors.blood}</Text> : null}
-            </View>
-            <View>
-              <MLabel text="Health Status" />
-              <MChipRow<HealthStat> label="Health status" options={[{value:'STABLE',label:'Stable'},{value:'MONITOR',label:'Monitor'},{value:'CRITICAL',label:'Critical'}]} value={hStatus} onChange={setHStatus} />
+              <MLabel text="Blood type" />
+              <MChipRow<BloodType | ''> label="Blood type" value={hBlood} onChange={setHBlood} options={[
+                { value: '', label: 'Not known' }, ...BLOOD_TYPES.map(value => ({ value, label: value })),
+              ]} />
+              {fieldErrors.bloodType ? <Text accessibilityRole="alert" style={styles.errorText}>{fieldErrors.bloodType}</Text> : null}
             </View>
             <View>
               <MLabel text="Known Allergies" />
               <MTagInput label="Known allergies" tags={hAllergies} onAdd={t=>setHAllergies(a=>[...a,t])} onRemove={i=>setHAllergies(a=>a.filter((_,idx)=>idx!==i))} placeholder="e.g. Penicillin…" />
+              {fieldErrors.allergies ? <Text accessibilityRole="alert" style={styles.errorText}>{fieldErrors.allergies}</Text> : null}
             </View>
             <View>
               <MLabel text="Chronic Conditions" />
               <MTagInput label="Chronic conditions" tags={hConditions} onAdd={t=>setHConditions(c=>[...c,t])} onRemove={i=>setHConditions(c=>c.filter((_,idx)=>idx!==i))} placeholder="e.g. Hypertension…" />
+              {fieldErrors.chronicConditions ? <Text accessibilityRole="alert" style={styles.errorText}>{fieldErrors.chronicConditions}</Text> : null}
             </View>
             <SaveRow onSave={saveHealth} onCancel={() => { setFieldErrors({}); setEditingHealth(false); }} saving={saving} />
           </View>
-        ) : !recordsShared ? (
+        ) : !recordsShared || !patient ? (
           <Text style={[styles.noneText, { fontSize: s(12) }]}>
-            {loading ? 'Loading…' : `${firstName}'s health details are not shared with you.`}
+            {loading ? 'Loading…' : recordsShared ? 'Health details could not be loaded.' : `${firstName}'s health details are not shared with you.`}
           </Text>
         ) : (
           <View style={{ gap: s(10) }}>
@@ -714,6 +692,29 @@ export default function PatientProxyMobileProfile({
         )}
       </Card>
 
+      {dependent.managed && dependent.canInvite && (
+        <Card title="Invite your loved one to sign in">
+          {editingInvite ? (
+            <View style={{ gap: s(10) }}>
+              <MLabel text="Email address" required />
+              <MInput value={inviteEmail} onChange={setInviteEmail} keyboardType="email-address"
+                label="Invitation email address" error={fieldErrors.inviteEmail} placeholder="you@example.com" />
+              <SaveRow onSave={saveInvitation} onCancel={() => setEditingInvite(false)} saving={saving} submitText="Send invitation" />
+            </View>
+          ) : (
+            <TouchableOpacity accessibilityRole="button" onPress={() => {
+              setInviteEmail(dependent.patientEmail ?? '');
+              setSaveError('');
+              setSaveStatus('');
+              setFieldErrors({});
+              setEditingInvite(true);
+            }}>
+              <Text style={styles.backText}>{dependent.patientEmail ? 'Send another invitation' : 'Send a sign-in invitation'}</Text>
+            </TouchableOpacity>
+          )}
+        </Card>
+      )}
+
       {/* ── Proxy Access ── */}
       <Card title="Your Access" onEdit={accessActive && !editingAccess ? startEditingAccess : undefined}>
         {editingAccess ? (
@@ -724,41 +725,65 @@ export default function PatientProxyMobileProfile({
             <View>
               <MLabel text="Access Level" required />
               <View style={{ gap: s(8) }} accessibilityRole="radiogroup" accessibilityLabel="Access level">
-                {LEVEL_OPTIONS.map(opt => (
-                  <TouchableOpacity
-                    key={opt.value}
-                    style={[styles.accessCard, { borderRadius:s(12), padding:s(12), gap:s(10) }, aLevel===opt.value && { borderColor:opt.color, borderWidth:2 }]}
-                    onPress={() => changeAccessLevel(opt.value)} activeOpacity={0.7}
-                    accessibilityRole="radio"
-                    accessibilityLabel={`${opt.label}: ${opt.sub}`}
-                    accessibilityState={{ selected: aLevel === opt.value, checked: aLevel === opt.value }}
-                  >
-                    <View style={[styles.accessRadio, { width:s(18), height:s(18), borderRadius:s(9) }, aLevel===opt.value && { borderColor:opt.color }]}>
-                      {aLevel===opt.value && <View style={[styles.accessRadioDot, { width:s(8), height:s(8), borderRadius:s(4), backgroundColor:opt.color }]} />}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.accessCardLabel, { fontSize:s(13) }, aLevel===opt.value && { color:opt.color }]}>{opt.label}</Text>
-                      <Text style={[styles.accessCardSub, { fontSize:s(11) }]}>{opt.sub}</Text>
-                    </View>
-                  </TouchableOpacity>
-                ))}
+                {ACCESS_LEVEL_OPTIONS.filter(option => allowedLevels.includes(option.value)).map(opt => {
+                  const selected = accessDraft.level === opt.value;
+                  return (
+                    <TouchableOpacity
+                      key={opt.value}
+                      onPress={() => setAccessDraft(previous => ({ ...previous, level: opt.value }))}
+                      activeOpacity={0.7}
+                      accessibilityRole="radio"
+                      accessibilityLabel={opt.label}
+                      accessibilityState={{ checked: selected, selected }}
+                      style={[styles.accessCard, { borderRadius: s(12), padding: s(12), gap: s(8) },
+                        selected && { borderColor: PURPLE, backgroundColor: PURPLE_BG }]}
+                    >
+                      <View style={[styles.accessRadio, { width: s(18), height: s(18), borderRadius: s(9), borderColor: selected ? PURPLE : BORDER }]}>
+                        {selected ? <View style={[styles.accessRadioDot, { width: s(8), height: s(8), borderRadius: s(4), backgroundColor: PURPLE }]} /> : null}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.accessCardLabel, { fontSize: s(13) }]}>{opt.label}</Text>
+                        <Text style={[styles.accessCardSub, { fontSize: s(11) }]}>{opt.description}</Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             </View>
 
-            {aLevel === 'CUSTOM' && (
-              <View style={[styles.permBox, { borderRadius: s(12), padding: s(12) }]}>
-                <Text style={[styles.permBoxTitle, { fontSize: s(13), marginBottom: s(8) }]} accessibilityRole="header">Individual Permissions</Text>
-                {PERMS.map(p => (
-                  <MPermSwitch key={p.key} label={p.label} value={aPerms[p.key]} onChange={v => setAPerms(prev => ({ ...prev, [p.key]: v }))} />
-                ))}
-              </View>
-            )}
+            <View style={[styles.permBox, { borderRadius: s(12), padding: s(12) }]}>
+              <Text style={[styles.permBoxTitle, { fontSize: s(13) }]} accessibilityRole="header">Permissions</Text>
+              {PERMISSION_OPTIONS.map(option => {
+                const lock = lockedBy(accessDraft.level, option.flag);
+                return (
+                  <MPermSwitch
+                    key={option.flag}
+                    label={option.label}
+                    value={lock ? lock === 'on' : accessDraft.flags[option.flag] && keepableFlags[option.flag]}
+                    disabled={!!lock || !keepableFlags[option.flag]}
+                    onChange={value => setAccessDraft(previous => ({
+                      ...previous, flags: { ...previous.flags, [option.flag]: value },
+                    }))}
+                  />
+                );
+              })}
+              {COMM_FLAGS.filter(flag => dependent[flag]).map(flag => (
+                <MPermSwitch
+                  key={flag}
+                  label={COMM_LABELS[flag]}
+                  value={accessDraft.comm[flag]}
+                  onChange={value => setAccessDraft(previous => ({
+                    ...previous, comm: { ...previous.comm, [flag]: value },
+                  }))}
+                />
+              ))}
+            </View>
 
             <View>
               <MLabel text="Access End Date (optional)" />
               <MInput
-                value={aExpires}
-                onChange={setAExpires}
+                value={accessDraft.expiresOn}
+                onChange={value => setAccessDraft(previous => ({ ...previous, expiresOn: value }))}
                 placeholder="YYYY-MM-DD"
                 label="Access end date, YYYY-MM-DD, optional"
                 error={fieldErrors.expires}
@@ -766,7 +791,7 @@ export default function PatientProxyMobileProfile({
               />
               <Text style={[styles.hint, { fontSize: s(11), marginTop: s(3) }]}>
                 {currentExpiry
-                  ? `Currently ends ${formatDateOnly(currentExpiry)}. You can choose an earlier date, not a later one. Leave blank to keep it.`
+                  ? `Currently ends ${formatDateOnly(currentExpiry)}. Enter an earlier date to shorten access.`
                   : 'Your access has no end date. Enter a date to end it then, or leave blank to keep it open.'}
               </Text>
             </View>
@@ -796,11 +821,11 @@ export default function PatientProxyMobileProfile({
             <View style={[styles.sep, { marginVertical: s(2) }]} />
             <Text style={[styles.subLabel, { fontSize: s(11) }]}>Permissions</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: s(6) }}>
-              {PERMS.map(p => {
-                const granted = !!dependent[p.key];
+              {PERMISSION_OPTIONS.map(p => {
+                const granted = effectivePermission(dependent, p.flag);
                 return (
                   <View
-                    key={p.key}
+                    key={p.flag}
                     style={{ width: '30%', alignItems: 'center', gap: s(4), padding: s(7), backgroundColor: BG, borderRadius: s(10), borderWidth: 1, borderColor: BORDER }}
                     accessible
                     accessibilityLabel={`${p.label}: ${granted ? 'allowed' : 'not allowed'}`}
@@ -821,7 +846,7 @@ export default function PatientProxyMobileProfile({
       {onOpenRecord && (
         <Card title="Quick Actions">
           <View style={{ gap: s(8) }}>
-            {QUICK_ACTIONS.filter(a => !a.flag || dependent.accessLevel === 'FULL_ACCESS' || !!dependent[a.flag]).map(a => (
+            {QUICK_ACTIONS.filter(a => a.flag ? effectivePermission(dependent, a.flag) : hasCaregiverPermission(dependent, 'RECORDS')).map(a => (
               <TouchableOpacity
                 key={a.key}
                 style={[styles.quickBtn, { borderRadius: s(10), paddingHorizontal: s(12), paddingVertical: s(10), gap: s(10) }]}
@@ -854,6 +879,7 @@ const styles = StyleSheet.create({
   backText:    { color: PURPLE, fontWeight: '500' },
   headerTitle: { fontWeight: '700', color: TEXT },
 
+  saveStatus:    { color: GREEN, marginBottom: 12 },
   errBanner:     { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FECACA' },
   errBannerText: { color: RED, flex: 1 },
 

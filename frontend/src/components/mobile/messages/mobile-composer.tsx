@@ -13,14 +13,16 @@ interface Props {
   draftKey:        string | null;
   disabled?:       boolean;
   disabledReason?: string;
+  allowUrgent?:     boolean;
   onSend:          (body: string, urgent: boolean) => void;
 }
 
 /** Phone composer: message box, send, urgent switch with the required helper text (same rules as web). */
-export function MobileComposer({ draftKey, disabled, disabledReason, onSend }: Props) {
+export function MobileComposer({ draftKey, disabled, disabledReason, allowUrgent = true, onSend }: Props) {
   const { accent } = useTheme();
   const { text, setText, clear } = useDraft(draftKey);
-  const [urgent, setUrgent] = useState(false);
+  const [urgentSelected, setUrgent] = useState(false);
+  const urgent = allowUrgent && urgentSelected;
   // The box grows with its text up to 120 pt; set explicitly so it shrinks back after a send (iOS keeps
   // a multiline input at its tallest size otherwise).
   const [inputHeight, setInputHeight] = useState(MIN_INPUT);
@@ -80,8 +82,7 @@ export function MobileComposer({ draftKey, disabled, disabledReason, onSend }: P
         </TouchableOpacity>
       </View>
       <View style={styles.footer}>
-        {/* The whole row toggles (a bigger target than the switch alone). */}
-        <Pressable
+        {allowUrgent && <Pressable
           style={styles.urgentRow}
           onPress={() => setUrgent(u => !u)}
           hitSlop={6}
@@ -100,7 +101,7 @@ export function MobileComposer({ draftKey, disabled, disabledReason, onSend }: P
             accessibilityElementsHidden
           />
           <Text style={[styles.urgentLabel, urgent && { color: RED }]}>Mark as urgent</Text>
-        </Pressable>
+        </Pressable>}
         {(tooLong || trimmed.length > MAX_MESSAGE_LENGTH - 500) && (
           <Text style={[styles.counter, tooLong && { color: RED }]} accessibilityLiveRegion="polite">
             {tooLong ? `Messages can be at most ${MAX_MESSAGE_LENGTH} characters` : `${trimmed.length}/${MAX_MESSAGE_LENGTH}`}

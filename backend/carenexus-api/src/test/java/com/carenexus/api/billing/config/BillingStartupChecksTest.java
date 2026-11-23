@@ -3,6 +3,7 @@ package com.carenexus.api.billing.config;
 import com.carenexus.api.billing.model.PaymentMethod;
 import com.carenexus.api.billing.provider.LocalPaymentGateway;
 import com.carenexus.api.billing.provider.PaymentGateway;
+import com.carenexus.api.billing.provider.PaymentGatewayException;
 import com.carenexus.api.common.config.EnvironmentInfo;
 import com.carenexus.api.common.config.LocalProviderGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,7 +39,8 @@ class BillingStartupChecksTest {
 
     private static BillingStartupChecks checks(BillingProperties properties, EnvironmentInfo env, boolean allowLocal) {
         PaymentGateway gateway = new BillingGatewayConfig().paymentGateway(properties, new ObjectMapper());
-        return new BillingStartupChecks(properties, gateway, new LocalProviderGuard(env, allowLocal), env);
+        return new BillingStartupChecks(properties, gateway,
+                new LocalProviderGuard(env, allowLocal ? "licence-registry:manual" : ""), env);
     }
 
     @Test
@@ -86,16 +88,29 @@ class BillingStartupChecksTest {
     }
 
     @Test
-    void production_refusesTheLocalGateway_unlessLocalProvidersAreAllowed() {
+    void production_refusesTheLocalGateway_evenWithAnUnrelatedManualApproval() {
         assertThatThrownBy(() -> checks(properties(REAL_SECRET), environment("production", "prod"), false).check())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("payment-gateway");
-        assertThatCode(() -> checks(properties(REAL_SECRET), environment("production", "prod"), true).check())
-                .doesNotThrowAnyException();
-        assertThatThrownBy(() -> checks(properties(BillingProperties.Local.DEV_WEBHOOK_SECRET),
-                environment("production", "prod"), true).check())
+        assertThatThrownBy(() -> checks(properties(REAL_SECRET), environment("production", "prod"), true).check())
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("webhook-secret");
+                .hasMessageContaining("payment-gateway");
+    }
+
+    @Test
+    void manualMode_startsInProductionWithoutOfferingGatewayTransactions() {
+        BillingProperties properties = properties("");
+        properties.setProvider("manual");
+
+        assertThatCode(() -> checks(properties, environment("production"), false).check())
+                .doesNotThrowAnyException();
+
+        PaymentGateway gateway = new BillingGatewayConfig().paymentGateway(properties, new ObjectMapper());
+        assertThat(gateway.isConfigured()).isFalse();
+        assertThat(gateway.supportedMethods()).isEmpty();
+        assertThatThrownBy(() -> gateway.initiate(new PaymentGateway.InitiateRequest(
+                "pay-1", "attempt-1", new java.math.BigDecimal("30.00"), "ZAR", PaymentMethod.TYPE_CARD,
+                null, null, "Invoice 1"))).isInstanceOf(PaymentGatewayException.class);
     }
 
     @Test

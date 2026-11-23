@@ -10,8 +10,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Applies the provider-seam startup rule ({@link LocalProviderGuard}) to the licence registry: the manual-review
- * client is fine on developer profiles, logs a warning on staging and refuses to start in production unless
- * {@code carenexus.allow-local-providers=true}.
+ * client is available in development and staging and requires explicit approval in production.
  */
 @Slf4j
 @Component

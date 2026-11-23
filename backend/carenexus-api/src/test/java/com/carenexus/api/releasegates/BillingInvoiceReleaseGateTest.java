@@ -366,6 +366,20 @@ class BillingInvoiceReleaseGateTest extends CommittedIntegrationTest {
     }
 
     @Test
+    void idempotencyKeyRejectsAnotherVisitAndRecognizesTheSameAppointment() throws Exception {
+        Visit firstVisit = fixtures.completedVisit(patient, doctor, "VIDEO");
+        Integer otherVisit = fixtures.appointment(otherPatient, otherDoctor, "IN_PERSON", "SCHEDULED");
+        Map<String, String> headers = Map.of("Idempotency-Key", "invoice-another-target");
+
+        JsonNode first = created(doPostWithHeaders(INVOICES, admin, forConsultation(firstVisit.consultationId()), headers));
+        JsonNode replay = ok(doPostWithHeaders(INVOICES, admin, forAppointment(firstVisit.appointmentId()), headers));
+        assertEquals(first.get("invoiceId").asInt(), replay.get("invoiceId").asInt());
+        MvcResult conflict = doPostWithHeaders(INVOICES, admin, forAppointment(otherVisit), headers);
+        assertEquals(409, conflict.getResponse().getStatus(), conflict.getResponse().getContentAsString());
+        assertEquals(1, invoiceCount());
+    }
+
+    @Test
     void concurrentGenerationForOneVisitCreatesOneInvoice() throws Exception {
         Visit visit = fixtures.completedVisit(patient, doctor, "VIDEO");
         ExecutorService pool = Executors.newFixedThreadPool(2);

@@ -60,7 +60,8 @@ public class ConsultationController {
             @Valid @RequestBody CreateConsultationRequest request,
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey) {
         IdempotentResult<ConsultationResponse> result = idempotencyService.execute(CREATE_SCOPE, idempotencyKey,
-                ConsultationResponse.class, () -> consultationService.createConsultation(request));
+                ConsultationResponse.class, () -> consultationService.createConsultation(request),
+                stored -> consultationService.authorizeCreationReplay(request, stored));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

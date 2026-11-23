@@ -30,21 +30,21 @@ export function isActiveAppointment(entry: ScheduleEntry): boolean {
 }
 
 /** True once the appointment's start is not after the clinic's current time. False when the start cannot be read. */
-export function hasStarted(entry: ScheduleEntry, now: Date = new Date()): boolean {
-  const start = toClinicLocal(entry.scheduled_at);
-  return !!start && start <= clinicNowLocal(now);
+export function hasStarted(entry: ScheduleEntry, now: Date = new Date(), timeZone?: string): boolean {
+  const start = toClinicLocal(entry.scheduled_at, timeZone);
+  return !!start && start <= clinicNowLocal(now, timeZone);
 }
 
 /** True while the appointment's start is still ahead of the clinic's current time. */
-function isAhead(entry: ScheduleEntry, now: Date): boolean {
-  const start = toClinicLocal(entry.scheduled_at);
-  return !!start && start > clinicNowLocal(now);
+function isAhead(entry: ScheduleEntry, now: Date, timeZone?: string): boolean {
+  const start = toClinicLocal(entry.scheduled_at, timeZone);
+  return !!start && start > clinicNowLocal(now, timeZone);
 }
 
 /** Which status actions make sense for an appointment right now. */
-export function availableActions(entry: ScheduleEntry, now: Date = new Date()): DoctorAppointmentAction[] {
+export function availableActions(entry: ScheduleEntry, now: Date = new Date(), timeZone?: string): DoctorAppointmentAction[] {
   if (!isActiveAppointment(entry)) return [];
-  return hasStarted(entry, now) ? ['complete', 'no-show', 'cancel'] : ['cancel'];
+  return hasStarted(entry, now, timeZone) ? ['complete', 'no-show', 'cancel'] : ['cancel'];
 }
 
 /**
@@ -52,8 +52,8 @@ export function availableActions(entry: ScheduleEntry, now: Date = new Date()): 
  * and not started yet. Kept apart from availableActions because it opens a picker instead of a
  * one-step status PATCH.
  */
-export function canReschedule(entry: ScheduleEntry, now: Date = new Date()): boolean {
-  return isActiveAppointment(entry) && isAhead(entry, now);
+export function canReschedule(entry: ScheduleEntry, now: Date = new Date(), timeZone?: string): boolean {
+  return isActiveAppointment(entry) && isAhead(entry, now, timeZone);
 }
 
 /** A manual reminder can be sent for an active appointment that has not started yet. */
@@ -113,6 +113,7 @@ export function doctorCallJoin(entry: ScheduleEntry, now = Date.now()): CallJoin
  */
 export function useDoctorAppointmentActions(
   onDone?: (updated: ScheduleEntry, action: DoctorAppointmentAction) => void,
+  timeZone?: string,
 ) {
   const [pendingId, setPendingId] = useState<number | null>(null);
   // The ref is the double-submit guard: two clicks in one frame both see pendingId === null.
@@ -125,7 +126,7 @@ export function useDoctorAppointmentActions(
     try {
       const ok = await confirmAction(
         cfg.title,
-        `${entry.patient_name} — ${formatClinicDateTime(entry.scheduled_at, entry.scheduled_at)}`,
+        `${entry.patient_name} — ${formatClinicDateTime(entry.scheduled_at, entry.scheduled_at, timeZone)}`,
         cfg.confirm,
         cfg.destructive,
       );

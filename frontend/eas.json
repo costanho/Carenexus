@@ -1,0 +1,31 @@
+{
+  "cli": {
+    "requireCommit": true,
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "staging": {
+      "distribution": "internal",
+      "environment": "preview",
+      "prebuildCommand": "prebuild --template expo-template-bare-minimum@56.0.38",
+      "env": {
+        "CARENEXUS_MOBILE_ENVIRONMENT": "staging"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "distribution": "store",
+      "environment": "production",
+      "prebuildCommand": "prebuild --template expo-template-bare-minimum@56.0.38",
+      "autoIncrement": true,
+      "env": {
+        "CARENEXUS_MOBILE_ENVIRONMENT": "production"
+      },
+      "android": {
+        "buildType": "app-bundle"
+      }
+    }
+  }
+}

@@ -12,6 +12,7 @@ import { applyFieldErrors } from '@/lib/api/form-errors';
 import { changePassword } from '@/lib/auth/auth-flows-api';
 import { updateSessionFlags } from '@/lib/auth/auth.storage';
 import { requiredAccountStep, ROLE_HOME } from '@/lib/auth/auth.types';
+import { consumeAccountDeletionReturnTo } from '@/lib/nav/return-to';
 import {
   type ChangePasswordForm, changePasswordSchema, CURRENT_PASSWORD_INCORRECT_MESSAGE, PASSWORD_UNCHANGED_MESSAGE,
 } from '@/lib/validation/account-recovery';
@@ -79,7 +80,10 @@ export default function ChangePasswordWeb() {
     // The server reports the cleared flag only from the next sign-in or refresh, so it is cleared here first;
     // otherwise the dashboard guard would send the person straight back to this page.
     const next = await updateSessionFlags({ mustChangePassword: false });
-    if (forced) router.replace((requiredAccountStep(next) ?? ROLE_HOME[user.role]) as Href);
+    if (forced) {
+      const destination = consumeAccountDeletionReturnTo(user.role) ?? requiredAccountStep(next) ?? ROLE_HOME[user.role];
+      router.replace(destination as Href);
+    }
     else setDone(true);
   });
 

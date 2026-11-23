@@ -20,7 +20,7 @@ import java.util.Locale;
  * Startup check (CONTRACTS.v2 5.7): the selected provider is reported to
  * {@link LocalProviderGuard#check(String, String, boolean)} as {@code ("insurance-claims", "manual", true)} when the
  * manual provider is selected. The guard accepts it on developer profiles, logs a warning on staging and refuses to
- * start in production unless {@code carenexus.allow-local-providers=true}. The check is its own bean and applies to
+ * start in production without the explicit manual claims approval. The check is its own bean and applies to
  * whichever InsuranceClaimProvider bean is active, so a provider bean defined elsewhere (which replaces the one built
  * here) is checked as well.
  */

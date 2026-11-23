@@ -1,4 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { describeCallJoin } from '@/lib/calls/join';
 import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, ScrollView, StyleSheet, Text,
@@ -11,9 +13,11 @@ import {
 import { type ScheduleEntry, useDoctorSchedule } from '@/hooks/use-doctor-schedule';
 import { MessagePatientButton } from '../../messages/messaging-actions';
 // Plain React Native (no DOM), shared with web: same clinic-hours slots, busy check and server validation.
-import {
-  DoctorReschedulePanel, formatClinicDate, formatClinicTime,
-} from '@/components/web/direct/doctor/doctor-reschedule-panel';
+import { DoctorReschedulePanel } from '@/components/web/direct/doctor/doctor-reschedule-panel';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { addDays } from '@/lib/appointments/rules';
+import { clinicNowLocal, formatClinicDate, formatClinicDateTime, formatClinicTime, toClinicLocal } from '@/lib/time/clinic';
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 
 const NAVY   = '#0D1B2E';
 const WHITE  = '#FFFFFF';
@@ -78,19 +82,6 @@ function consultConfig(c: ScheduleEntry['consultation']) {
   }
 }
 
-function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
-}
-
-function formatDate(iso: string) {
-  return new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-}
-
-function isToday(iso: string) {
-  const d = new Date(iso); const n = new Date();
-  return d.toDateString() === n.toDateString();
-}
-
 const AVATAR_COLORS = ['#4F46E5', '#0F766E', '#B45309', '#B91C1C', '#6D28D9', '#047857'];
 function avatarColor(name: string) {
   let h = 0;
@@ -100,9 +91,6 @@ function avatarColor(name: string) {
 function initials(name: string) {
   return name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
 }
-
-function dayStart() { const d = new Date(); d.setHours(0,0,0,0); return d; }
-function dayEnd()   { const d = new Date(); d.setHours(23,59,59,999); return d; }
 
 // ─── Stat Card ────────────────────────────────────────────────────────────────
 
@@ -129,22 +117,33 @@ const ACTION_STYLE: Record<DoctorAppointmentAction, { color: string; icon: Ionic
   'cancel':   { color: RED,    icon: 'close-circle-outline'     },
 };
 
-function AppCard({ entry, s, busy, onAction, onRescheduled }: {
+function AppCard({ entry, s, busy, onAction, onRescheduled, timeZone, now }: {
   entry:    ScheduleEntry;
   s:        (n: number) => number;
   busy:     boolean;
+  timeZone: string;
+  now:      Date;
   onAction: (entry: ScheduleEntry, action: DoctorAppointmentAction) => void;
   onRescheduled: (entry: ScheduleEntry, date: string, time: string) => void;
 }) {
+  const router = useRouter();
   const [expanded, setExpanded] = useState(false);
   const [rescheduling, setRescheduling] = useState(false);
-  const actions = availableActions(entry);
-  const reschedulable = canReschedule(entry);
+  const actions = availableActions(entry, now, timeZone);
+  const video = describeCallJoin({
+    type: entry.type,
+    status: entry.status,
+    callStatus: entry.call_status,
+    callJoinRoute: entry.call_join_route,
+    joinWindowOpensAt: entry.join_window_opens_at,
+    joinWindowClosesAt: entry.join_window_closes_at,
+  }, true, now.getTime());
+  const reschedulable = canReschedule(entry, now, timeZone);
   const sc  = statusConfig(entry.status);
   const tc  = typeConfig(entry.type);
   const cc  = consultConfig(entry.consultation);
   const ac  = avatarColor(entry.patient_name);
-  const tod = isToday(entry.scheduled_at);
+  const tod = toClinicLocal(entry.scheduled_at, timeZone)?.slice(0, 10) === clinicNowLocal(now, timeZone).slice(0, 10);
 
   return (
     <View style={[
@@ -178,11 +177,11 @@ function AppCard({ entry, s, busy, onAction, onRescheduled }: {
       <View style={[styles.chipsRow, { paddingHorizontal: s(14), paddingBottom: s(10), gap: s(6) }]}>
         <View style={[styles.chip, { backgroundColor: BG, borderRadius: s(20), paddingHorizontal: s(8), paddingVertical: s(3) }]}>
           <Ionicons name="calendar-outline" size={s(10)} color={GRAY} />
-          <Text style={[styles.chipText, { fontSize: s(10), color: GRAY, marginLeft: s(3) }]}>{formatDate(entry.scheduled_at)}</Text>
+          <Text style={[styles.chipText, { fontSize: s(10), color: GRAY, marginLeft: s(3) }]}>{formatClinicDate(entry.scheduled_at, '', timeZone)}</Text>
         </View>
         <View style={[styles.chip, { backgroundColor: BG, borderRadius: s(20), paddingHorizontal: s(8), paddingVertical: s(3) }]}>
           <Ionicons name="time-outline" size={s(10)} color={GRAY} />
-          <Text style={[styles.chipText, { fontSize: s(10), color: GRAY, marginLeft: s(3) }]}>{formatTime(entry.scheduled_at)} · {entry.duration_minutes} min</Text>
+          <Text style={[styles.chipText, { fontSize: s(10), color: GRAY, marginLeft: s(3) }]}>{formatClinicTime(entry.scheduled_at, '', timeZone)} · {entry.duration_minutes} min</Text>
         </View>
         <View style={[styles.chip, { backgroundColor: tc.bg, borderRadius: s(20), paddingHorizontal: s(8), paddingVertical: s(3) }]}>
           <Ionicons name={tc.icon} size={s(10)} color={tc.color} />
@@ -230,8 +229,14 @@ function AppCard({ entry, s, busy, onAction, onRescheduled }: {
           <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={s(12)} color={BLUE} />
         </TouchableOpacity>
       </View>
-      {entry.type === 'VIDEO' && (entry.status === 'SCHEDULED' || entry.status === 'RESCHEDULED') && (
-        <Text style={{ fontSize: s(10), color: GRAY, paddingHorizontal: s(14), paddingBottom: s(10) }}>Join video consultations from the CareNexus web app.</Text>
+      {video?.route && (
+        <TouchableOpacity
+          onPress={() => router.push({ pathname: '/dashboard/call/[appointmentId]', params: { appointmentId: String(entry.appointment_id) } })}
+          style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: s(14) }}
+          accessibilityRole="button"
+        >
+          <Text style={[styles.videoBtnText, { fontSize: s(12) }]}>{video.label}</Text>
+        </TouchableOpacity>
       )}
 
       {expanded && (
@@ -244,7 +249,6 @@ function AppCard({ entry, s, busy, onAction, onRescheduled }: {
             ['Consultation', cc.label],
             ['Reason',       entry.reason_for_visit ?? '—'],
             ['Notes',        entry.notes ?? '—'],
-            ...(entry.type === 'VIDEO' ? [['Video call', 'Available in the CareNexus web app']] : []),
           ] as [string, string][]).map(([label, value]) => (
             <View key={label} style={[styles.detailLine, { gap: s(10) }]}>
               <Text style={[styles.detailLabel, { fontSize: s(11), width: s(90) }]} numberOfLines={2}>{label}</Text>
@@ -313,13 +317,14 @@ function AppCard({ entry, s, busy, onAction, onRescheduled }: {
 
 export default function DoctorMobileAppointment() {
   const { s, sh } = useScale();
-  const { entries, loading, error, refetch } = useDoctorSchedule();
-  const { run, pendingId } = useDoctorAppointmentActions(refetch);
+  const { entries, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorSchedule();
+  const { rules: { timeZone } } = useBookingRules();
+  const { run, pendingId } = useDoctorAppointmentActions(refetch, timeZone);
   const [notice, setNotice] = useState('');
   const listRef = useRef<ScrollView>(null);
 
   function handleRescheduled(entry: ScheduleEntry, date: string, time: string) {
-    setNotice(`Appointment with ${entry.patient_name} moved to ${formatClinicDate(date)}, ${formatClinicTime(time)} CAT.`);
+    setNotice(`Appointment with ${entry.patient_name} moved to ${formatClinicDateTime(date + "T" + time, "", timeZone)}.`);
     // The notice sits above the list; bring it into view (the moved card may also have re-sorted elsewhere).
     listRef.current?.scrollTo({ y: 0, animated: true });
     refetch();
@@ -328,10 +333,10 @@ export default function DoctorMobileAppointment() {
   const [dateFilter,   setDateFilter]   = useState<DateFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
-  const now    = useMemo(() => new Date(), []);
-  const todayS = useMemo(() => dayStart(), []);
-  const todayE = useMemo(() => dayEnd(),   []);
-  const weekE  = useMemo(() => { const d = dayEnd(); d.setDate(d.getDate() + 7); return d; }, []);
+  const currentTime = new Date();
+  const now = clinicNowLocal(currentTime, timeZone);
+  const today = now.slice(0, 10);
+  const weekEnd = addDays(today, 7);
 
   const stats = useMemo(() => ({
     total:      entries.length,
@@ -344,18 +349,20 @@ export default function DoctorMobileAppointment() {
   const filtered = useMemo(() => {
     return entries
       .filter(e => {
-        const d = new Date(e.scheduled_at);
+        const start = toClinicLocal(e.scheduled_at, timeZone);
+        if (!start) return dateFilter === 'all';
+        const date = start.slice(0, 10);
         switch (dateFilter) {
-          case 'today':    return d >= todayS && d <= todayE;
-          case 'week':     return d >= todayS && d <= weekE;
-          case 'upcoming': return d >= now;
-          case 'past':     return d < todayS;
+          case 'today':    return date === today;
+          case 'week':     return date >= today && date <= weekEnd;
+          case 'upcoming': return start > now;
+          case 'past':     return date < today;
           default:         return true;
         }
       })
       .filter(e => statusFilter === 'ALL' || e.status === statusFilter)
-      .sort((a, b) => new Date(b.scheduled_at).getTime() - new Date(a.scheduled_at).getTime());
-  }, [entries, dateFilter, statusFilter, now, todayS, todayE, weekE]);
+      .sort((a, b) => (toClinicLocal(b.scheduled_at, timeZone) ?? '').localeCompare(toClinicLocal(a.scheduled_at, timeZone) ?? ''));
+  }, [entries, dateFilter, statusFilter, now, today, weekEnd, timeZone]);
 
   const dateFilters: { key: DateFilter; label: string }[] = [
     { key: 'all',      label: 'All'      },
@@ -498,16 +505,17 @@ export default function DoctorMobileAppointment() {
             {filtered.length === 0 ? (
               <View style={[styles.center, { paddingVertical: s(48), gap: s(8) }]}>
                 <Ionicons name="calendar-outline" size={s(52)} color={BORDER} />
-                <Text style={[styles.emptyTitle, { fontSize: s(16) }]}>No appointments found</Text>
+                <Text style={[styles.emptyTitle, { fontSize: s(16) }]}>{hasMore ? 'No matching appointments in loaded results' : 'No appointments found'}</Text>
                 <Text style={[styles.errorText, { fontSize: s(13) }]}>Try adjusting your filters</Text>
               </View>
             ) : (
               filtered.map(e => (
-                <AppCard key={e.appointment_id} entry={e} s={s} busy={pendingId === e.appointment_id} onAction={run} onRescheduled={handleRescheduled} />
+                <AppCard key={e.appointment_id} entry={e} s={s} busy={pendingId === e.appointment_id} onAction={run} onRescheduled={handleRescheduled} timeZone={timeZone} now={currentTime} />
               ))
             )}
           </>
         )}
+        <ClinicalListProgress hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} refetch={refetch} />
       </ScrollView>
     </View>
   );

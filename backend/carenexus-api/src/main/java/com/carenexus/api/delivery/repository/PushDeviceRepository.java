@@ -8,7 +8,6 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-import java.util.Collection;
 import java.util.List;
 
 @Repository
@@ -24,10 +23,6 @@ public interface PushDeviceRepository extends JpaRepository<PushDevice, Integer>
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("DELETE FROM PushDevice d WHERE d.systemId = :systemId AND d.token = :token")
     int deleteOwn(@Param("systemId") String systemId, @Param("token") String token);
-
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("DELETE FROM PushDevice d WHERE d.token IN :tokens")
-    int deleteByTokenIn(@Param("tokens") Collection<String> tokens);
 
     /** Keeps the {@code keep} most recently seen devices of a user and deletes the rest. */
     @Modifying(clearAutomatically = true, flushAutomatically = true)

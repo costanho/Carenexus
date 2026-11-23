@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
@@ -115,12 +116,12 @@ function StatChip({ icon, iconBg, iconColor, label, value, s, sh }: {
 function RxCard({ rx, expanded, onToggle, s, sh }: {
   rx: DoctorPrescription; expanded: boolean; onToggle: (id: number) => void; s: Scale; sh: Scale;
 }) {
-  const sc       = statusConfig(rx.status);
+  const sc       = statusConfig(rx.effective_status);
   const rc       = routeConfig(rx.route);
   const doctor   = tidyDoctorName(rx.doctor_name);
   const pac      = avatarColor(rx.patient_name);
   const dac      = avatarColor(doctor);
-  const expiring = isExpiringSoon(rx.expiry_date) && rx.status === 'ACTIVE';
+  const expiring = isExpiringSoon(rx.expiry_date) && rx.effective_status === 'ACTIVE';
 
   return (
     <View style={{
@@ -269,7 +270,7 @@ function RxCard({ rx, expanded, onToggle, s, sh }: {
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function DoctorMobilePrescription() {
-  const { prescriptions, loading, error, refetch } = useDoctorPrescriptions();
+  const { prescriptions, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorPrescriptions();
   const { width, height } = useWindowDimensions();
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -289,16 +290,16 @@ export default function DoctorMobilePrescription() {
 
   const stats = useMemo(() => ({
     total:     prescriptions.length,
-    active:    prescriptions.filter(r => r.status === 'ACTIVE').length,
-    completed: prescriptions.filter(r => r.status === 'COMPLETED').length,
-    expired:   prescriptions.filter(r => r.status === 'EXPIRED').length,
-    refills:   prescriptions.filter(r => r.refills_allowed > 0 && r.status === 'ACTIVE').length,
-    expiring:  prescriptions.filter(r => isExpiringSoon(r.expiry_date) && r.status === 'ACTIVE').length,
+    active:    prescriptions.filter(r => r.effective_status === 'ACTIVE').length,
+    completed: prescriptions.filter(r => r.effective_status === 'COMPLETED').length,
+    expired:   prescriptions.filter(r => r.effective_status === 'EXPIRED').length,
+    refills:   prescriptions.filter(r => r.refills_allowed > 0 && r.effective_status === 'ACTIVE').length,
+    expiring:  prescriptions.filter(r => isExpiringSoon(r.expiry_date) && r.effective_status === 'ACTIVE').length,
   }), [prescriptions]);
 
   const filtered = useMemo(() => (
     prescriptions
-      .filter(r => statusFilter === 'ALL' || r.status === statusFilter)
+      .filter(r => statusFilter === 'ALL' || r.effective_status === statusFilter)
       .filter(r => !search
         || r.medication_name.toLowerCase().includes(search.toLowerCase())
         || r.generic_name?.toLowerCase().includes(search.toLowerCase())
@@ -421,10 +422,6 @@ export default function DoctorMobilePrescription() {
           })}
         </ScrollView>
 
-        {!!error && (
-          <Text style={{ fontSize: s(12), color: RED, paddingHorizontal: s(16), marginBottom: sh(4) }} accessibilityRole="alert">{error}</Text>
-        )}
-
         {/* Result count */}
         <Text style={{ fontSize: s(12), color: GRAY, fontWeight: '500', paddingHorizontal: s(16), marginBottom: sh(4) }}>
           {filtered.length} prescription{filtered.length !== 1 ? 's' : ''}
@@ -435,13 +432,20 @@ export default function DoctorMobilePrescription() {
           {filtered.length === 0 ? (
             <View style={{ alignItems: 'center', gap: sh(10), paddingVertical: sh(60) }}>
               <Ionicons name="medical-outline" size={s(60)} color={BORDER} />
-              <Text style={{ fontSize: s(16), fontWeight: '600', color: TEXT }}>No prescriptions found</Text>
+              <Text style={{ fontSize: s(16), fontWeight: '600', color: TEXT }}>{hasMore ? 'No matching prescriptions in loaded results' : 'No prescriptions found'}</Text>
               <Text style={{ fontSize: s(13), color: GRAY }}>Try adjusting your filter or search</Text>
             </View>
           ) : (
             filtered.map(r => <RxCard key={r.prescription_id} rx={r} expanded={expandedIds.has(r.prescription_id)} onToggle={toggleExpand} s={s} sh={sh} />)
           )}
         </View>
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={prescriptions.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </View>
   );

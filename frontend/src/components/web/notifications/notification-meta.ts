@@ -76,6 +76,7 @@ export interface NotificationHandlers {
   caregiverAccess: boolean;
   /** Something follows `actionUrl` (the dashboards' `followActionUrl`). */
   link: boolean;
+  canNavigate?: (actionUrl: string) => boolean;
 }
 
 /**
@@ -85,9 +86,9 @@ export interface NotificationHandlers {
  * (apart from the legacy callback): links are the only routing.
  */
 export function notificationDestination(item: AppNotification, handlers: NotificationHandlers): NotificationDestination {
-  if (item.type === 'MESSAGE' && item.threadId != null) return 'thread';
+  if (item.type === 'MESSAGE' && typeof item.threadId === 'number' && Number.isSafeInteger(item.threadId) && item.threadId > 0) return 'thread';
   if (item.target === 'CAREGIVER_ACCESS' && handlers.caregiverAccess) return 'caregiver-access';
-  if (item.actionUrl && handlers.link) return 'link';
+  if (item.actionUrl && handlers.link && (handlers.canNavigate?.(item.actionUrl) ?? true)) return 'link';
   return null;
 }
 

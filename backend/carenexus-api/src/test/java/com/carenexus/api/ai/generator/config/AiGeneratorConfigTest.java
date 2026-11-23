@@ -101,12 +101,12 @@ class AiGeneratorConfigTest {
         when(production.environment()).thenReturn("production");
         AiGeneratorProperties properties = new AiGeneratorProperties();
 
-        AiGeneratorStartupChecks refused = new AiGeneratorStartupChecks(new LocalProviderGuard(production, false),
+        AiGeneratorStartupChecks refused = new AiGeneratorStartupChecks(new LocalProviderGuard(production, ""),
                 new StaticRuleInteractionChecker(), properties);
         IllegalStateException failure = assertThrows(IllegalStateException.class, refused::check);
         assertTrue(failure.getMessage().contains("medication-interactions"), failure.getMessage());
 
-        new AiGeneratorStartupChecks(new LocalProviderGuard(production, true), new StaticRuleInteractionChecker(),
+        new AiGeneratorStartupChecks(new LocalProviderGuard(production, "medication-interactions:rules"), new StaticRuleInteractionChecker(),
                 properties).check();
     }
 }

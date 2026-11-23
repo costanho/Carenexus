@@ -108,7 +108,7 @@ are omitted when null.
 | `MFA_REQUIRED` | 409 | turning off two-factor authentication that the role requires |
 | `MFA_CODE_INVALID` | 400 | wrong or already used TOTP or recovery code |
 | `MFA_CHALLENGE_INVALID` | 401 | sign-in challenge token unknown, expired, used, locked or of the wrong type |
-| `LEGAL_ACCEPTANCE_REQUIRED` | 400 | a legal document version that is not the current one |
+| `LEGAL_ACCEPTANCE_REQUIRED` | 400, 403 | 400 for a submitted stale version. 403 when the enabled server-side legal gate requires acceptance before a protected call. |
 | `LICENCE_REQUIRED` | 409 | approving a doctor without a licence number |
 | `DOCTOR_NOT_VERIFIED` | 409 | activating a doctor whose licence is not approved |
 | `DOCTOR_UNAVAILABLE` | 400 | booking outside the doctor's weekly hours or during time off |
@@ -198,8 +198,9 @@ Appointments also keep the slot uniqueness indexes.
   and `challenge { type: "MFA" | "MFA_SETUP", token, expiresInSeconds }`; the client finishes on the public
   `/api/auth/mfa/**` endpoints with the challenge token. No restricted tokens exist.
 - `flags` (also on `GET /api/users/me`): `mustChangePassword`, `emailVerified`, `legalActionRequired`, `mfaEnabled`.
-  The web dashboard sends `mustChangePassword` to `/auth/change-password` and `legalActionRequired` to
-  `/auth/accept-terms`; the server itself never refuses other calls because of `legalActionRequired`.
+  The dashboard sends `mustChangePassword` to `/auth/change-password` and `legalActionRequired` to
+  `/auth/accept-terms`. Enable `AUTH_ENFORCE_CURRENT_LEGAL=true` to require current acceptance for protected calls.
+  Legal, recovery and account data-rights routes remain available subject to their usual permissions.
 - `POST /api/auth/register` answers 201 without tokens (section "Documented decisions" of the README).
 - Refresh rotates the refresh token; `sessionId` stays the same for the life of the session. Presenting a refresh
   token that was already rotated or revoked counts as reuse and ends every session of the account.

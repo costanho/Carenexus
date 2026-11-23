@@ -34,6 +34,7 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -58,8 +59,9 @@ import java.util.Locale;
  * - Bean Validation failures are 400 with code VALIDATION_FAILED, message {@code "<first field>: <message>"} and
  *   every invalid field in {@code errors}.
  * - Everything else (DataAccessException, SQL errors, NPE, ClassCastException, ...) returns a generic
- *   "An unexpected error occurred" with status 500, and is logged server-side with its stack trace.
- * - Expected 4xx are logged at WARN without stack traces. Request bodies, headers and tokens are never logged.
+ *   "An unexpected error occurred" with status 500. Server logs retain the exception class and first stack frame.
+ * - Error logs use matched route templates and fixed error categories. Raw paths, exception messages and stack
+ *   traces may contain clinical data or credentials and are omitted.
  */
 @RestControllerAdvice
 @Slf4j
@@ -75,7 +77,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(AuthorizationException.class)
     public ResponseEntity<ErrorResponse> handleAuthorizationException(AuthorizationException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.FORBIDDEN, request, ex.getMessage());
+        logClientError(HttpStatus.FORBIDDEN, request, ex.getClass().getSimpleName());
         ErrorResponse body = body(HttpStatus.FORBIDDEN, ex.getMessage(), request, null, null)
                 .withResource(ex.getResourceType(), ex.getResourceId());
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
@@ -86,7 +88,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ErrorResponse> handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.NOT_FOUND, request, ex.getMessage());
+        logClientError(HttpStatus.NOT_FOUND, request, ex.getClass().getSimpleName());
         return build(HttpStatus.NOT_FOUND, ex.getMessage(), request);
     }
 
@@ -95,7 +97,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(ConflictException.class)
     public ResponseEntity<ErrorResponse> handleConflict(ConflictException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.CONFLICT, request, ex.getMessage());
+        logClientError(HttpStatus.CONFLICT, request, ex.getClass().getSimpleName());
         return build(HttpStatus.CONFLICT, ex.getMessage(), request, ex.getCode());
     }
 
@@ -104,7 +106,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<ErrorResponse> handleBadRequest(BadRequestException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.BAD_REQUEST, request, ex.getMessage());
+        logClientError(HttpStatus.BAD_REQUEST, request, ex.getClass().getSimpleName());
         return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, ex.getCode());
     }
 
@@ -114,7 +116,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApiException(ApiException ex, HttpServletRequest request) {
         HttpStatus status = ex.getStatus();
-        logClientError(status, request, (ex.getCode() != null ? ex.getCode() + ": " : "") + ex.getMessage());
+        logClientError(status, request, ex.getClass().getSimpleName());
         return build(status, ex.getMessage(), request, ex.getCode());
     }
 
@@ -123,7 +125,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(TooManyRequestsException.class)
     public ResponseEntity<ErrorResponse> handleTooManyRequests(TooManyRequestsException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.TOO_MANY_REQUESTS, request, ex.getMessage());
+        logClientError(HttpStatus.TOO_MANY_REQUESTS, request, ex.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
                 .body(body(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request, ErrorResponse.RATE_LIMITED, null));
@@ -158,8 +160,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorResponse> handleDataIntegrityViolation(DataIntegrityViolationException ex, HttpServletRequest request) {
         String constraint = findConstraintName(ex);
-        log.warn("409 {} {} -> data integrity violation (constraint: {})",
-                request.getMethod(), request.getRequestURI(), constraint != null ? constraint : "unknown");
+        logClientError(HttpStatus.CONFLICT, request, ex.getClass().getSimpleName());
 
         String c = constraint != null ? constraint.toLowerCase(Locale.ROOT) : "";
         String message;
@@ -183,13 +184,13 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.METHOD_NOT_ALLOWED, request, ex.getMethod());
+        logClientError(HttpStatus.METHOD_NOT_ALLOWED, request, ex.getClass().getSimpleName());
         return build(HttpStatus.METHOD_NOT_ALLOWED, "Method not allowed", request);
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<ErrorResponse> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException ex, HttpServletRequest request) {
-        logClientError(HttpStatus.UNSUPPORTED_MEDIA_TYPE, request, String.valueOf(ex.getContentType()));
+        logClientError(HttpStatus.UNSUPPORTED_MEDIA_TYPE, request, ex.getClass().getSimpleName());
         return build(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported content type", request);
     }
 
@@ -210,7 +211,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<ErrorResponse> handleTypeMismatch(MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
         String message = "Invalid value for parameter '" + ex.getName() + "'";
-        logClientError(HttpStatus.BAD_REQUEST, request, message);
+        logClientError(HttpStatus.BAD_REQUEST, request, ex.getClass().getSimpleName());
         return build(HttpStatus.BAD_REQUEST, message, request);
     }
 
@@ -218,21 +219,21 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleGenericTypeMismatch(TypeMismatchException ex, HttpServletRequest request) {
         String name = ex.getPropertyName() != null ? ex.getPropertyName() : "request";
         String message = "Invalid value for parameter '" + name + "'";
-        logClientError(HttpStatus.BAD_REQUEST, request, message);
+        logClientError(HttpStatus.BAD_REQUEST, request, ex.getClass().getSimpleName());
         return build(HttpStatus.BAD_REQUEST, message, request);
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ErrorResponse> handleMissingParam(MissingServletRequestParameterException ex, HttpServletRequest request) {
         String message = "Missing required parameter '" + ex.getParameterName() + "'";
-        logClientError(HttpStatus.BAD_REQUEST, request, message);
+        logClientError(HttpStatus.BAD_REQUEST, request, ex.getClass().getSimpleName());
         return build(HttpStatus.BAD_REQUEST, message, request);
     }
 
     @ExceptionHandler(MissingRequestHeaderException.class)
     public ResponseEntity<ErrorResponse> handleMissingHeader(MissingRequestHeaderException ex, HttpServletRequest request) {
         String message = "Missing required header '" + ex.getHeaderName() + "'";
-        logClientError(HttpStatus.BAD_REQUEST, request, message);
+        logClientError(HttpStatus.BAD_REQUEST, request, ex.getClass().getSimpleName());
         return build(HttpStatus.BAD_REQUEST, message, request);
     }
 
@@ -322,7 +323,7 @@ public class GlobalExceptionHandler {
             HttpStatus status = responseStatus.code();
             String message = !responseStatus.reason().isEmpty() ? responseStatus.reason() : ex.getMessage();
             if (status.is4xxClientError()) {
-                logClientError(status, request, message);
+                logClientError(status, request, ex.getClass().getSimpleName());
                 return build(status, message, request);
             }
         }
@@ -331,7 +332,7 @@ public class GlobalExceptionHandler {
             String message = ex.getMessage();
             // Bridge until every "... not found" throw uses ResourceNotFoundException.
             HttpStatus status = isNotFoundMessage(message) ? HttpStatus.NOT_FOUND : HttpStatus.BAD_REQUEST;
-            logClientError(status, request, message);
+            logClientError(status, request, ex.getClass().getSimpleName());
             return build(status, message, request);
         }
 
@@ -358,7 +359,9 @@ public class GlobalExceptionHandler {
     // ==================== HELPERS ====================
 
     private ResponseEntity<ErrorResponse> internalError(Exception ex, HttpServletRequest request) {
-        log.error("500 {} {} -> {}", request.getMethod(), request.getRequestURI(), ex.getClass().getName(), ex);
+        StackTraceElement[] trace = ex.getStackTrace();
+        log.error("500 {} {} -> {} at {}", logMethod(request), logRoute(request), ex.getClass().getName(),
+                trace.length == 0 ? "unknown" : trace[0]);
         return build(HttpStatus.INTERNAL_SERVER_ERROR, GENERIC_ERROR, request);
     }
 
@@ -390,8 +393,21 @@ public class GlobalExceptionHandler {
         return null;
     }
 
-    private void logClientError(HttpStatus status, HttpServletRequest request, String detail) {
-        log.warn("{} {} {} -> {}", status.value(), request.getMethod(), request.getRequestURI(), detail);
+    private void logClientError(HttpStatus status, HttpServletRequest request, String category) {
+        log.warn("{} {} {} -> {}", status.value(), logMethod(request), logRoute(request), category);
+    }
+
+    private static String logMethod(HttpServletRequest request) {
+        String method = request.getMethod();
+        return switch (method) {
+            case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT" -> method;
+            default -> "OTHER";
+        };
+    }
+
+    private static String logRoute(HttpServletRequest request) {
+        Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        return pattern instanceof String route ? route : "<unmapped>";
     }
 
     private ResponseEntity<ErrorResponse> validationFailed(List<ErrorResponse.FieldError> errors, HttpServletRequest request) {
@@ -402,7 +418,7 @@ public class GlobalExceptionHandler {
         String message = sorted.isEmpty()
                 ? "Validation failed"
                 : clip((sorted.get(0).field() != null ? sorted.get(0).field() + ": " : "") + sorted.get(0).message());
-        logClientError(HttpStatus.BAD_REQUEST, request, message);
+        logClientError(HttpStatus.BAD_REQUEST, request, ErrorResponse.VALIDATION_FAILED);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(body(HttpStatus.BAD_REQUEST, message, request, ErrorResponse.VALIDATION_FAILED, sorted));
     }

@@ -1,6 +1,7 @@
 package com.carenexus.api.ai.generator.config;
 
 import com.carenexus.api.ai.interaction.MedicationInteractionChecker;
+import com.carenexus.api.ai.interaction.StaticRuleInteractionChecker;
 import com.carenexus.api.common.config.LocalProviderGuard;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
@@ -14,10 +15,7 @@ import java.util.List;
 /**
  * Startup checks of the alert generators:
  * <ul>
- *   <li>the provider-seam rule ({@link LocalProviderGuard}) for the medication-interaction checker. Both shipped
- *       checkers (the static rule table and the disabled one) stand in for a real interaction service, so they are
- *       reported as local implementations: production refuses them unless
- *       {@code carenexus.allow-local-providers=true};</li>
+ *   <li>the static interaction table requires review and explicit approval in production;</li>
  *   <li>the thresholds are usable: a wrong override fails startup instead of flooding or silencing alerts.</li>
  * </ul>
  */
@@ -38,7 +36,8 @@ public class AiGeneratorStartupChecks {
         if (!problems.isEmpty()) {
             throw new IllegalStateException("Invalid carenexus.ai configuration: " + String.join("; ", problems));
         }
-        localProviderGuard.check(SEAM, interactionChecker.providerName(), true);
+        localProviderGuard.check(SEAM, interactionChecker.providerName(),
+                interactionChecker instanceof StaticRuleInteractionChecker);
         log.info("AI alert generators: interaction checker {}, missed-dose threshold {}, anomaly deviation {}%, "
                         + "follow-up lookback {} days", interactionChecker.providerName(),
                 properties.getMissedDoseThreshold(), properties.getAnomalyDeviationPercent(),

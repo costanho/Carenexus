@@ -8,6 +8,7 @@ import com.carenexus.api.common.event.DocumentUploadedEvent;
 import com.carenexus.api.common.exception.ApiException;
 import com.carenexus.api.common.exception.AuthorizationException;
 import com.carenexus.api.common.exception.BadRequestException;
+import com.carenexus.api.common.exception.ConflictException;
 import com.carenexus.api.common.exception.ResourceNotFoundException;
 import com.carenexus.api.common.ratelimit.RateLimitGuard;
 import com.carenexus.api.common.service.AuditService;
@@ -51,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -221,6 +223,20 @@ public class DocumentService {
     public record StoredUpload(Document row, String storageKey) {
     }
 
+    /** An old upload acknowledgement depends on current permissions and a visible document. */
+    @Transactional(readOnly = true)
+    public void authorizeUploadReplay(UploadCommand command, DocumentResponse stored) {
+        authorizationService.requirePatientAccess(command.patientSystemId(), PatientPermission.MANAGE_DOCUMENTS);
+        if (!command.patientSystemId().equals(stored.patientSystemId())) {
+            throw new ConflictException("This request key was used for a different patient");
+        }
+        if (!Objects.equals(command.linkType(), stored.linkType()) || !Objects.equals(command.linkId(), stored.linkId())) {
+            throw new ConflictException("This request key was used for a different linked item");
+        }
+        documentRepository.findVisibleById(stored.documentId())
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND));
+    }
+
     /**
      * Phase one of the upload: authorisation, rate limit, patient and link target, scan, and the file write to
      * storage. Opens no transaction of its own.
@@ -283,6 +299,7 @@ public class DocumentService {
             return writeTransaction.execute(status -> {
                 // Covers a rollback of this transaction, or of the caller's when the write joined it.
                 deleteStoredFileUnlessCommitted(key);
+                authorizationService.requirePatientAccess(upload.row().getPatientSystemId(), PatientPermission.MANAGE_DOCUMENTS);
                 Document saved = documentRepository.saveAndFlush(upload.row());
                 auditService.logClinicalAccess("CREATE", RESOURCE, saved.getDocumentId(), saved.getPatientSystemId());
                 eventPublisher.publishEvent(new DocumentUploadedEvent(saved.getDocumentId(), saved.getPatientSystemId(),

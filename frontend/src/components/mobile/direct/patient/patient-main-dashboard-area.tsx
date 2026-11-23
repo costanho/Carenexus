@@ -1,11 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
-import { isUpcomingAppointment, useAppointments, type Appointment } from '@/hooks/use-appointments';
+import { useAppointments, type Appointment } from '@/hooks/use-appointments';
 import { isPatientVisibleConsultation, useConsultations } from '@/hooks/use-consultations';
 import { tidyDoctorName } from '@/hooks/use-doctors';
 import { usePatientProfile } from '@/hooks/use-patient-profile';
 import { usePrescriptions, type Prescription } from '@/hooks/use-prescriptions';
 import { formatDateOnly } from '@/lib/ui/date-only';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { formatClinicDateTime } from '@/lib/time/clinic';
 
 const TEAL       = '#0F766E';
 const NAVY       = '#1E3A5F';
@@ -153,9 +155,9 @@ function summarise(items: string[]): string {
 }
 
 function HealthOverview({
-  prescriptions, rxLoading, rxError, onRetryRx, onViewPrescriptions,
+  activeCount, rxLoading, rxError, onRetryRx, onViewPrescriptions,
 }: {
-  prescriptions: Prescription[];
+  activeCount: number;
   rxLoading: boolean;
   rxError: string | null;
   onRetryRx: () => void;
@@ -166,13 +168,12 @@ function HealthOverview({
   const iconBox   = s(32);
   const { profile, loading, error, refetch } = usePatientProfile();
 
-  const activeRx = prescriptions.filter(p => p.status === 'ACTIVE');
   const metrics: HealthMetric[] = profile ? [
     { label: 'Conditions', value: String(profile.chronic_conditions.length), sub: summarise(profile.chronic_conditions), icon: 'heart-outline',   iconBg: '#E6F4F1', iconColor: TEAL },
     { label: 'Allergies',  value: String(profile.allergies.length),          sub: summarise(profile.allergies),          icon: 'warning-outline', iconBg: '#FEE2E2', iconColor: RED },
     {
       label: 'Medications',
-      value: rxLoading ? '…' : rxError ? '—' : String(activeRx.length),
+      value: rxLoading ? '…' : rxError ? '—' : String(activeCount),
       sub:   rxError ? 'Could not load' : 'Active prescriptions',
       icon: 'medkit-outline', iconBg: '#E8F0FE', iconColor: '#4285F4',
       onPress: onViewPrescriptions,
@@ -228,12 +229,6 @@ const TYPE_ICON: Record<string, React.ComponentProps<typeof Ionicons>['name']> =
   IN_PERSON: 'business-outline',
   PHONE:     'call-outline',
 };
-
-function formatApptDate(iso: string) {
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) +
-    ' • ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-}
 
 /** "15 Jun 2026" for a date-time (completion time); '' when missing or invalid. */
 function formatApptDay(iso: string | null) {
@@ -315,7 +310,7 @@ function LatestPrescriptions({
   onViewPrescriptions?: () => void;
 }) {
   const { s } = useScale();
-  const active = prescriptions.filter(p => p.status === 'ACTIVE').slice(0, 3);
+  const active = prescriptions.filter(p => p.effective_status === 'ACTIVE').slice(0, 3);
 
   return (
     <View style={[styles.section, { padding: s(14), borderRadius: s(14) }]}>
@@ -361,9 +356,10 @@ function LatestPrescriptions({
 // ── Upcoming Appointments ────────────────────────────────────────────
 
 function UpcomingAppointments({
-  appointments, loading, error, onRetry, onViewAppointments, onBookAppointment,
+  appointments, loading, error, onRetry, onViewAppointments, onBookAppointment, timeZone,
 }: {
   appointments: Appointment[];
+  timeZone: string;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -372,10 +368,7 @@ function UpcomingAppointments({
 }) {
   const { s } = useScale();
   const iconBox = s(32);
-  const upcoming = appointments
-    .filter(isUpcomingAppointment)
-    .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime())
-    .slice(0, 3);
+  const upcoming = appointments.slice(0, 3);
 
   return (
     <View style={[styles.section, { padding: s(14), borderRadius: s(14) }]}>
@@ -401,14 +394,14 @@ function UpcomingAppointments({
           activeOpacity={0.8}
           onPress={onViewAppointments}
           accessibilityRole="button"
-          accessibilityLabel={`Appointment with ${tidyDoctorName(a.doctor_name)} on ${formatApptDate(a.scheduled_at)}`}
+          accessibilityLabel={`Appointment with ${tidyDoctorName(a.doctor_name)} on ${formatClinicDateTime(a.scheduled_at, '', timeZone)}`}
         >
           <View style={[styles.iconBox, { width: iconBox, height: iconBox, borderRadius: s(8), backgroundColor: '#E8F0FE' }]}>
             <Ionicons name={TYPE_ICON[a.type] ?? 'calendar-outline'} size={s(16)} color="#4285F4" />
           </View>
           <View style={styles.flex1}>
             <Text style={[styles.listTitle, { fontSize: s(13) }]} numberOfLines={1}>{tidyDoctorName(a.doctor_name)}</Text>
-            <Text style={[styles.listSub,   { fontSize: s(11) }]}>{formatApptDate(a.scheduled_at)}</Text>
+            <Text style={[styles.listSub,   { fontSize: s(11) }]}>{formatClinicDateTime(a.scheduled_at, '', timeZone)}</Text>
           </View>
           <Ionicons name="chevron-forward" size={s(15)} color={GRAY} />
         </TouchableOpacity>
@@ -422,8 +415,9 @@ function UpcomingAppointments({
 export function PatientMainDashboardAreaMobile(props: NavProps) {
   const { s } = useScale();
   const pad = s(16);
-  const appts = useAppointments();
-  const rx    = usePrescriptions();
+  const { rules: { timeZone } } = useBookingRules();
+  const appts = useAppointments({ filter: 'UPCOMING', timeZone });
+  const rx = usePrescriptions({ status: 'ACTIVE', pageSize: 20 });
 
   return (
     <ScrollView
@@ -435,13 +429,14 @@ export function PatientMainDashboardAreaMobile(props: NavProps) {
       <QuickActions {...props} />
       <WelcomeBanner />
       <HealthOverview
-        prescriptions={rx.prescriptions}
+        activeCount={rx.total}
         rxLoading={rx.loading}
         rxError={rx.error}
         onRetryRx={rx.refetch}
         onViewPrescriptions={props.onViewPrescriptions}
       />
       <UpcomingAppointments
+        timeZone={timeZone}
         appointments={appts.appointments}
         loading={appts.loading}
         error={appts.error}

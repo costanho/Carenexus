@@ -37,6 +37,8 @@ interface Props {
    * a link is informational and only gets marked read.
    */
   onNavigate?:  (actionUrl: string | null | undefined) => boolean | void;
+  /** Restricts which in-app links the host can follow, including when deciding a row's accessibility hint. */
+  canNavigate?: (actionUrl: string) => boolean;
   /**
    * Called when any notification is activated, before it is opened. A host that passes this without
    * `onNavigate` is expected to follow `item.actionUrl` itself (the dashboards' notifications section does);
@@ -64,7 +66,7 @@ function completeFilters(filters: NotificationFilters | undefined): Notification
 }
 
 export function NotificationList({
-  theme = DEFAULT_THEME, onOpenThread, onOpenCaregiverAccess, onNavigate, onActivated, onClose, compact,
+  theme = DEFAULT_THEME, onOpenThread, onOpenCaregiverAccess, onNavigate, canNavigate, onActivated, onClose, compact,
   filters, onFiltersChange,
 }: Props) {
   const { online } = usePageActive();
@@ -86,6 +88,7 @@ export function NotificationList({
   const handlers: NotificationHandlers = {
     caregiverAccess: !!onOpenCaregiverAccess,
     link:            !!onNavigate || !!onActivated,
+    canNavigate,
   };
 
   function setFilters(next: NotificationListFilters) {

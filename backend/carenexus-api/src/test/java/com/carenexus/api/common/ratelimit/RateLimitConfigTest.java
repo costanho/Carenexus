@@ -9,8 +9,7 @@ import java.time.Clock;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Store selection (no Spring context): the in-memory store starts in every environment, including production
- * without carenexus.allow-local-providers, and an unknown store name fails startup.
+ * Store selection without a Spring context.
  */
 public class RateLimitConfigTest {
 
@@ -42,7 +41,7 @@ public class RateLimitConfigTest {
 
     @Test
     void unknownOrBlankStore_failsStartup() {
-        for (String store : new String[]{"redis", "", null}) {
+        for (String store : new String[]{"redis-typo", "", null}) {
             RateLimitProperties properties = new RateLimitProperties();
             properties.setStore(store);
             IllegalStateException ex = assertThrows(IllegalStateException.class,
@@ -50,5 +49,29 @@ public class RateLimitConfigTest {
                     String.valueOf(store));
             assertTrue(ex.getMessage().contains("carenexus.rate-limit.store"));
         }
+    }
+
+    @Test
+    void selectingRedisRequiresAnExplicitConnectionUrl() {
+        RateLimitProperties properties = new RateLimitProperties();
+        properties.setStore("redis");
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> new RateLimitConfig().rateLimiter(properties, Clock.systemUTC(), info("production")));
+
+        assertTrue(error.getMessage().contains("RATE_LIMIT_REDIS_URL"));
+    }
+
+    @Test
+    void productionRejectsPlaintextRedisWithoutExposingCredentials() {
+        RateLimitProperties properties = new RateLimitProperties();
+        properties.setStore("redis");
+        properties.getRedis().setUrl("redis://:fixture-private@redis.example.test:6379");
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> new RateLimitConfig().rateLimiter(properties, Clock.systemUTC(), info("production")));
+
+        assertTrue(error.getMessage().contains("rediss://"));
+        assertFalse(error.getMessage().contains("fixture-private"));
     }
 }

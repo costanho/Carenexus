@@ -1,7 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
-import { isAfterClinicNow } from '@/hooks/use-appointments';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { addDays } from '@/lib/appointments/rules';
+import { clinicNowLocal, formatClinicDate, formatClinicTime, toClinicLocal } from '@/lib/time/clinic';
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { type ScheduleEntry, useDoctorSchedule } from '@/hooks/use-doctor-schedule';
 
 const NAVY   = '#0D1B2E';
@@ -53,30 +56,15 @@ function typeConfig(t: ScheduleEntry['type']) {
   }
 }
 
-function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase();
-}
-
-function formatDate(iso: string) {
-  return new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-}
-
-function isTodayDate(iso: string) {
-  const d   = new Date(iso);
-  const now = new Date();
-  return d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-}
-
-function groupByDate(entries: ScheduleEntry[]): { label: string; items: ScheduleEntry[] }[] {
+function groupByDate(entries: ScheduleEntry[], today: string, timeZone: string): { label: string; items: ScheduleEntry[] }[] {
   const map = new Map<string, ScheduleEntry[]>();
-  for (const e of entries) {
-    const d   = new Date(e.scheduled_at);
-    const now = new Date();
-    const key = d.toDateString() === now.toDateString()
-      ? `Today · ${now.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`
-      : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-    if (!map.has(key)) map.set(key, []);
-    map.get(key)!.push(e);
+  for (const entry of entries) {
+    const start = toClinicLocal(entry.scheduled_at, timeZone);
+    const date = formatClinicDate(start, 'Date unavailable', timeZone);
+    const label = start?.slice(0, 10) === today ? `Today · ${date}` : date;
+    const group = map.get(label);
+    if (group) group.push(entry);
+    else map.set(label, [entry]);
   }
   return Array.from(map.entries()).map(([label, items]) => ({ label, items }));
 }
@@ -108,11 +96,11 @@ function StatCard({ icon, iconBg, iconColor, label, value, s }: {
 
 // ─── Appointment Card ─────────────────────────────────────────────────────────
 
-function AppCard({ entry, s }: { entry: ScheduleEntry; s: (n: number) => number }) {
+function AppCard({ entry, s, clinicDay, timeZone }: { entry: ScheduleEntry; s: (n: number) => number; clinicDay: string; timeZone: string }) {
   const [expanded, setExpanded] = useState(false);
   const sc    = statusConfig(entry.status);
   const tc    = typeConfig(entry.type);
-  const today = isTodayDate(entry.scheduled_at);
+  const today = toClinicLocal(entry.scheduled_at, timeZone)?.slice(0, 10) === clinicDay;
 
   return (
     <View style={[
@@ -130,7 +118,7 @@ function AppCard({ entry, s }: { entry: ScheduleEntry; s: (n: number) => number 
 
       {/* Time row */}
       <Text style={[styles.apptTime, { fontSize: s(13), marginBottom: s(8) }]}>
-        {formatTime(entry.scheduled_at)} · {formatDate(entry.scheduled_at)}
+        {formatClinicTime(entry.scheduled_at, '', timeZone)} · {formatClinicDate(entry.scheduled_at, '', timeZone)}
       </Text>
 
       {/* Type + duration chips */}
@@ -209,39 +197,39 @@ function AppCard({ entry, s }: { entry: ScheduleEntry; s: (n: number) => number 
 
 export default function DoctorMobileSchedule() {
   const { s, sh } = useScale();
-  const { entries, loading, error, refetch } = useDoctorSchedule();
+  const { entries, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorSchedule();
+  const { rules: { timeZone } } = useBookingRules();
   const [dateFilter,   setDateFilter]   = useState<DateFilter>('today');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ACTIVE');
 
-  const todayStart = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0);          return d; }, []);
-  const todayEnd   = useMemo(() => { const d = new Date(); d.setHours(23, 59, 59, 999);      return d; }, []);
-  const weekEnd    = useMemo(() => { const d = new Date(); d.setDate(d.getDate() + 7); d.setHours(23, 59, 59, 999); return d; }, []);
+  const now = clinicNowLocal(new Date(), timeZone);
+  const today = now.slice(0, 10);
+  const weekEnd = addDays(today, 7);
 
   const stats = useMemo(() => ({
     total:     entries.length,
-    today:     entries.filter(e => {
-      const d = new Date(e.scheduled_at);
-      return d >= todayStart && d <= todayEnd && e.status !== 'CANCELLED';
-    }).length,
+    today:     entries.filter(e =>
+      e.status !== 'CANCELLED' && toClinicLocal(e.scheduled_at, timeZone)?.slice(0, 10) === today,
+    ).length,
     completed: entries.filter(e => e.status === 'COMPLETED').length,
     // Booked or moved and still ahead in clinic time; past ones never closed out are not upcoming.
-    upcoming:  entries.filter(e => (e.status === 'SCHEDULED' || e.status === 'RESCHEDULED') && isAfterClinicNow(e.scheduled_at)).length,
-  }), [entries, todayStart, todayEnd]);
+    upcoming:  entries.filter(e => (e.status === 'SCHEDULED' || e.status === 'RESCHEDULED') && (toClinicLocal(e.scheduled_at, timeZone) ?? '') > now).length,
+  }), [entries, today, now, timeZone]);
 
   const filtered = useMemo(() => {
     return entries
       .filter(e => {
-        const d = new Date(e.scheduled_at);
-        if (dateFilter === 'today') return d >= todayStart && d <= todayEnd;
-        if (dateFilter === 'week')  return d >= todayStart && d <= weekEnd;
+        const date = toClinicLocal(e.scheduled_at, timeZone)?.slice(0, 10) ?? '';
+        if (dateFilter === 'today') return date === today;
+        if (dateFilter === 'week')  return date >= today && date <= weekEnd;
         return true;
       })
       .filter(e => statusFilter === 'ALL'
         || (statusFilter === 'ACTIVE' ? e.status !== 'CANCELLED' : e.status === statusFilter))
-      .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime());
-  }, [entries, dateFilter, statusFilter, todayStart, todayEnd, weekEnd]);
+      .sort((a, b) => (toClinicLocal(a.scheduled_at, timeZone) ?? '').localeCompare(toClinicLocal(b.scheduled_at, timeZone) ?? ''));
+  }, [entries, dateFilter, statusFilter, today, weekEnd, timeZone]);
 
-  const groups = useMemo(() => groupByDate(filtered), [filtered]);
+  const groups = useMemo(() => groupByDate(filtered, today, timeZone), [filtered, today, timeZone]);
 
   const dateFilters: { key: DateFilter; label: string }[] = [
     { key: 'today', label: 'Today'     },
@@ -381,19 +369,20 @@ export default function DoctorMobileSchedule() {
             {groups.length === 0 ? (
               <View style={[styles.center, { paddingVertical: s(48), gap: s(8) }]}>
                 <Ionicons name="calendar-outline" size={s(52)} color={BORDER} />
-                <Text style={[styles.emptyTitle, { fontSize: s(16) }]}>No appointments found</Text>
+                <Text style={[styles.emptyTitle, { fontSize: s(16) }]}>{hasMore ? 'No matching appointments in loaded results' : 'No appointments found'}</Text>
                 <Text style={[styles.errorText, { fontSize: s(13) }]}>Try adjusting your filters</Text>
               </View>
             ) : (
               groups.map(g => (
                 <View key={g.label} style={{ marginBottom: s(16) }}>
                   <Text style={[styles.groupLabel, { fontSize: s(11), marginBottom: s(8) }]} accessibilityRole="header">{g.label}</Text>
-                  {g.items.map(e => <AppCard key={e.appointment_id} entry={e} s={s} />)}
+                  {g.items.map(e => <AppCard key={e.appointment_id} entry={e} s={s} clinicDay={today} timeZone={timeZone} />)}
                 </View>
               ))
             )}
           </>
         )}
+        <ClinicalListProgress hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} refetch={refetch} />
       </ScrollView>
     </View>
   );

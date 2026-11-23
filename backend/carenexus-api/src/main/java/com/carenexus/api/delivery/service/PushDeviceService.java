@@ -19,7 +19,6 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -41,7 +40,7 @@ public class PushDeviceService {
     private static final String UPSERT_SQL = "INSERT INTO push_devices (system_id, platform, token, last_seen_at, created_at) "
             + "VALUES (?, ?, ?, ?, ?) "
             + "ON CONFLICT (token) DO UPDATE SET system_id = EXCLUDED.system_id, platform = EXCLUDED.platform, "
-            + "last_seen_at = EXCLUDED.last_seen_at "
+            + "last_seen_at = EXCLUDED.last_seen_at, registration_generation = EXCLUDED.registration_generation "
             + "RETURNING device_id, (xmax = 0) AS inserted";
     private static final int[] UPSERT_TYPES = {Types.VARCHAR, Types.VARCHAR, Types.VARCHAR,
             Types.TIMESTAMP_WITH_TIMEZONE, Types.TIMESTAMP_WITH_TIMEZONE};
@@ -112,16 +111,4 @@ public class PushDeviceService {
         return systemId != null && pushDevices.existsBySystemId(systemId);
     }
 
-    /**
-     * Removes tokens a push provider reported as no longer registered. For provider adapters only: it is not tied
-     * to a caller and is never exposed over HTTP.
-     *
-     * @return how many rows were removed
-     */
-    public int forgetTokens(Collection<String> tokens) {
-        if (tokens == null || tokens.isEmpty()) {
-            return 0;
-        }
-        return pushDevices.deleteByTokenIn(tokens);
-    }
 }

@@ -80,7 +80,7 @@ public class InvoiceController {
                     InvoiceService.GenerationResult generation = invoiceService.generate(request);
                     created.set(generation.created());
                     return generation.invoice();
-                });
+                }, stored -> invoiceService.authorizeGenerationReplay(request, stored));
         HttpStatus status = !result.replayed() && created.get() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(result.body());
     }

@@ -73,7 +73,7 @@ export function formatLongDate(date: string): string {
 }
 
 /** The first and last clinic day a patient-side booking may fall on. */
-export function bookingWindow(rules: BookingRules, today: string = clinicToday()): { firstDay: string; lastDay: string } {
+export function bookingWindow(rules: BookingRules, today = clinicToday(new Date(), rules.timeZone)): { firstDay: string; lastDay: string } {
   const horizon = Number.isFinite(rules.maxAdvanceDays) && rules.maxAdvanceDays > 0 ? Math.floor(rules.maxAdvanceDays) : 0;
   return { firstDay: today, lastDay: addDays(today, horizon) };
 }
@@ -82,7 +82,7 @@ export function bookingWindow(rules: BookingRules, today: string = clinicToday()
  * Why a clinic day cannot be chosen, or null when it can: already past, beyond the booking horizon, or a
  * weekend while the clinic is closed on weekends.
  */
-export function dayClosedReason(date: string, rules: BookingRules, today: string = clinicToday()): string | null {
+export function dayClosedReason(date: string, rules: BookingRules, today?: string): string | null {
   const { firstDay, lastDay } = bookingWindow(rules, today);
   if (date < firstDay) return 'This day has passed';
   if (date > lastDay) return `Bookings open at most ${rules.maxAdvanceDays} days ahead`;

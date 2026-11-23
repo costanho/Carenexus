@@ -4,6 +4,7 @@ import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.health.dto.request.CreateSymptomLogRequest;
 import com.carenexus.api.health.dto.response.SymptomLogResponse;
 import com.carenexus.api.health.service.SymptomLogService;
@@ -76,8 +77,9 @@ public class SymptomLogController {
             @Parameter(description = "Optional, 8 to 64 characters of [A-Za-z0-9_-]; one key per form submission")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreateSymptomLogRequest request) {
-        IdempotentResult<SymptomLogResponse> result = idempotencyService.execute(SCOPE_CREATE, idempotencyKey,
-                SymptomLogResponse.class, () -> symptomLogService.create(request));
+        IdempotentResult<SymptomLogResponse> result = idempotencyService.executeForPatientTarget(SCOPE_CREATE, idempotencyKey,
+                SymptomLogResponse.class, () -> symptomLogService.create(request),
+                request.getPatientSystemId(), SymptomLogResponse::getPatientSystemId, PatientPermission.MANAGE_HEALTH_METRICS);
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

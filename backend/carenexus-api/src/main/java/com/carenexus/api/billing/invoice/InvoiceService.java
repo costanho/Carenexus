@@ -146,6 +146,67 @@ public class InvoiceService {
      */
     @Transactional
     public GenerationResult generate(CreateInvoiceRequest request) {
+        GenerationVisit visit = resolveGenerationVisit(request);
+        ConsultationVisit consultation = visit.consultation();
+        AppointmentVisit appointment = visit.appointment();
+        // One invoice per visit: serialize, then return the live invoice when there is one (200).
+        Integer appointmentId = visit.appointmentId();
+        if (appointmentId != null) {
+            visitQueries.lockVisit(appointmentId);
+        }
+        if (consultation == null) {
+            consultation = visitQueries.findNewestCompletedConsultation(appointment.appointmentId()).orElse(null);
+        }
+        Optional<Invoice> existing = findLiveInvoiceOfVisit(consultation == null ? null : consultation.consultationId(),
+                appointmentId);
+        if (existing.isPresent()) {
+            Invoice invoice = existing.get();
+            auditService.logClinicalAccess("READ", RESOURCE, invoice.getInvoiceId(), invoice.getPatientSystemId());
+            return new GenerationResult(toResponse(invoice), false);
+        }
+
+        // Visit state (409).
+        if (request.getConsultationId() != null) {
+            if (!"COMPLETED".equals(consultation.status())) {
+                throw new ConflictException(CONSULTATION_NOT_COMPLETED);
+            }
+        } else if ("CANCELLED".equals(appointment.status())) {
+            throw new ConflictException(APPOINTMENT_CANCELLED);
+        }
+
+        String patient = consultation != null ? consultation.patientSystemId() : appointment.patientSystemId();
+        String appointmentType = appointment == null ? null : appointment.type();
+        Invoice invoice = createDraft(patient, visit.doctorSystemId(), visit.callerSystemId(), appointmentId,
+                consultation == null ? null : consultation.consultationId(), appointmentType,
+                request.getLineItems(), request.getDiscount(), request.getNotes());
+        return new GenerationResult(toResponse(invoice), true);
+    }
+
+    /** Only the visit used for the stored invoice may use its original request key. */
+    @Transactional(readOnly = true)
+    public void authorizeGenerationReplay(CreateInvoiceRequest request, InvoiceResponse stored) {
+        GenerationVisit visit = resolveGenerationVisit(request);
+        Integer appointmentId = visit.appointmentId();
+        boolean sameVisit = appointmentId != null
+                ? appointmentId.equals(stored.appointmentId())
+                : visit.consultation().consultationId().equals(stored.consultationId());
+        if (!sameVisit) {
+            throw new ConflictException("This request key was used for a different visit");
+        }
+        if (AuthorizationService.DOCTOR.equals(authorizationService.currentRole())
+                && !visit.callerSystemId().equals(stored.doctorSystemId())) {
+            throw new AuthorizationException(NOT_OWN_VISIT, RESOURCE, stored.invoiceId());
+        }
+    }
+
+    private record GenerationVisit(ConsultationVisit consultation, AppointmentVisit appointment,
+                                   String doctorSystemId, String callerSystemId) {
+        Integer appointmentId() {
+            return consultation != null ? consultation.appointmentId() : appointment.appointmentId();
+        }
+    }
+
+    private GenerationVisit resolveGenerationVisit(CreateInvoiceRequest request) {
         authorizationService.requireRole(AuthorizationService.DOCTOR, AuthorizationService.ADMIN);
         String caller = authorizationService.currentSystemId();
         boolean callerIsDoctor = AuthorizationService.DOCTOR.equals(authorizationService.currentRole());
@@ -179,37 +240,7 @@ public class InvoiceService {
             throw new AuthorizationException(NOT_OWN_VISIT, RESOURCE, null);
         }
 
-        // One invoice per visit: serialize, then return the live invoice when there is one (200).
-        Integer appointmentId = consultation != null ? consultation.appointmentId() : appointment.appointmentId();
-        if (appointmentId != null) {
-            visitQueries.lockVisit(appointmentId);
-        }
-        if (consultation == null) {
-            consultation = visitQueries.findNewestCompletedConsultation(appointment.appointmentId()).orElse(null);
-        }
-        Optional<Invoice> existing = findLiveInvoiceOfVisit(consultation == null ? null : consultation.consultationId(),
-                appointmentId);
-        if (existing.isPresent()) {
-            Invoice invoice = existing.get();
-            auditService.logClinicalAccess("READ", RESOURCE, invoice.getInvoiceId(), invoice.getPatientSystemId());
-            return new GenerationResult(toResponse(invoice), false);
-        }
-
-        // Visit state (409).
-        if (request.getConsultationId() != null) {
-            if (!"COMPLETED".equals(consultation.status())) {
-                throw new ConflictException(CONSULTATION_NOT_COMPLETED);
-            }
-        } else if ("CANCELLED".equals(appointment.status())) {
-            throw new ConflictException(APPOINTMENT_CANCELLED);
-        }
-
-        String patient = consultation != null ? consultation.patientSystemId() : appointment.patientSystemId();
-        String appointmentType = appointment == null ? null : appointment.type();
-        Invoice invoice = createDraft(patient, visitDoctor, caller, appointmentId,
-                consultation == null ? null : consultation.consultationId(), appointmentType,
-                request.getLineItems(), request.getDiscount(), request.getNotes());
-        return new GenerationResult(toResponse(invoice), true);
+        return new GenerationVisit(consultation, appointment, visitDoctor, caller);
     }
 
     /**

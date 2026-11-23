@@ -2,8 +2,10 @@ package com.carenexus.api.storage.config;
 
 import com.carenexus.api.storage.FileScanner;
 import com.carenexus.api.storage.FileStorage;
+import com.carenexus.api.storage.provider.ClamAvFileScanner;
 import com.carenexus.api.storage.provider.LocalFileScanner;
 import com.carenexus.api.storage.provider.LocalFileStorage;
+import com.carenexus.api.storage.provider.S3FileStorage;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,8 +35,11 @@ public class StorageConfig {
                 throw new IllegalStateException("carenexus.storage.local-dir is not a valid path", e);
             }
         }
+        if (S3FileStorage.PROVIDER.equals(provider)) {
+            return new S3FileStorage(properties.getS3());
+        }
         throw new IllegalStateException("carenexus.storage.provider is '" + provider
-                + "', which this build does not support. Use 'local', or add the provider adapter.");
+                + "', which this build does not support. Use 'local' or 's3'.");
     }
 
     @Bean
@@ -43,7 +48,10 @@ public class StorageConfig {
         if (StorageProperties.LOCAL.equals(scanner)) {
             return new LocalFileScanner();
         }
+        if (ClamAvFileScanner.PROVIDER.equals(scanner)) {
+            return new ClamAvFileScanner(properties.getClamav());
+        }
         throw new IllegalStateException("carenexus.storage.scanner is '" + scanner
-                + "', which this build does not support. Use 'local', or add the scanner adapter.");
+                + "', which this build does not support. Use 'local' or 'clamav'.");
     }
 }

@@ -47,7 +47,7 @@ import java.util.Map;
  *       immutable and never scheduled: a published version is current at once.</li>
  *   <li>Versions are opaque labels compared exactly (case-sensitive) after trimming.</li>
  *   <li>An account has to act ({@code legalActionRequired}) while it has not accepted the current version of
- *       either type. Nothing else in the API is refused because of it.</li>
+ *       either type. When the server-side legal gate is enabled, protected features require this action first.</li>
  *   <li>Acceptance always belongs to the signed-in account; nobody accepts for anybody else.</li>
  * </ul>
  *

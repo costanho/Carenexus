@@ -1,0 +1,5 @@
+[
+  "/auth/verify-email",
+  "/auth/reset-password",
+  "/auth/confirm-email-change"
+]

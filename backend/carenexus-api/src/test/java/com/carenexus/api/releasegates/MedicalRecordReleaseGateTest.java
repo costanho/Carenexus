@@ -195,6 +195,10 @@ class MedicalRecordReleaseGateTest extends CommittedIntegrationTest {
         assertThat(second.getResponse().getStatus()).isEqualTo(200);
         assertThat(json(second).path("recordId").asInt()).isEqualTo(json(first).path("recordId").asInt());
         assertThat(json(second).path("title").asText()).isEqualTo("First");
+        int consultationId = insertConsultation(patient, doctor, "DRAFT", "Cough", null, null, null, null);
+        Map<String, Object> withParent = body("Different consultation target", "NOTE");
+        withParent.put("consultationId", consultationId);
+        assertThat(doPostWithHeaders(RECORDS, doctor, withParent, headers).getResponse().getStatus()).isEqualTo(409);
         assertThat(count("SELECT COUNT(*) FROM medical_records")).isEqualTo(1);
         assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = 'CREATE' AND resource_type = 'MEDICAL_RECORD'")).isEqualTo(1);
 

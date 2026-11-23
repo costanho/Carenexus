@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -164,7 +165,7 @@ export function PatientMobileMedicalRecords({ onBack }: { onBack?: () => void })
   const router  = useRouter();
   const insets  = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const { records, loading, error, refetch } = useMedicalRecords();
+  const { records, loading, error, refetch, hasMore, loadingMore, loadMore } = useMedicalRecords();
   const [filter, setFilter] = useState<FilterKey>('ALL');
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -292,7 +293,7 @@ export function PatientMobileMedicalRecords({ onBack }: { onBack?: () => void })
           <View style={styles.centerState}>
             <Ionicons name="document-outline" size={s(48)} color={BORDER} />
             <Text style={[styles.centerText, { fontSize: s(14) }]}>
-              {filter === 'ALL'
+              {hasMore ? 'No matching medical records in loaded results.' : filter === 'ALL'
                 ? 'No medical records found.'
                 : `No ${FILTERS.find(f => f.key === filter)?.label.toLowerCase()} records.`}
             </Text>
@@ -300,6 +301,13 @@ export function PatientMobileMedicalRecords({ onBack }: { onBack?: () => void })
         ) : (
           filtered.map(item => <RecordCard key={item.record_id} item={item} s={s} />)
         )}
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={records.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );

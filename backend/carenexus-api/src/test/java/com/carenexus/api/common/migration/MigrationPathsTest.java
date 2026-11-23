@@ -2,6 +2,7 @@ package com.carenexus.api.common.migration;
 
 import com.carenexus.api.BaseIntegrationTest;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,10 +10,14 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -27,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.*;
  *   <li>production: {@code classpath:db/migration} alone migrates an empty database;</li>
  *   <li>development: {@code classpath:db/migration} + {@code classpath:db/seed} migrates an empty database;</li>
  *   <li>the versions of the two folders never overlap, and no new versioned seed file was added (new dev data
- *       must be a repeatable {@code R__dev_seed_*.sql}, see db/seed/README.md).</li>
+ *       must be a repeatable {@code R__dev_seed_*.sql}, see db/seed/README.md);</li>
+ *   <li>a logical backup restores the schema, migration history and synthetic records in a fresh database.</li>
  * </ul>
  * Each path runs against its own fresh database inside the shared test container, with the same Flyway settings
  * as application.yml.
@@ -103,6 +109,7 @@ public class MigrationPathsTest extends BaseIntegrationTest {
                 assertEquals(6L, scalarLong(statement, "SELECT COUNT(*) FROM information_schema.columns "
                         + "WHERE table_name = 'doctors' AND column_name IN ('verification_status', 'verified_by_system_id', "
                         + "'verified_at', 'rejection_reason', 'licensing_body', 'license_country')"));
+                statement.execute(releaseSchemaCheck());
             }
         } finally {
             dropDatabase(database);
@@ -139,16 +146,147 @@ public class MigrationPathsTest extends BaseIntegrationTest {
                 assertEquals(0L, scalarLong(statement,
                         "SELECT COUNT(*) FROM doctors WHERE NOT is_active AND verification_status <> 'PENDING'"));
                 assertTrue(scalarLong(statement, "SELECT COUNT(*) FROM doctors WHERE verification_status = 'APPROVED'") > 0);
-                // Billing access is never implied for grants that existed before the flags.
+                // Billing flags are stored as false on grants that predate these columns.
                 assertEquals(0L, scalarLong(statement,
                         "SELECT COUNT(*) FROM dependent_access WHERE can_view_billing OR can_manage_billing"));
+                SQLException gate = assertThrows(SQLException.class, () -> statement.execute(releaseSchemaCheck()));
+                assertTrue(gate.getMessage().contains("development seed"));
             }
         } finally {
             dropDatabase(database);
         }
     }
 
+    @Test
+    void schemaOnly_upgradesExistingV22ClinicalRelationships() throws Exception {
+        String database = createDatabase("legacy_v22");
+        try {
+            assertTrue(configuration(database, "classpath:db/migration").target("22").load().migrate().success);
+            try (Connection connection = connect(database); Statement statement = connection.createStatement()) {
+                insertClinicalFixture(statement);
+            }
+
+            assertTrue(configuration(database, "classpath:db/migration").target("69").load().migrate().success);
+            try (Connection connection = connect(database); Statement statement = connection.createStatement()) {
+                SQLException gate = assertThrows(SQLException.class, () -> statement.execute(releaseSchemaCheck()));
+                assertTrue(gate.getMessage().contains("Expected release migration V70"));
+            }
+            assertTrue(migrate(database, "classpath:db/migration").success);
+            assertTrue(configuration(database, "classpath:db/migration").load().validateWithResult().validationSuccessful);
+            try (Connection connection = connect(database); Statement statement = connection.createStatement()) {
+                assertEquals(3L, scalarLong(statement, "SELECT COUNT(*) FROM users WHERE email_verified_at = created_at"));
+                assertEquals(1L, scalarLong(statement,
+                        "SELECT COUNT(*) FROM doctors WHERE system_id = 'DOC-50001' AND verification_status = 'APPROVED'"));
+                assertEquals(50002L, scalarLong(statement, "SELECT nextval('system_id_pat_seq')"));
+                assertEquals(1L, scalarLong(statement, """
+                        SELECT COUNT(*) FROM consultations c JOIN appointments a USING (appointment_id)
+                        WHERE c.patient_system_id = a.patient_system_id AND c.doctor_system_id = a.doctor_system_id
+                        """));
+                statement.execute(releaseSchemaCheck());
+            }
+        } finally {
+            dropDatabase(database);
+        }
+    }
+
+    @Test
+    void schemaOnly_restoresSyntheticBackupIntoANewDatabase() throws Exception {
+        String source = createDatabase("backup_source");
+        String archive = "/tmp/" + source + ".dump";
+        try {
+            assertTrue(migrate(source, "classpath:db/migration").success);
+            try (Connection connection = connect(source); Statement statement = connection.createStatement()) {
+                insertClinicalFixture(statement);
+                statement.execute("""
+                        INSERT INTO dependent_access (caregiver_system_id, patient_system_id, relationship,
+                                                      access_level, can_view_lab_results)
+                        VALUES ('CGV-50001', 'PAT-50001', 'Parent', 'CUSTOM', TRUE);
+                        SELECT setval('system_id_pat_seq', 50001);
+                        """);
+            }
+
+            long dumpStarted = System.nanoTime();
+            postgresCommand("pg_dump", "--username", postgres.getUsername(), "--dbname", source,
+                    "--format=custom", "--no-owner", "--no-privileges", "--file", archive);
+            long dumpMillis = elapsedMillis(dumpStarted);
+            long bytes = Long.parseLong(postgresCommand("stat", "-c", "%s", archive).strip());
+            assertTrue(bytes > 0, "backup archive is empty");
+
+            try (Connection connection = connect(source); Statement statement = connection.createStatement()) {
+                assertEquals(1, statement.executeUpdate("UPDATE users SET first_name = 'After snapshot' "
+                        + "WHERE system_id = 'PAT-50001'"));
+            }
+
+            long recoveryStarted = System.nanoTime();
+            String restored = createDatabase("backup_restore");
+            try {
+                postgresCommand("pg_restore", "--username", postgres.getUsername(), "--dbname", restored,
+                        "--exit-on-error", "--single-transaction", "--no-owner", "--no-privileges", archive);
+                long restoreMillis = elapsedMillis(recoveryStarted);
+
+                var validation = configuration(restored, "classpath:db/migration").load().validateWithResult();
+                assertTrue(validation.validationSuccessful, () -> String.valueOf(validation.errorDetails));
+                try (Connection connection = connect(restored); Statement statement = connection.createStatement()) {
+                    statement.execute(releaseSchemaCheck());
+                    assertEquals(3L, scalarLong(statement, "SELECT COUNT(*) FROM users"));
+                    assertEquals(1L, scalarLong(statement, """
+                            SELECT COUNT(*)
+                            FROM consultations c JOIN appointments a USING (appointment_id)
+                            JOIN users u ON u.system_id = c.patient_system_id
+                            JOIN dependent_access da ON da.patient_system_id = u.system_id
+                            WHERE u.system_id = 'PAT-50001' AND u.first_name = 'Synthetic'
+                                AND c.patient_system_id = a.patient_system_id AND c.doctor_system_id = a.doctor_system_id
+                                AND da.caregiver_system_id = 'CGV-50001' AND da.can_view_lab_results
+                                AND NOT da.can_manage_billing
+                            """));
+                    assertEquals(50002L, scalarLong(statement, "SELECT nextval('system_id_pat_seq')"));
+                }
+                System.out.printf("Recovery rehearsal archive_bytes=%d dump_ms=%d restore_ms=%d verified_recovery_ms=%d%n",
+                        bytes, dumpMillis, restoreMillis, elapsedMillis(recoveryStarted));
+            } finally {
+                dropDatabase(restored);
+            }
+        } finally {
+            try {
+                postgresCommand("rm", "-f", archive);
+            } finally {
+                dropDatabase(source);
+            }
+        }
+    }
+
     // ==================== HELPERS ====================
+
+    private static void insertClinicalFixture(Statement statement) throws SQLException {
+        statement.execute("""
+                INSERT INTO users (first_name, last_name, system_id, email, role) VALUES
+                    ('Synthetic', 'Patient', 'PAT-50001', 'legacy-patient@example.test', 'PATIENT'),
+                    ('Synthetic', 'Clinician', 'DOC-50001', 'legacy-clinician@example.test', 'DOCTOR'),
+                    ('Synthetic', 'Caregiver', 'CGV-50001', 'legacy-caregiver@example.test', 'CAREGIVER');
+                INSERT INTO patients (system_id) VALUES ('PAT-50001');
+                INSERT INTO doctors (system_id, license_no) VALUES ('DOC-50001', 'SYNTHETIC-LICENCE');
+                INSERT INTO caregivers (system_id) VALUES ('CGV-50001');
+                INSERT INTO appointments (appointment_id, patient_system_id, doctor_system_id, scheduled_at)
+                    VALUES (100, 'PAT-50001', 'DOC-50001', TIMESTAMP '2026-11-18 09:00:00');
+                INSERT INTO consultations (appointment_id, patient_system_id, doctor_system_id)
+                    VALUES (100, 'PAT-50001', 'DOC-50001');
+                """);
+    }
+
+    private String postgresCommand(String... command) throws Exception {
+        var result = postgres.execInContainer(command);
+        assertEquals(0, result.getExitCode(), () -> command[0] + " failed: " + result.getStderr());
+        return result.getStdout();
+    }
+
+    private static long elapsedMillis(long started) {
+        return Duration.ofNanos(System.nanoTime() - started).toMillis();
+    }
+
+    private static String releaseSchemaCheck() throws Exception {
+        Path fromRoot = Path.of("scripts", "check-release-schema.sql");
+        return Files.readString(Files.isRegularFile(fromRoot) ? fromRoot : Path.of("../..").resolve(fromRoot));
+    }
 
     private static Set<String> versions(String locationPattern) throws Exception {
         Set<String> versions = new TreeSet<>();
@@ -176,13 +314,15 @@ public class MigrationPathsTest extends BaseIntegrationTest {
 
     /** Same settings as spring.flyway in application.yml. */
     private MigrateResult migrate(String database, String... locations) {
+        return configuration(database, locations).load().migrate();
+    }
+
+    private FluentConfiguration configuration(String database, String... locations) {
         return Flyway.configure()
                 .dataSource(jdbcUrl(database), postgres.getUsername(), postgres.getPassword())
                 .locations(locations)
                 .baselineOnMigrate(true)
-                .baselineVersion("0")
-                .load()
-                .migrate();
+                .baselineVersion("0");
     }
 
     private String createDatabase(String label) throws Exception {

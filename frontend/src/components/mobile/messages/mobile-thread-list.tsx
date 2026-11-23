@@ -7,6 +7,7 @@ import {
 } from '@/components/web/messages/ui';
 import { initials, shortTime, threadTitle } from '@/lib/communications/format';
 import type { MessagingMode, Thread } from '@/lib/communications/types';
+import { isClosedSupportThread, isSupportThread, supportThreadTitle } from '@/lib/support/format';
 
 interface Props {
   threads:     Thread[];
@@ -99,14 +100,16 @@ function ThreadRow({ thread, mode, mySystemId, archived, onPress, onArchive }: {
   onPress: () => void; onArchive: () => void;
 }) {
   const { accent } = useTheme();
-  const title   = threadTitle(thread, mySystemId);
+  const support = isSupportThread(thread);
+  const title   = support ? supportThreadTitle(thread, mySystemId) : threadTitle(thread, mySystemId);
   const unread  = thread.unreadCount > 0;
   const urgent  = thread.hasUrgentUnread;
   const last    = thread.lastMessage;
   const sender  = last ? (last.senderSystemId === mySystemId ? 'You' : last.senderLabel) : '';
-  const typeLbl = thread.type === 'CARE_TEAM' ? 'Care team' : 'Private';
+  const typeLbl = support ? 'Support' : thread.type === 'CARE_TEAM' ? 'Care team' : 'Private';
   const time    = shortTime(thread.lastMessageAt ?? thread.createdAt);
-  const meta    = `${typeLbl}${mode !== 'PATIENT' ? ` · ${thread.patientName}` : ''}`;
+  const meta    = [typeLbl, !support && mode !== 'PATIENT' ? thread.patientName : null, isClosedSupportThread(thread) ? 'Closed' : null]
+    .filter(Boolean).join(' · ');
   const preview = last ? `${sender}: ${last.preview}` : 'No messages yet';
   const a11y = [
     title, time, meta, urgent ? 'Urgent' : null, preview,

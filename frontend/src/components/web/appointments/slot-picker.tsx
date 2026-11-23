@@ -5,7 +5,7 @@ import {
 } from '@/components/web/ui';
 import { useDoctorSlots } from '@/hooks/use-doctor-slots';
 import { slotTime } from '@/lib/appointments/rules';
-import { CLINIC_ZONE_LABEL, isAfterClinicNow } from '@/lib/time/clinic';
+import { CLINIC_TIME_ZONE, clinicZoneLabel, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 
 export interface SlotPickerProps {
   /** The doctor whose times are offered (DOC-...). Nothing is loaded until it is set. */
@@ -14,6 +14,7 @@ export interface SlotPickerProps {
   date:            string | null | undefined;
   /** Appointment length the times are computed for. */
   durationMinutes: number;
+  timeZone?: string;
   /** The chosen start (`slot.start`, clinic wall clock), or '' when none is chosen. */
   value:           string;
   /** Called with `slot.start`, to be sent unchanged as `scheduledAt`; '' when the choice is no longer bookable. */
@@ -37,7 +38,7 @@ export interface SlotPickerProps {
  * time off are disabled. Times are clinic wall-clock values and are never converted to the device's time zone.
  */
 export function SlotPicker({
-  doctorSystemId, date, durationMinutes, value, onChange, excludeAppointmentId, currentStart, refreshToken,
+  doctorSystemId, date, durationMinutes, timeZone = CLINIC_TIME_ZONE, value, onChange, excludeAppointmentId, currentStart, refreshToken,
   error, label = 'Available times', disabled = false,
 }: SlotPickerProps) {
   const { accent, accentBg, accentText } = useUiTheme();
@@ -45,7 +46,8 @@ export function SlotPicker({
   const errorId = useId();
   const state = useDoctorSlots({ doctorSystemId, date, durationMinutes, excludeAppointmentId });
   const { slots, refetch } = state;
-  const current = (currentStart ?? '').slice(0, 16);
+  const zone = state.data?.timeZone || timeZone;
+  const current = toClinicLocal(currentStart, zone)?.slice(0, 16) ?? '';
 
   // The parent asks for a reload by changing the token; the first value is not a request.
   const seenToken = useRef(refreshToken);
@@ -68,7 +70,7 @@ export function SlotPicker({
   const header = (
     <View style={styles.header}>
       <Text id={labelId} style={styles.label}>{label}</Text>
-      <Text style={styles.zone}>Clinic time ({CLINIC_ZONE_LABEL})</Text>
+      <Text style={styles.zone}>Clinic time ({clinicZoneLabel(zone)})</Text>
     </View>
   );
   const errorRow = message ? (
@@ -111,7 +113,7 @@ export function SlotPicker({
   const offered = slots.map(slot => {
     const isCurrent = !!current && slot.start.slice(0, 16) === current;
     // The server flags past times; the clock is checked again because the list may have been loaded a while ago.
-    const free = slot.available && !isCurrent && isAfterClinicNow(slot.start);
+    const free = slot.available && !isCurrent && isAfterClinicNow(slot.start, zone);
     return { slot, isCurrent, free };
   });
   const anyFree = offered.some(o => o.free);

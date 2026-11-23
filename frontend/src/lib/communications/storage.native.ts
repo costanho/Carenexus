@@ -35,8 +35,9 @@ const RESERVED    = `${NS}.reserved`;           // high-water mark: every id bel
 const LEGACY_BASE = `${NS}.index`;              // pre-slot index: chunks `${LEGACY_BASE}.${i}`, count in `.n`
 // UTF-16 code units per chunk. At most 3 bytes each in UTF-8, so a chunk stays under 2048 bytes.
 const CHUNK_UNITS = 600;
-// Upper bound when probing for chunks of unknown count (a 4000-character message is 7 chunks).
-const MAX_PROBE   = 64;
+// Startup probes only a bounded prefix of values written by older versions. Cleanup reads the legacy tail
+// asynchronously before deleting anything.
+const STARTUP_PROBE_CHUNKS = 64;
 // The old format had no high-water mark; when its index is unreadable, ids are probed until this many misses.
 const LEGACY_MISS_WINDOW = 256;
 const RETRY_MS    = [2_000, 10_000, 60_000];
@@ -98,33 +99,52 @@ function readChunksSync(base: string, count: number): string | null {
   return out;
 }
 
-/** Number of consecutive chunks `${base}.0`, `.1`, … that exist (bounded). */
+/** Reserved before writes and before deletion so a restart can discover large or partly removed values. */
+const chunkCountKey = (base: string) => `${base}.chunks`;
+
+function readChunkCount(base: string): number {
+  const count = Number(SecureStore.getItem(chunkCountKey(base), OPTIONS));
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+/** Chunk count of a written value, or a bounded prefix for an older value without a manifest. */
 function countChunksSync(base: string): number {
+  const recorded = readChunkCount(base);
+  if (recorded) return recorded;
   let n = 0;
-  while (n < MAX_PROBE && SecureStore.getItem(`${base}.${n}`, OPTIONS) != null) n++;
+  while (n < STARTUP_PROBE_CHUNKS && SecureStore.getItem(`${base}.${n}`, OPTIONS) != null) n++;
   return n;
 }
 
-/** Writes `value` as chunks, then removes any chunks past the new end (`previousCount`, or as many as exist). */
-async function writeChunks(base: string, value: string, previousCount = 0): Promise<number> {
+async function findChunkEnd(base: string, knownCount: number): Promise<number> {
+  let n = Math.max(knownCount, readChunkCount(base));
+  while (await SecureStore.getItemAsync(`${base}.${n}`, OPTIONS) != null) n++;
+  return n;
+}
+
+async function removeAndVerify(key: string): Promise<void> {
+  await SecureStore.deleteItemAsync(key, OPTIONS);
+  if (await SecureStore.getItemAsync(key, OPTIONS) != null) throw new Error('chunk still present');
+}
+
+/** Reserves the new extent before writing, then removes chunks left from an older value. */
+async function writeChunks(base: string, value: string): Promise<number> {
   const parts = split(value);
+  const extent = await findChunkEnd(base, parts.length);
+  await SecureStore.setItemAsync(chunkCountKey(base), String(extent), OPTIONS);
   for (let i = 0; i < parts.length; i++) await SecureStore.setItemAsync(`${base}.${i}`, parts[i], OPTIONS);
-  for (let i = parts.length; i < MAX_PROBE; i++) {
-    if (i >= previousCount && SecureStore.getItem(`${base}.${i}`, OPTIONS) == null) break;
-    await SecureStore.deleteItemAsync(`${base}.${i}`, OPTIONS);
-  }
+  for (let i = parts.length; i < extent; i++) await removeAndVerify(`${base}.${i}`);
   return parts.length;
 }
 
-/** Deletes chunks and confirms they are gone (throws if any is still there or cannot be checked). Only chunks
- *  past `count` are probed, so a known count costs one read of a missing key, not a decrypt per chunk. */
+/** Deletes all known chunks, including a legacy tail, before forgetting the count. */
 async function deleteChunks(base: string, count: number): Promise<void> {
-  let n = Math.max(0, count);
-  while (n < MAX_PROBE && SecureStore.getItem(`${base}.${n}`, OPTIONS) != null) n++;
-  for (let i = 0; i < n; i++) await SecureStore.deleteItemAsync(`${base}.${i}`, OPTIONS);
-  for (let i = 0; i < n; i++) {
-    if (SecureStore.getItem(`${base}.${i}`, OPTIONS) != null) throw new Error('chunk still present');
-  }
+  const extent = await findChunkEnd(base, count);
+  if (extent === 0) return;
+  // If the process is killed partway through deleting a legacy value, the next pass still knows its full extent.
+  await SecureStore.setItemAsync(chunkCountKey(base), String(extent), OPTIONS);
+  for (let i = 0; i < extent; i++) await removeAndVerify(`${base}.${i}`);
+  await removeAndVerify(chunkCountKey(base));
 }
 
 // ─── Load ─────────────────────────────────────────────────────────────────────
@@ -357,7 +377,7 @@ async function flush(): Promise<void> {
   while (dirty.size || commitWanted) {
     if (!(await pass())) {
       // Commit again with whatever is still in the trash once the keychain accepts writes.
-      if (trash.size || legacyChunks) commitWanted = true;
+      if (trash.size || legacyChunks || spareChunks) commitWanted = true;
       scheduleRetry();
       return;
     }
@@ -375,12 +395,21 @@ function scheduleRetry(): void {
 function runFlush(): void {
   if (scheduled) return;
   scheduled = true;
-  // Coalesce a burst of writes (typing, sign-out clearing many keys) into one pass.
-  setTimeout(() => {
+  // Android pauses frame-driven timers on backgrounding. A microtask still starts a pass at the end of
+  // this event, after draft handlers have put the last keystrokes in memory.
+  void Promise.resolve().then(() => {
     scheduled = false;
-    const run = (flushing ?? Promise.resolve()).then(flush);
-    flushing = run.finally(() => { if (flushing === run) flushing = null; });
-  }, 0);
+    if (flushing) return;
+    const run = flush();
+    flushing = run;
+    void run.then(() => {
+      flushing = null;
+      if (!retryTimer && (!loaded || dirty.size || commitWanted || touched.size)) runFlush();
+    }, () => {
+      flushing = null;
+      scheduleRetry();
+    });
+  });
 }
 
 function schedule(key: string): void {
@@ -393,7 +422,7 @@ if (load()) { if (commitWanted) runFlush(); }
 else scheduleRetry();
 // A locked device refuses keychain access; finish pending work when the app is back in front.
 AppState.addEventListener('change', (state: string) => {
-  if (state === 'active' && (!loaded || dirty.size || commitWanted || touched.size)) runFlush();
+  if (state !== 'unknown' && (!loaded || dirty.size || commitWanted || touched.size)) runFlush();
 });
 
 const nativeStorage: MessagingStorage = {

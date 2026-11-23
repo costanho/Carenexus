@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -206,7 +207,7 @@ export function PatientMobileConsultationHistory({ onBack }: { onBack?: () => vo
   const router  = useRouter();
   const insets  = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const { consultations: all, loading, error, refetch } = useConsultations();
+  const { consultations: all, loading, error, refetch, hasMore, loadingMore, loadMore } = useConsultations();
   const [filter, setFilter] = useState<FilterKey>('ALL');
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -329,7 +330,7 @@ export function PatientMobileConsultationHistory({ onBack }: { onBack?: () => vo
           <View style={styles.centerState}>
             <Ionicons name="calendar-outline" size={s(48)} color={BORDER} />
             <Text style={[styles.centerText, { fontSize: s(14) }]}>
-              {filter === 'ALL'
+              {hasMore ? 'No matching consultations in loaded results.' : filter === 'ALL'
                 ? 'No consultation records yet. They appear here once your doctor completes a consultation.'
                 : 'No consultations need a follow-up.'}
             </Text>
@@ -337,6 +338,13 @@ export function PatientMobileConsultationHistory({ onBack }: { onBack?: () => vo
         ) : (
           filtered.map(item => <ConsultationCard key={item.consultation_id} item={item} s={s} />)
         )}
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={all.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );

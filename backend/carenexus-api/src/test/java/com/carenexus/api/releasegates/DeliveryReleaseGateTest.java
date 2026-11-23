@@ -170,6 +170,17 @@ class DeliveryReleaseGateTest extends CommittedIntegrationTest {
     }
 
     @Test
+    void bodyUnregisterUsesTheSignedInAccountAndKeepsTheTokenPrivate() throws Exception {
+        Map<String, Object> body = Map.of("token", EXPO_TOKEN);
+        assertEquals(201, doPost(DEVICES, doctor, device("IOS", EXPO_TOKEN)).getResponse().getStatus());
+        assertEquals(404, doPost(DEVICES + "/unregister", patient, body).getResponse().getStatus());
+        assertEquals(doctor.getSystemId(), ownerOf(EXPO_TOKEN));
+        assertEquals(204, doPost(DEVICES + "/unregister", doctor, body).getResponse().getStatus());
+        assertNull(ownerOf(EXPO_TOKEN));
+        assertEquals(404, doPost(DEVICES + "/unregister", doctor, body).getResponse().getStatus());
+    }
+
+    @Test
     void aDeviceFollowsTheAccountSignedInOnIt() throws Exception {
         assertEquals(201, doPost(DEVICES, patient, device("ANDROID", "shared-family-tablet-token")).getResponse().getStatus());
         int deviceId = jdbc.queryForObject("SELECT device_id FROM push_devices WHERE token = ?", Integer.class,
@@ -316,6 +327,12 @@ class DeliveryReleaseGateTest extends CommittedIntegrationTest {
                 "PASSWORD_RESET:17"));
         ids.add(outbound.queueSms("+263771234567", patient.getSystemId(), "delivery-test",
                 Map.of("name", "Thomas"), null));
+        jdbc.update("""
+                INSERT INTO notifications (notification_id, system_id, type, title, message, priority, category,
+                                           is_read, created_at)
+                VALUES (88, ?, 'APPOINTMENT', 'Appointment confirmed', 'Your appointment was booked.', 'NORMAL',
+                        'APPOINTMENT_CHANGE', FALSE, now())
+                """, patient.getSystemId());
         ids.add(outbound.queue(new com.carenexus.api.delivery.OutboundRequest("PUSH", null, patient.getSystemId(),
                 null, null, "Appointment confirmed", "Your appointment was booked. Open CareNexus for the details.",
                 Map.of("actionUrl", "/dashboard/patient?section=my-appointments&id=412"), "N:88:PUSH", 88, null)));

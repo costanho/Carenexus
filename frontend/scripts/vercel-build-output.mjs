@@ -8,9 +8,11 @@
 //
 // The security headers are read from docker/security-headers.inc.template, so nginx and Vercel cannot drift apart.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderWebSecurityHeaders } from './render-web-security-headers.mjs';
+import { writeMobileAssociations } from './write-mobile-associations.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -39,7 +41,7 @@ if (!extra.some((o) => o.startsWith('wss://'))) {
 const connectSrc = [...new Set([apiOrigin, ...extra])].join(' ');
 
 // ---- Security headers from the nginx template --------------------------------------------------------------------
-const template = readFileSync(join(root, 'docker', 'security-headers.inc.template'), 'utf8');
+const template = renderWebSecurityHeaders(dist, join(root, 'docker', 'security-headers.inc.template'));
 const security = {};
 for (const match of template.matchAll(/^add_header\s+(\S+)\s+"([^"]*)"\s+always;\s*$/gm)) {
   security[match[1]] = match[2].replaceAll('${CSP_CONNECT_SRC}', connectSrc);
@@ -54,6 +56,7 @@ cpSync(dist, join(output, 'static'), { recursive: true });
 
 // Copies with plain names, so routes never have to reference "[...]" or "+" in a destination path.
 const staticDir = join(output, 'static');
+writeMobileAssociations(staticDir);
 const callPage = join(staticDir, 'dashboard', 'call', '[appointmentId].html');
 if (!existsSync(callPage)) fail('dashboard/call/[appointmentId].html is missing from the export');
 renameSync(callPage, join(staticDir, 'dashboard', 'call', '_call-room.html'));
@@ -62,15 +65,18 @@ cpSync(existsSync(notFound) ? notFound : join(staticDir, 'index.html'), join(sta
 
 // ---- Routes (mirror of docker/default.conf.template) -------------------------------------------------------------
 const withCache = (value) => ({ ...security, 'Cache-Control': value });
+const associationPath = '^/\\.well-known/(apple-app-site-association|assetlinks\\.json)$';
 const routes = [
   // Headers on every response; `continue` lets the request fall through to the routes below.
   { src: '^/_expo/(.*)$', headers: withCache('public, max-age=31536000, immutable'), continue: true },
   { src: '^/assets/(.*)$', headers: withCache('public, max-age=604800'), continue: true },
+  { src: associationPath, headers: { ...withCache('no-cache'), 'Content-Type': 'application/json' }, continue: true },
   { src: '^/(?!_expo/|assets/)(.*)$', headers: withCache('no-cache'), continue: true },
   // The renamed internal copies are never served under their own names.
   { src: '^/(dashboard/call/_call-room|_404)\\.html$', dest: '/_404.html', status: 404 },
   // Existing files: bundles, assets, exported pages (index.html for /).
   { handle: 'filesystem' },
+  { src: associationPath, dest: '/_404.html', status: 404 },
   // The one dynamic route: /dashboard/call/<appointmentId>.
   { src: '^/dashboard/call/[^/.]+/?$', dest: '/dashboard/call/_call-room.html' },
   // Missing bundles, assets and any other path with a file extension: 404, never the app shell.

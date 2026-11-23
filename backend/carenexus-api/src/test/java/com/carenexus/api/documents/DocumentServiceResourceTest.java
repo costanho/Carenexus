@@ -1,5 +1,6 @@
 package com.carenexus.api.documents;
 
+import com.carenexus.api.common.exception.AuthorizationException;
 import com.carenexus.api.common.ratelimit.RateLimitGuard;
 import com.carenexus.api.common.service.AuditService;
 import com.carenexus.api.common.service.AuthorizationService;
@@ -46,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -187,5 +189,23 @@ class DocumentServiceResourceTest {
         verify(transactionManager, never()).getTransaction(any());
         verify(fileStorage, never()).put(anyString(), anyString(), any(InputStream.class), anyLong());
         verify(auditService, never()).logClinicalAccess(anyString(), anyString(), isNull(), anyString());
+    }
+
+    @Test
+    void uploadDiscardsStoredFileWhenPermissionIsLostDuringScanning() {
+        when(referenceRepository.patientExists(PATIENT)).thenReturn(true);
+        when(fileScanner.scan(any(InputStream.class), anyString(), anyString()))
+                .thenReturn(new ScanResult(true, ScanResult.PDF, null));
+        when(fileStorage.put(anyString(), eq("application/pdf"), any(InputStream.class), anyLong()))
+                .thenAnswer(inv -> new StoredFile(inv.getArgument(0), 10L, "0".repeat(64)));
+        when(documentRepository.saveAndFlush(any(Document.class))).thenReturn(storedDocument());
+        doNothing().doThrow(new AuthorizationException("Permission was revoked"))
+                .when(authorizationService).requirePatientAccess(PATIENT, PatientPermission.MANAGE_DOCUMENTS);
+
+        DocumentService.UploadCommand command = service.prepareUpload(PATIENT, "OTHER", "Scan", null, null, null,
+                DocumentFixtures.pdf("scan.pdf"));
+        assertThrows(AuthorizationException.class, () -> service.upload(command));
+        verify(documentRepository, never()).saveAndFlush(any(Document.class));
+        verify(fileStorage).delete(anyString());
     }
 }

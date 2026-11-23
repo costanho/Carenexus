@@ -267,7 +267,12 @@ public class UserProfileService {
 
         String patient = patientSystemId;
         return idempotencyService.execute(EMERGENCY_CONTACT_SCOPE, idempotencyKey, EmergencyContactResponse.class,
-                () -> insertEmergencyContact(patient, request));
+                () -> insertEmergencyContact(patient, request), stored -> {
+                    if (!patient.equals(stored.getPatientSystemId())) {
+                        throw new ConflictException("This request key was used for a different patient");
+                    }
+                    authorizationService.requirePatientAccess(patient, PatientPermission.MANAGE_PROFILE);
+                });
     }
 
     /**

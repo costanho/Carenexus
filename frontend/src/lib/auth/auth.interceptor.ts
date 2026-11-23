@@ -1,5 +1,6 @@
 import axios, { type AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
-import { emitSessionExpired, emitSignedOut } from './auth.events';
+import type { ApiErrorBody } from '@/lib/api/types';
+import { emitLegalAcceptanceRequired, emitSessionExpired, emitSignedOut } from './auth.events';
 import { clearAuth, getAccessToken, getRefreshToken, saveSessionFlags, saveTokens, saveUser } from './auth.storage';
 import type { AuthResponse } from './auth.types';
 
@@ -70,6 +71,18 @@ api.interceptors.response.use(
   response => response,
   async (error: AxiosError) => {
     const original = error.config as RetriableConfig | undefined;
+    const body = error.response?.data as ApiErrorBody | undefined;
+
+    // Publishing a new version takes effect even when the access token is still valid.
+    if (error.response?.status === 403 && body?.code === 'LEGAL_ACCEPTANCE_REQUIRED') {
+      try {
+        const current = await getAccessToken();
+        if (current && original?.headers.Authorization === `Bearer ${current}`) emitLegalAcceptanceRequired();
+      } catch {
+        // Preserve the server response if local session storage is unavailable.
+      }
+      return Promise.reject(error);
+    }
 
     // Only handle a 401 on a non-auth request that hasn't already been retried.
     if (

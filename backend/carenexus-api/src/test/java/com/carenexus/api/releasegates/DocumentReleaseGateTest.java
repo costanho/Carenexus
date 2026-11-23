@@ -412,6 +412,33 @@ class DocumentReleaseGateTest extends CommittedIntegrationTest {
     }
 
     @Test
+    void completedUploadCannotReplayForAnotherItemOnTheSameRecord() throws Exception {
+        int firstLab = DocumentFixtures.insertLabResult(jdbc, "PAT-00001", "DOC-00001");
+        int secondLab = DocumentFixtures.insertLabResult(jdbc, "PAT-00001", "DOC-00001");
+        String key = clientId();
+        assertStatus(upload(doctor, DocumentFixtures.pdf("a.pdf"), idempotencyKey(key),
+                "patientSystemId", "PAT-00001", "documentType", "LAB_REPORT", "title", "Report",
+                "linkType", "LAB_RESULT", "linkId", String.valueOf(firstLab)), 201, null);
+        assertStatus(upload(doctor, DocumentFixtures.pdf("b.pdf"), idempotencyKey(key),
+                "patientSystemId", "PAT-00001", "documentType", "LAB_REPORT", "title", "Report",
+                "linkType", "LAB_RESULT", "linkId", String.valueOf(secondLab)), 409,
+                "This request key was used for a different linked item");
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM documents", Integer.class));
+    }
+
+    @Test
+    void completedUploadDoesNotReplayAfterTheCaregiverLosesDocumentAccess() throws Exception {
+        grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+        String key = clientId();
+        String[] parts = {"patientSystemId", patient.getSystemId(), "documentType", "OTHER", "title", "Scan"};
+        assertStatus(upload(caregiver, DocumentFixtures.pdf("scan.pdf"), idempotencyKey(key), parts), 201, null);
+
+        grantAccess(caregiver, patient, a -> a.setCanViewRecords(true));
+        assertStatus(upload(caregiver, DocumentFixtures.pdf("scan.pdf"), idempotencyKey(key), parts), 403, NO_MANAGE);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM documents", Integer.class));
+    }
+
+    @Test
     void linkTargetsMustExistForThePatient() throws Exception {
         int ownLab = DocumentFixtures.insertLabResult(jdbc, "PAT-00001", "DOC-00001");
         int otherLab = DocumentFixtures.insertLabResult(jdbc, "PAT-00002", "DOC-00002");

@@ -21,7 +21,7 @@ import {
 import type { AppointmentDto, AppointmentType, CreateAppointmentBody, Facility } from '@/lib/appointments/types';
 import { useDoctorName } from '@/lib/doctors/names';
 import { formatMoney } from '@/lib/format/money';
-import { CLINIC_ZONE_LABEL, clinicToday } from '@/lib/time/clinic';
+import { clinicZoneLabel } from '@/lib/time/clinic';
 import {
   APPOINTMENT_LIMITS, BOOKING_FIELD_MAP, bookingFormSchema, type BookingFormValues, toCreateAppointmentBody,
 } from '@/lib/validation/appointment';
@@ -94,8 +94,9 @@ function BookingFormBody({
   const forSomeoneElse = (patientName ?? '').trim();
   const rulesState = useBookingRules();
   const { rules } = rulesState;
-  const today = clinicToday();
-  const bookable = bookingWindow(rules, today);
+  const bookable = bookingWindow(rules);
+  const today = bookable.firstDay;
+  const schema = useMemo(() => bookingFormSchema(rules.timeZone), [rules.timeZone]);
 
   const defaults = useCallback((): BookingFormValues => ({
     type:            'IN_PERSON',
@@ -112,7 +113,7 @@ function BookingFormBody({
   const {
     control, handleSubmit, setValue, getValues, setError, clearErrors, watch, reset,
     formState: { errors, isSubmitted },
-  } = useForm<BookingFormValues>({ resolver: zodResolver(bookingFormSchema), defaultValues: defaults() });
+  } = useForm<BookingFormValues>({ resolver: zodResolver(schema), defaultValues: defaults() });
 
   const type        = watch('type');
   const doctorId    = watch('doctorSystemId');
@@ -377,6 +378,7 @@ function BookingFormBody({
                 <CalendarPicker
                   value={date}
                   onChange={chooseDate}
+                  timeZone={rules.timeZone}
                   minDate={bookable.firstDay}
                   maxDate={bookable.lastDay}
                   disabledReason={d => dayClosedReason(d, rules, today)}
@@ -389,6 +391,7 @@ function BookingFormBody({
             <View style={[styles.pickerCard, !!(errors.slotStart || slotError) && styles.pickerCardInvalid]}>
               <SlotPicker
                 label="Select Time"
+                timeZone={rules.timeZone}
                 doctorSystemId={doctorId}
                 date={date}
                 durationMinutes={duration}
@@ -500,7 +503,7 @@ function BookingFormBody({
         <InfoRow label="Doctor" value={doctorName} emptyText="Not chosen yet" />
         <InfoRow label="Type" value={APPOINTMENT_TYPE_LABEL[type]} />
         <InfoRow label="Date" value={date ? formatLongDate(date) : ''} emptyText="Not chosen yet" />
-        <InfoRow label="Time" value={slotStart ? `${slotTime(slotStart)} ${CLINIC_ZONE_LABEL}` : ''} emptyText="Not chosen yet" />
+        <InfoRow label="Time" value={slotStart ? `${slotTime(slotStart)} ${clinicZoneLabel(rules.timeZone)}` : ''} emptyText="Not chosen yet" />
         <InfoRow label="Duration" value={`${duration} minutes`} />
         {type === 'IN_PERSON' && facility ? (
           <InfoRow label="Location" value={facility.address ? `${facility.name}, ${facility.address}` : facility.name} />

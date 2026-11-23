@@ -121,6 +121,7 @@ interface State {
   refetch:  () => void;
   /** True when the server has more rows than are loaded. */
   hasMore:  boolean;
+  loadingMore: boolean;
   /** Fetches the next page. */
   loadMore: () => void;
   /** Number of rows on the server for this query. */
@@ -449,9 +450,8 @@ export function useDoctorPatientName(patientSystemId: string | null | undefined)
 const UNPAGED_ROW_CAP = 200;
 
 /**
- * The results the signed-in doctor recorded, newest first, for screens without a "Load more" control (the native
- * doctor screen): loads up to 200 rows from the paged endpoint. Cancelled results are left out by the server.
- * Screens that page and filter use `useDoctorLabResultList`.
+ * The results the signed-in doctor recorded, newest first. Preloads up to 200 rows for the native list
+ * and exposes pagination for the rest. Cancelled results are left out by the server.
  */
 export function useDoctorLabResults(): State {
   const paged = useDoctorLabResultList({}, { pageSize: 100 });
@@ -469,6 +469,7 @@ export function useDoctorLabResults(): State {
     error,
     refetch,
     hasMore,
+    loadingMore,
     loadMore,
     total,
   };

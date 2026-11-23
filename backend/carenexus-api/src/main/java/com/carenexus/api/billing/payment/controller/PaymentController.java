@@ -100,7 +100,8 @@ public class PaymentController {
         }
         rateLimitGuard.check(RATE_BUCKET, authorizationService.currentSystemId());
         IdempotentResult<PaymentResponse> result = idempotencyService.execute(INITIATE_SCOPE, idempotencyKey,
-                PaymentResponse.class, () -> paymentService.initiate(invoiceId, request, idempotencyKey));
+                PaymentResponse.class, () -> paymentService.initiate(invoiceId, request, idempotencyKey),
+                stored -> paymentService.authorizeInitiationReplay(invoiceId, stored));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

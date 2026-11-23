@@ -4,8 +4,7 @@ import java.io.InputStream;
 
 /**
  * Provider seam for upload scanning. Selected by {@code carenexus.storage.scanner}: {@code local} (default: content
- * type detection from the file's first bytes plus the EICAR anti-virus test string) or a real scanner (ClamAV, a
- * cloud scanning service) once an adapter is added to {@code StorageConfig}.
+ * type detection from the file's first bytes plus the EICAR anti-virus test string) or {@code clamav}.
  *
  * Every upload is scanned before it is stored or becomes visible. The caller owns the allow-list: it accepts a
  * file only when {@link ScanResult#clean()} is true and {@link ScanResult#detectedContentType()} is a type it

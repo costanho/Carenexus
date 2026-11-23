@@ -8,6 +8,7 @@ import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -132,8 +133,9 @@ public class CareTeamController {
             // No real system id is this long: let the service refuse it (403 / 404) without storing a key.
             return ResponseEntity.status(HttpStatus.CREATED).body(careTeamService.assign(patientSystemId, request));
         }
-        IdempotentResult<CareTeamMemberResponse> result = idempotencyService.execute(scope, idempotencyKey,
-                CareTeamMemberResponse.class, () -> careTeamService.assign(patientSystemId, request));
+        IdempotentResult<CareTeamMemberResponse> result = idempotencyService.executeForPatient(scope, idempotencyKey,
+                CareTeamMemberResponse.class, () -> careTeamService.assign(patientSystemId, request),
+                CareTeamMemberResponse::getPatientSystemId, PatientPermission.CARE_TEAM);
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

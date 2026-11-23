@@ -35,7 +35,7 @@ public class LocalFileScanner implements FileScanner {
     private static final byte[] PNG_MAGIC = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
     private static final byte[] DICOM_MAGIC = "DICM".getBytes(StandardCharsets.US_ASCII);
     private static final int DICOM_OFFSET = 128;
-    private static final int HEADER_SIZE = DICOM_OFFSET + DICOM_MAGIC.length;
+    static final int HEADER_SIZE = DICOM_OFFSET + DICOM_MAGIC.length;
     private static final int BUFFER_SIZE = 16 * 1024;
 
     /** The 68-byte EICAR test file, for tests of the rejection path. Harmless by design. */
@@ -87,7 +87,7 @@ public class LocalFileScanner implements FileScanner {
         return eicar ? new ScanResult(false, detected, EICAR_REASON) : new ScanResult(true, detected, null);
     }
 
-    private static String detect(byte[] header, int length) {
+    static String detect(byte[] header, int length) {
         if (startsWith(header, length, 0, PDF_MAGIC)) {
             return ScanResult.PDF;
         }

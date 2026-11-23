@@ -3,6 +3,7 @@ import { apiErrorMessage } from '@/lib/api/errors';
 import { getBookingRules, getDoctorSlots } from '@/lib/appointments/api';
 import { DEFAULT_BOOKING_RULES } from '@/lib/appointments/rules';
 import type { BookingRules, DoctorSlot, DoctorSlots } from '@/lib/appointments/types';
+import { isKnownTimeZone } from '@/lib/settings/time-zones';
 import { useResource } from './use-resource';
 
 // Availability for slot pickers: the clinic's booking rules (loaded once and shared) and the bookable start
@@ -54,6 +55,7 @@ export function loadBookingRules(force = false): Promise<BookingRules> {
     .then(data => {
       // Missing fields (an older server) fall back to the defaults rather than to undefined.
       const rules: BookingRules = { ...DEFAULT_BOOKING_RULES, ...(data ?? {}) };
+      if (!isKnownTimeZone(rules.timeZone)) rules.timeZone = DEFAULT_BOOKING_RULES.timeZone;
       rulesLoadedAt = Date.now();
       setRulesSnapshot({ rules, loaded: true, loading: false, error: null });
       return rules;

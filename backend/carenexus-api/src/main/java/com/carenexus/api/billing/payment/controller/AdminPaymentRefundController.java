@@ -7,6 +7,7 @@ import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.exception.ConflictException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -59,7 +60,11 @@ public class AdminPaymentRefundController {
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody RefundPaymentRequest request) {
         IdempotentResult<PaymentResponse> result = idempotencyService.execute(REFUND_SCOPE, idempotencyKey,
-                PaymentResponse.class, () -> refundService.refund(id, request, idempotencyKey));
+                PaymentResponse.class, () -> refundService.refund(id, request, idempotencyKey), stored -> {
+                    if (!id.equals(stored.paymentId())) {
+                        throw new ConflictException("This request key was used for a different payment");
+                    }
+                });
         return ResponseEntity.ok(result.body());
     }
 }

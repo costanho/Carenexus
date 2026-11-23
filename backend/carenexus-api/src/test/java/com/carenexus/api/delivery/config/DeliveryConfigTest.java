@@ -1,5 +1,8 @@
 package com.carenexus.api.delivery.config;
 
+import com.carenexus.api.account.email.config.AccountEmailConfig;
+import com.carenexus.api.account.email.config.AccountEmailProperties;
+import com.carenexus.api.account.password.config.PasswordResetProperties;
 import com.carenexus.api.common.config.EnvironmentInfo;
 import com.carenexus.api.common.config.LocalProviderGuard;
 import com.carenexus.api.delivery.DeliveryException;
@@ -8,6 +11,7 @@ import com.carenexus.api.delivery.email.DisabledEmailSender;
 import com.carenexus.api.delivery.email.EmailMessage;
 import com.carenexus.api.delivery.email.EmailSender;
 import com.carenexus.api.delivery.email.LocalOutboxEmailSender;
+import com.carenexus.api.delivery.email.SmtpEmailSender;
 import com.carenexus.api.delivery.push.DisabledPushSender;
 import com.carenexus.api.delivery.push.LocalOutboxPushSender;
 import com.carenexus.api.delivery.push.PushMessage;
@@ -17,7 +21,9 @@ import com.carenexus.api.delivery.sms.DisabledSmsSender;
 import com.carenexus.api.delivery.sms.LocalOutboxSmsSender;
 import com.carenexus.api.delivery.sms.SmsMessage;
 import com.carenexus.api.delivery.sms.SmsSender;
+import com.carenexus.api.delivery.push.ExpoPushReceipts;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.util.List;
@@ -30,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class DeliveryConfigTest {
 
+    private final ExpoPushReceipts receipts = org.mockito.Mockito.mock(ExpoPushReceipts.class);
     private final DeliveryConfig config = new DeliveryConfig();
 
     private static DeliveryProperties properties(String email, String sms, String push) {
@@ -40,15 +47,18 @@ class DeliveryConfigTest {
         return properties;
     }
 
-    private static LocalProviderGuard guard(String environment, boolean allowLocal, String... profiles) {
+    private DeliveryStartupChecks checks(String environment, String allowedLocalProviders, DeliveryProperties properties,
+                                         AccountEmailProperties accountProperties, String... profiles) {
         MockEnvironment spring = new MockEnvironment();
         spring.setActiveProfiles(profiles);
-        return new LocalProviderGuard(new EnvironmentInfo(spring, environment), allowLocal);
+        EnvironmentInfo info = new EnvironmentInfo(spring, environment);
+        return new DeliveryStartupChecks(new LocalProviderGuard(info, allowedLocalProviders), info, accountProperties,
+                new PasswordResetProperties(45, "https://app.example.test"),
+                config.emailSender(properties), config.smsSender(properties), config.pushSender(properties, receipts));
     }
 
-    private DeliveryStartupChecks checks(LocalProviderGuard guard, DeliveryProperties properties) {
-        return new DeliveryStartupChecks(guard, config.emailSender(properties), config.smsSender(properties),
-                config.pushSender(properties));
+    private DeliveryStartupChecks checks(String environment, DeliveryProperties properties, String... profiles) {
+        return checks(environment, "", properties, new AccountEmailProperties(), profiles);
     }
 
     // ==================== SELECTION ====================
@@ -59,7 +69,7 @@ class DeliveryConfigTest {
 
         EmailSender email = config.emailSender(defaults);
         SmsSender sms = config.smsSender(defaults);
-        PushSender push = config.pushSender(defaults);
+        PushSender push = config.pushSender(defaults, receipts);
 
         assertInstanceOf(LocalOutboxEmailSender.class, email);
         assertInstanceOf(LocalOutboxSmsSender.class, sms);
@@ -77,7 +87,7 @@ class DeliveryConfigTest {
         DeliveryProperties properties = properties(" Disabled ", "local", "DISABLED");
 
         EmailSender email = config.emailSender(properties);
-        PushSender push = config.pushSender(properties);
+        PushSender push = config.pushSender(properties, receipts);
 
         assertInstanceOf(DisabledEmailSender.class, email);
         assertInstanceOf(LocalOutboxSmsSender.class, config.smsSender(properties));
@@ -94,7 +104,7 @@ class DeliveryConfigTest {
 
         assertInstanceOf(LocalOutboxEmailSender.class, config.emailSender(properties));
         assertInstanceOf(LocalOutboxSmsSender.class, config.smsSender(properties));
-        assertInstanceOf(LocalOutboxPushSender.class, config.pushSender(properties));
+        assertInstanceOf(LocalOutboxPushSender.class, config.pushSender(properties, receipts));
     }
 
     @Test
@@ -104,7 +114,21 @@ class DeliveryConfigTest {
         assertTrue(email.getMessage().contains("carenexus.delivery.email.provider"));
         assertTrue(email.getMessage().contains("'ses'"));
         assertThrows(IllegalStateException.class, () -> config.smsSender(properties("local", "twilio", "local")));
-        assertThrows(IllegalStateException.class, () -> config.pushSender(properties("local", "local", "lcoal")));
+        assertThrows(IllegalStateException.class, () -> config.pushSender(properties("local", "local", "lcoal"), receipts));
+    }
+
+    @Test
+    void aConfiguredSmtpRelaySelectsARealSender() {
+        DeliveryProperties settings = smtpProperties();
+        EmailSender sender = config.emailSender(settings);
+
+        assertInstanceOf(SmtpEmailSender.class, sender);
+        assertEquals("smtp", sender.providerName());
+        assertTrue(sender.isConfigured());
+
+        settings.getEmail().getSmtp().setHost("");
+        IllegalStateException incomplete = assertThrows(IllegalStateException.class, () -> config.emailSender(settings));
+        assertTrue(incomplete.getMessage().contains("carenexus.delivery.email.smtp.host"));
     }
 
     // ==================== SENDERS ====================
@@ -167,33 +191,85 @@ class DeliveryConfigTest {
     @Test
     void localSenders_startOnDeveloperProfiles_andOnStaging() {
         DeliveryProperties defaults = new DeliveryProperties();
-        assertDoesNotThrow(() -> checks(guard("development", false, "local"), defaults).check());
-        assertDoesNotThrow(() -> checks(guard("development", false, "test"), defaults).check());
-        assertDoesNotThrow(() -> checks(guard("staging", false), defaults).check(), "staging only warns");
+        assertDoesNotThrow(() -> checks("development", defaults, "local").check());
+        assertDoesNotThrow(() -> checks("development", defaults, "test").check());
+        assertDoesNotThrow(() -> checks("staging", defaults).check(), "staging only warns");
     }
 
     @Test
-    void localSenders_refuseToStartInProduction_unlessExplicitlyAllowed() {
+    void productionRequiresARealEmailSenderEvenWhenAnUnrelatedManualProviderIsApproved() {
         DeliveryProperties defaults = new DeliveryProperties();
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
-                () -> checks(guard("production", false), defaults).check());
+                () -> checks("production", "insurance-claims:manual", defaults, new AccountEmailProperties()).check());
         assertTrue(ex.getMessage().contains("email"));
-        assertTrue(ex.getMessage().contains("carenexus.allow-local-providers"));
-
-        // One local channel is enough to refuse.
-        IllegalStateException sms = assertThrows(IllegalStateException.class,
-                () -> checks(guard("production", false), properties("disabled", "local", "disabled")).check());
-        assertTrue(sms.getMessage().contains("SMS"));
-        IllegalStateException push = assertThrows(IllegalStateException.class,
-                () -> checks(guard("production", false), properties("disabled", "disabled", "local")).check());
-        assertTrue(push.getMessage().contains("push"));
-
-        assertDoesNotThrow(() -> checks(guard("production", true), defaults).check());
     }
 
     @Test
-    void disabledChannels_alwaysStart() {
-        assertDoesNotThrow(() -> checks(guard("production", false), properties("disabled", "disabled", "disabled")).check());
+    void productionCannotDisableEmailDelivery() {
+        DeliveryProperties disabled = properties("disabled", "disabled", "disabled");
+
+        assertDoesNotThrow(() -> checks("staging", disabled).check());
+        assertThrows(IllegalStateException.class, () -> checks("production", disabled).check());
+    }
+
+    @Test
+    void productionRequiresVerifiedEmailSignIn() {
+        DeliveryProperties settings = smtpProperties();
+        AccountEmailProperties accounts = new AccountEmailProperties();
+        assertDoesNotThrow(() -> checks("production", "", settings, accounts).check());
+
+        accounts.setRequireVerifiedEmail(false);
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> checks("production", "", settings, accounts).check());
+        assertTrue(ex.getMessage().contains("AUTH_REQUIRE_VERIFIED_EMAIL"));
+    }
+
+    @Test
+    void productionRequiresAnHttpsOriginForAccountEmailLinks() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(DeliveryConfig.class, DeliveryStartupChecks.class, EnvironmentInfo.class,
+                        LocalProviderGuard.class, AccountEmailConfig.class, PasswordResetProperties.class)
+                .withBean(ExpoPushReceipts.class, () -> receipts)
+                .withPropertyValues(
+                        "carenexus.environment=production",
+                        "carenexus.delivery.email.provider=smtp",
+                        "carenexus.delivery.email.smtp.host=relay.example.test",
+                        "carenexus.delivery.email.smtp.username=account",
+                        "carenexus.delivery.email.smtp.password=test password",
+                        "carenexus.delivery.email.smtp.from=noreply@example.test",
+                        "carenexus.delivery.sms.provider=disabled",
+                        "carenexus.delivery.push.provider=disabled")
+                .run(context -> {
+                    Throwable failure = context.getStartupFailure();
+                    assertNotNull(failure);
+                    assertInstanceOf(IllegalStateException.class, failure.getCause());
+                    assertTrue(failure.getCause().getMessage().contains("CARENEXUS_WEB_BASE_URL"));
+                });
+    }
+
+    @Test
+    void productionKeepsTheIndependentSmsAndPushProviderGuards() {
+        DeliveryProperties settings = smtpProperties();
+        settings.getSms().setProvider("local");
+        IllegalStateException sms = assertThrows(IllegalStateException.class,
+                () -> checks("production", settings).check());
+        assertTrue(sms.getMessage().contains("SMS"));
+
+        settings.getSms().setProvider("disabled");
+        settings.getPush().setProvider("local");
+        IllegalStateException push = assertThrows(IllegalStateException.class,
+                () -> checks("production", settings).check());
+        assertTrue(push.getMessage().contains("push"));
+    }
+
+    private static DeliveryProperties smtpProperties() {
+        DeliveryProperties settings = properties("SMTP", "disabled", "disabled");
+        DeliveryProperties.Smtp smtp = settings.getEmail().getSmtp();
+        smtp.setHost("relay.example.test");
+        smtp.setUsername("account");
+        smtp.setPassword("test password");
+        smtp.setFrom("noreply@example.test");
+        return settings;
     }
 }

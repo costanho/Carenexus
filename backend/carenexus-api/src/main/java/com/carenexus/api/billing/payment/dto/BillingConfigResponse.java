@@ -9,7 +9,7 @@ import java.util.List;
 public record BillingConfigResponse(
         @Schema(description = "Name of the active gateway", example = "local")
         String provider,
-        @Schema(description = "False when the active gateway is the local implementation (no money moves)")
+        @Schema(description = "True when a live gateway is configured for online transactions")
         boolean liveGateway,
         @Schema(description = "Every method the active gateway accepts on initiation, in the fixed order CARD, "
                 + "INSURANCE, CASH, MPESA, BANK_TRANSFER")

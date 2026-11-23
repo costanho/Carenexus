@@ -6,7 +6,7 @@ package com.carenexus.api.common.ratelimit;
  * ip taken from {@code request.getRemoteAddr()} only.
  *
  * The store is selected by {@code carenexus.rate-limit.store}. {@link InMemoryRateLimiter} ({@code memory}) counts per
- * API instance; a shared store (for example Redis) is a drop-in implementation of this interface.
+ * API instance, while {@code redis} coordinates counters across API instances.
  * Application code normally calls {@link RateLimitGuard#check}, which also honours {@code carenexus.rate-limit.enabled}.
  */
 public interface RateLimiter {

@@ -9,7 +9,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Native reads of the tables the claim module does not own ({@code users}, {@code documents}). Every statement
@@ -28,8 +27,8 @@ public class ClaimLookupQueries {
 
     private final NamedParameterJdbcTemplate jdbc;
 
-    /** A usable document: its owner and title. */
-    public record DocumentRow(Integer documentId, String patientSystemId, String title) {
+    /** A usable document and the metadata needed to check and display it. */
+    public record DocumentRow(Integer documentId, String patientSystemId, String title, String documentType) {
     }
 
     /** "First Last" per system id; ids without a user row are absent. */
@@ -47,34 +46,19 @@ public class ClaimLookupQueries {
         return names;
     }
 
-    /**
-     * Number of the given ids that are usable documents of {@code patientSystemId}. The ids are compared as a set,
-     * so the caller passes distinct ids and compares the count with their number.
-     */
-    public int countUsableDocuments(String patientSystemId, Set<Integer> documentIds) {
-        if (documentIds == null || documentIds.isEmpty()) {
-            return 0;
-        }
-        Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM documents WHERE document_id IN (:ids) AND patient_system_id = :patient "
-                        + "AND is_deleted = FALSE AND storage_key IS NOT NULL",
-                new MapSqlParameterSource().addValue("ids", documentIds).addValue("patient", patientSystemId),
-                Integer.class);
-        return count == null ? 0 : count;
-    }
-
     /** The usable documents among the given ids (any patient; the caller matches the owner), by id. */
     public Map<Integer, DocumentRow> usableDocuments(Collection<Integer> documentIds) {
         Map<Integer, DocumentRow> rows = new HashMap<>();
         if (documentIds == null || documentIds.isEmpty()) {
             return rows;
         }
-        jdbc.query("SELECT document_id, patient_system_id, title FROM documents WHERE document_id IN (:ids) "
+        jdbc.query("SELECT document_id, patient_system_id, title, document_type FROM documents WHERE document_id IN (:ids) "
                         + "AND is_deleted = FALSE AND storage_key IS NOT NULL",
                 new MapSqlParameterSource("ids", documentIds),
                 rs -> {
                     int id = rs.getInt("document_id");
-                    rows.put(id, new DocumentRow(id, rs.getString("patient_system_id"), rs.getString("title")));
+                    rows.put(id, new DocumentRow(id, rs.getString("patient_system_id"), rs.getString("title"),
+                            rs.getString("document_type")));
                 });
         return rows;
     }

@@ -254,6 +254,10 @@ class ConsultationReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(201, status(first));
         assertEquals(200, status(replay));
         assertEquals(json(first).path("consultationId").asInt(), json(replay).path("consultationId").asInt());
+        Appointment anotherAppointment = fx.startedAppointment(patient, doctor);
+        MvcResult wrongAppointment = doPostWithHeaders(BASE, doctor,
+                body("appointmentId", anotherAppointment.getAppointmentId()), headers);
+        assertEquals(409, status(wrongAppointment));
         assertEquals(1, consultationRepository.count());
         assertError(doPostWithHeaders(BASE, doctor, request, Map.of("Idempotency-Key", "bad")), 400,
                 "Idempotency-Key must be 8 to 64 characters: letters, digits, '_' or '-'");

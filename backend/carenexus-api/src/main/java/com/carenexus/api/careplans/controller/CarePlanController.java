@@ -12,6 +12,7 @@ import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.dto.ValidationPatterns;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -32,6 +33,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Objects;
 
 /**
  * Care plans. Every rule is enforced in {@link CarePlanService}; identity comes from the access token only.
@@ -79,8 +82,10 @@ public class CarePlanController {
             @Valid @RequestBody CreateCarePlanRequest request,
             @Parameter(description = "Optional, 8 to 64 characters of [A-Za-z0-9_-]; one key per form open")
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey) {
-        IdempotentResult<CarePlanResponse> result = idempotencyService.execute(
-                CREATE_SCOPE, idempotencyKey, CarePlanResponse.class, () -> carePlanService.create(request));
+        IdempotentResult<CarePlanResponse> result = idempotencyService.executeForPatientTarget(
+                CREATE_SCOPE, idempotencyKey, CarePlanResponse.class, () -> carePlanService.create(request),
+                request.patientSystemId(), CarePlanResponse::patientSystemId, PatientPermission.CARE_PLANS,
+                stored -> Objects.equals(request.consultationId(), stored.consultationId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

@@ -4,46 +4,61 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 /**
- * The one startup rule for provider seams (email, SMS, push, storage, scanning, payments, AI, ...). The in-memory
- * rate-limit store is exempt: it is a complete implementation that only counts per instance, see
- * {@code RateLimitConfig}.
- * Each seam's startup check calls {@link #check} with the implementation that configuration selected:
- * <ul>
- *   <li>a real implementation: always fine;</li>
- *   <li>a local/fake implementation on a developer profile (local, docker, test): fine;</li>
- *   <li>a local/fake implementation with {@code carenexus.environment=production}: startup fails, unless
- *       {@code carenexus.allow-local-providers=true} explicitly accepts it;</li>
- *   <li>a local/fake implementation in any other non-developer environment: one WARN line.</li>
- * </ul>
+ * Restricts local providers in production. Only explicitly selected manual workflows, persistent volume
+ * storage and reviewed rule tables can be approved. Test delivery, payment simulation and the test
+ * scanner remain unavailable in production.
  */
 @Component
 @Slf4j
 public class LocalProviderGuard {
 
+    private static final Set<String> APPROVABLE = Set.of(
+            "licence-registry:manual", "insurance-claims:manual", "file-storage:local",
+            "risk-detection:rules", "medication-interactions:rules");
+
     private final EnvironmentInfo environmentInfo;
-    private final boolean allowLocalProviders;
+    private final Set<String> approvals;
 
     public LocalProviderGuard(EnvironmentInfo environmentInfo,
-                              @Value("${carenexus.allow-local-providers:false}") boolean allowLocalProviders) {
+                              @Value("${carenexus.production-provider-approvals:}") String configuredApprovals) {
         this.environmentInfo = environmentInfo;
-        this.allowLocalProviders = allowLocalProviders;
+        this.approvals = Arrays.stream(configuredApprovals.split(","))
+                .map(String::strip)
+                .map(value -> value.toLowerCase(Locale.ROOT))
+                .filter(value -> !value.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
+        if (!APPROVABLE.containsAll(approvals)) {
+            throw new IllegalStateException("CARENEXUS_PRODUCTION_PROVIDER_APPROVALS contains an unsupported entry");
+        }
     }
 
     /**
      * @param seam                  short seam name used in the message, for example "email", "storage", "payments"
      * @param providerName          the selected provider id, for example "local", "memory", "rules"
      * @param isLocalImplementation true when the selected implementation is the local/fake one
-     * @throws IllegalStateException in production when a local implementation is selected and not explicitly allowed
+     * @throws IllegalStateException in production when the selected local implementation lacks approval
      */
     public void check(String seam, String providerName, boolean isLocalImplementation) {
         if (!isLocalImplementation || environmentInfo.isDevProfile()) {
             return;
         }
-        if (environmentInfo.isProduction() && !allowLocalProviders) {
-            throw new IllegalStateException("The " + seam + " provider '" + providerName + "' is a local implementation "
-                    + "and must not run in production. Configure a real provider for " + seam
-                    + ", or set carenexus.allow-local-providers=true (CARENEXUS_ALLOW_LOCAL_PROVIDERS) to accept it.");
+        if (environmentInfo.isProduction()) {
+            String approval = seam.toLowerCase(Locale.ROOT).replace(' ', '-') + ":" + providerName;
+            if (!approvals.contains(approval)) {
+                String guidance = APPROVABLE.contains(approval)
+                        ? " Add " + approval + " to CARENEXUS_PRODUCTION_PROVIDER_APPROVALS after reviewing this workflow."
+                        : " Configure a production provider for this capability.";
+                throw new IllegalStateException("The " + seam + " provider '" + providerName + "' cannot run in production."
+                        + guidance);
+            }
+            log.info("Approved production provider: {} ({})", seam, providerName);
+            return;
         }
         log.warn("The {} provider '{}' is a local implementation (environment: {}). Configure a real provider before launch.",
                 seam, providerName, environmentInfo.environment());

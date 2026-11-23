@@ -4,7 +4,8 @@ import {
   ActivityIndicator, ScrollView, StyleSheet, Text, TextInput,
   TouchableOpacity, View, useWindowDimensions,
 } from 'react-native';
-import { type DoctorPatient, useDoctorPatients } from '@/hooks/use-doctor-patients';
+import { type DoctorPatient, toDoctorPatient, useDoctorPatientSearch } from '@/hooks/use-doctor-patients';
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { MessagePatientButton } from '../../messages/messaging-actions';
 import { ageFromDateOnly } from '@/lib/ui/date-only';
 
@@ -201,14 +202,14 @@ function PatientCard({ patient, s, sh }: { patient: DoctorPatient; s: Scale; sh:
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(10), paddingHorizontal: s(16), paddingVertical: sh(12), borderTopWidth: 1, borderTopColor: BORDER, backgroundColor: BG }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(4) }}>
           <Ionicons name="calendar-number-outline" size={s(13)} color={BLUE} />
-          <Text style={{ fontSize: s(12), fontWeight: '700', color: TEXT }}>{patient.appointment_count}</Text>
-          <Text style={{ fontSize: s(11), color: GRAY }}>visit{patient.appointment_count !== 1 ? 's' : ''}</Text>
+          <Text style={{ fontSize: s(12), fontWeight: '700', color: TEXT }}>{patient.completed_visits}</Text>
+          <Text style={{ fontSize: s(11), color: GRAY }}>visit{patient.completed_visits !== 1 ? 's' : ''}</Text>
         </View>
         <View style={{ width: 1, height: s(14), backgroundColor: BORDER }} />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(4), flex: 1, minWidth: 0 }}>
           <Ionicons name="time-outline" size={s(13)} color={LGRAY} />
           <Text style={{ fontSize: s(11), color: GRAY, flexShrink: 1 }} numberOfLines={1}>
-            Last: <Text style={{ fontWeight: '600', color: TEXT }}>{formatDate(patient.last_appointment_at)}</Text>
+            Last visit <Text style={{ fontWeight: '600', color: TEXT }}>{formatDate(patient.last_visit_at)}</Text>
           </Text>
         </View>
         {!!patient.patient_system_id && (
@@ -227,7 +228,6 @@ function PatientCard({ patient, s, sh }: { patient: DoctorPatient; s: Scale; sh:
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function DoctorMobilePatients() {
-  const { patients, loading, error, refetch } = useDoctorPatients();
   const { width, height } = useWindowDimensions();
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -236,19 +236,10 @@ export default function DoctorMobilePatients() {
   const [healthFilter, setHealthFilter] = useState<HealthFilter>('ALL');
   const [search, setSearch] = useState('');
 
-  const stats = useMemo(() => ({
-    total:    patients.length,
-    stable:   patients.filter(p => p.health_status === 'STABLE').length,
-    monitor:  patients.filter(p => p.health_status === 'MONITOR').length,
-    critical: patients.filter(p => p.health_status === 'CRITICAL').length,
-  }), [patients]);
-
-  const filtered = useMemo(() => (
-    patients
-      .filter(p => healthFilter === 'ALL' || p.health_status === healthFilter)
-      .filter(p => !search || p.full_name.toLowerCase().includes(search.toLowerCase())
-        || p.email?.toLowerCase().includes(search.toLowerCase()))
-  ), [patients, healthFilter, search]);
+  const { items, loading, error, refetch, summary, total, hasMore, loadingMore, loadMore } =
+    useDoctorPatientSearch({ healthStatus: healthFilter, query: search, sort: 'lastVisit' });
+  const filtered = useMemo(() => items.map(toDoctorPatient), [items]);
+  const stats = summary ?? { total: 0, stable: 0, monitor: 0, critical: 0 };
 
   const healthFilters: { key: HealthFilter; label: string; color: string }[] = [
     { key: 'ALL',      label: 'All',      color: BLUE   },
@@ -264,7 +255,7 @@ export default function DoctorMobilePatients() {
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={{ color: WHITE, fontSize: s(20), fontWeight: '700' }} accessibilityRole="header">My Patients</Text>
           <Text style={{ color: '#94A3B8', fontSize: s(12), marginTop: sh(2) }}>
-            {loading && patients.length === 0 ? 'Loading…' : `${patients.length} patient${patients.length !== 1 ? 's' : ''}`}
+            {loading && items.length === 0 ? 'Loading…' : `${stats.total} patient${stats.total !== 1 ? 's' : ''}`}
           </Text>
         </View>
         <TouchableOpacity
@@ -282,7 +273,7 @@ export default function DoctorMobilePatients() {
 
   // ─── Loading / Error ────────────────────────────────────────────────────────
   // Full-screen states only before the first load; a refetch keeps the list and scroll position.
-  if (loading && patients.length === 0) {
+  if (loading && items.length === 0) {
     return (
       <View style={{ flex: 1, backgroundColor: BG }}>
         {header}
@@ -293,7 +284,7 @@ export default function DoctorMobilePatients() {
     );
   }
 
-  if (error && patients.length === 0) {
+  if (error && items.length === 0) {
     return (
       <View style={{ flex: 1, backgroundColor: BG }}>
         {header}
@@ -393,13 +384,9 @@ export default function DoctorMobilePatients() {
           )}
         </View>
 
-        {!!error && (
-          <Text style={{ fontSize: s(12), color: RED, paddingHorizontal: s(16), marginTop: sh(4) }} accessibilityRole="alert">{error}</Text>
-        )}
-
         {/* Result count */}
         <Text style={{ fontSize: s(12), color: GRAY, fontWeight: '500', paddingHorizontal: s(16), marginBottom: sh(2), marginTop: sh(2) }}>
-          {filtered.length} patient{filtered.length !== 1 ? 's' : ''}
+          {total} matching patient{total !== 1 ? 's' : ''}
         </Text>
 
         {/* Patient cards */}
@@ -414,6 +401,14 @@ export default function DoctorMobilePatients() {
             filtered.map(p => <PatientCard key={p.patient_system_id} patient={p} s={s} sh={sh} />)
           )}
         </View>
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={error}
+          refetch={refetch}
+          countsFromLoaded={false}
+        />
       </ScrollView>
     </View>
   );

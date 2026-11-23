@@ -5,6 +5,7 @@ import com.carenexus.api.common.dto.PageResponse;
 import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.core.dto.request.CreateMedicalRecordRequest;
 import com.carenexus.api.core.dto.request.UpdateMedicalRecordRequest;
 import com.carenexus.api.core.dto.response.MedicalRecordResponse;
@@ -28,6 +29,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Medical records. Every access rule is enforced in {@link MedicalRecordService}.
@@ -84,9 +86,11 @@ public class MedicalRecordController {
     public ResponseEntity<MedicalRecordResponse> createRecord(
             @Valid @RequestBody CreateMedicalRecordRequest request,
             @Parameter(hidden = true) @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey) {
-        IdempotentResult<MedicalRecordResponse> result = idempotencyService.execute(
+        IdempotentResult<MedicalRecordResponse> result = idempotencyService.executeForPatientTarget(
                 CREATE_SCOPE, idempotencyKey, MedicalRecordResponse.class,
-                () -> medicalRecordService.createRecord(request));
+                () -> medicalRecordService.createRecord(request),
+                request.getPatientSystemId(), MedicalRecordResponse::getPatientSystemId, PatientPermission.RECORDS,
+                stored -> Objects.equals(request.getConsultationId(), stored.getConsultationId()));
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

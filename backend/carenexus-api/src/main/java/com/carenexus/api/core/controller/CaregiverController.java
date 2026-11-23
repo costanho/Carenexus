@@ -4,6 +4,7 @@ import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.dto.StandardErrors;
 import com.carenexus.api.common.idempotency.IdempotencyService;
 import com.carenexus.api.common.idempotency.IdempotentResult;
+import com.carenexus.api.common.service.PatientPermission;
 import com.carenexus.api.common.service.AuthorizationService;
 import com.carenexus.api.core.dto.request.CreateDependentRequest;
 import com.carenexus.api.core.dto.request.InviteDependentRequest;
@@ -133,8 +134,9 @@ public class CaregiverController {
             @RequestHeader(value = IdempotencyService.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody CreateDependentRequest request) {
         authorizationService.requireRole(AuthorizationService.CAREGIVER);
-        IdempotentResult<CaregiverDependentResponse> result = idempotencyService.execute(CREATE_SCOPE, idempotencyKey,
-                CaregiverDependentResponse.class, () -> caregiverService.createDependent(systemId, request));
+        IdempotentResult<CaregiverDependentResponse> result = idempotencyService.executeForPatient(CREATE_SCOPE, idempotencyKey,
+                CaregiverDependentResponse.class, () -> caregiverService.createDependent(systemId, request),
+                CaregiverDependentResponse::getPatientSystemId, PatientPermission.PROFILE);
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED).body(result.body());
     }
 

@@ -4,6 +4,7 @@ import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.exception.BadRequestException;
 import com.carenexus.api.common.exception.ConflictException;
 import com.carenexus.api.common.service.AuthorizationService;
+import com.carenexus.api.common.service.PatientPermission;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -40,7 +42,8 @@ import java.util.regex.Pattern;
  *   <li>blank key: the action just runs;</li>
  *   <li>first call: the key is claimed (committed at once, so a concurrent repeat can see it), the action runs,
  *       and its JSON response is stored in the same transaction as the action's own writes;</li>
- *   <li>repeat after completion: the stored body is returned with {@code replayed = true}; the action does not run;</li>
+ *   <li>repeat after completion: the optional replay authorization runs before the stored body is returned;
+ *       the write action does not run;</li>
  *   <li>repeat while the first call is still running: {@link ConflictException} with code
  *       {@code IDEMPOTENCY_IN_PROGRESS} (409);</li>
  *   <li>the action throws: the claim is released, so the client can retry with the same key.</li>
@@ -94,6 +97,49 @@ public class IdempotencyService {
      * @throws ConflictException   (code IDEMPOTENCY_IN_PROGRESS) when the same key is still being processed
      */
     public <T> IdempotentResult<T> execute(String scope, String key, Class<T> responseType, Supplier<T> action) {
+        return execute(scope, key, responseType, action, ignored -> {});
+    }
+
+    /** A patient-scoped write must still be authorized when its stored response is replayed. */
+    public <T> IdempotentResult<T> executeForPatient(String scope, String key, Class<T> responseType, Supplier<T> action,
+                                                    Function<T, String> patientId, PatientPermission permission) {
+        return execute(scope, key, responseType, action,
+                stored -> authorizationService.requirePatientAccess(patientId.apply(stored), permission));
+    }
+
+    /** Replays a patient-scoped create only when it still targets the recorded patient and parent resources. */
+    public <T> IdempotentResult<T> executeForPatientTarget(String scope, String key, Class<T> responseType,
+                                                          Supplier<T> action, String requestedPatient,
+                                                          Function<T, String> patientId, PatientPermission permission,
+                                                          Predicate<T> sameParent) {
+        return execute(scope, key, responseType, action, stored -> {
+            String patient = patientId.apply(stored);
+            authorizationService.requirePatientAccess(patient, permission);
+            if (!matchesPatientTarget(requestedPatient, patient) || !sameParent.test(stored)) {
+                throw new ConflictException("This request key was used for a different target");
+            }
+        });
+    }
+
+    public <T> IdempotentResult<T> executeForPatientTarget(String scope, String key, Class<T> responseType,
+                                                          Supplier<T> action, String requestedPatient,
+                                                          Function<T, String> patientId, PatientPermission permission) {
+        return executeForPatientTarget(scope, key, responseType, action, requestedPatient, patientId, permission,
+                ignored -> true);
+    }
+
+    private boolean matchesPatientTarget(String requestedPatient, String storedPatient) {
+        if (requestedPatient == null || requestedPatient.isBlank()) {
+            // The only callers of this overload with an optional patient id default patients to their own account.
+            return AuthorizationService.PATIENT.equals(authorizationService.currentRole())
+                    && authorizationService.currentSystemId().equals(storedPatient);
+        }
+        return requestedPatient.trim().equals(storedPatient);
+    }
+
+    /** For resources whose permissions can change, authorize the stored response again before returning it. */
+    public <T> IdempotentResult<T> execute(String scope, String key, Class<T> responseType, Supplier<T> action,
+                                          Consumer<T> authorizeReplay) {
         if (key == null || key.isBlank()) {
             return new IdempotentResult<>(action.get(), false);
         }
@@ -108,7 +154,7 @@ public class IdempotencyService {
 
         Claim claim = requiresNew.execute(tx -> claim(owner, scope, idemKey));
         if (claim.storedJson() != null) {
-            return new IdempotentResult<>(read(claim.storedJson(), responseType), true);
+            return replay(claim, responseType, authorizeReplay);
         }
 
         // If the caller already runs in a transaction, the stored response rolls back with it: free the key then.
@@ -153,6 +199,11 @@ public class IdempotencyService {
      */
     public <P, T> IdempotentResult<T> execute(String scope, String key, Class<T> responseType, Supplier<P> prepare,
                                               Function<P, T> commit, Consumer<P> discard) {
+        return execute(scope, key, responseType, prepare, commit, discard, ignored -> {});
+    }
+
+    public <P, T> IdempotentResult<T> execute(String scope, String key, Class<T> responseType, Supplier<P> prepare,
+                                              Function<P, T> commit, Consumer<P> discard, Consumer<T> authorizeReplay) {
         if (key == null || key.isBlank()) {
             P prepared = prepare.get();
             try {
@@ -173,7 +224,7 @@ public class IdempotencyService {
 
         Claim claim = requiresNew.execute(tx -> claim(owner, scope, idemKey));
         if (claim.storedJson() != null) {
-            return new IdempotentResult<>(read(claim.storedJson(), responseType), true);
+            return replay(claim, responseType, authorizeReplay);
         }
 
         boolean outerTransaction = TransactionSynchronizationManager.isActualTransactionActive();
@@ -211,6 +262,12 @@ public class IdempotencyService {
             }
             throw failure;
         }
+    }
+
+    private <T> IdempotentResult<T> replay(Claim claim, Class<T> responseType, Consumer<T> authorizeReplay) {
+        T stored = read(claim.storedJson(), responseType);
+        authorizeReplay.accept(stored);
+        return new IdempotentResult<>(stored, true);
     }
 
     /**

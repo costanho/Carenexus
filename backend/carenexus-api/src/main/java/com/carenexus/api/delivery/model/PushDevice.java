@@ -5,6 +5,7 @@ import lombok.*;
 
 import java.time.Instant;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * A push token registered by one of a user's devices (V62). A token belongs to one account at a time; a user keeps
@@ -46,6 +47,9 @@ public class PushDevice {
 
     @Column(name = "created_at", nullable = false, columnDefinition = "timestamptz")
     private Instant createdAt;
+
+    @Column(name = "registration_generation", nullable = false, insertable = false, updatable = false)
+    private UUID registrationGeneration;
 
     @PrePersist
     protected void onCreate() {

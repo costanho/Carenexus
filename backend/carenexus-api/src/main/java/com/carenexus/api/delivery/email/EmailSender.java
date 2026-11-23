@@ -5,8 +5,7 @@ import com.carenexus.api.delivery.SendResult;
 
 /**
  * Provider seam for email. Selected by {@code carenexus.delivery.email.provider}: {@code local} (default),
- * {@code disabled}, or a real provider id ({@code smtp}, {@code ses}) once an adapter is added to
- * {@code DeliveryConfig}. Callers never use a sender directly: they queue through {@code OutboundMessageService}
+ * {@code disabled}, or {@code smtp}. Callers never use a sender directly: they queue through {@code OutboundMessageService}
  * and the outbox worker calls {@link #send}.
  */
 public interface EmailSender {

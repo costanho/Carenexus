@@ -45,3 +45,17 @@ export interface WebKeyEvent {
   stopPropagation: () => void;
   currentTarget: unknown;
 }
+
+export function selectRadioWithKeyboard(
+  event: WebKeyEvent, index: number, count: number, select: (index: number) => void,
+) {
+  let next = index;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % count;
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + count) % count;
+  else if (event.key !== ' ' && event.key !== 'Spacebar') return;
+
+  event.preventDefault();
+  select(next);
+  const current = event.currentTarget as HTMLElement | null;
+  current?.parentElement?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus();
+}
