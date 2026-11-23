@@ -229,7 +229,7 @@ Promote once the evidence and scope meet the approved launch gates. During the c
 ## Roll back or recover forward
 
 1. Record the incident start in UTC, affected versions and capabilities, and the last known-good artifact. Pause further rollout and coordinate writes with the data owner before a data recovery decision.
-2. On the migrated staging database, confirm the prior API starts and supports authentication, booking and data reads with the current schema before approval of an application rollback. Compare migration and API contracts for already installed mobile clients. If the prior application is incompatible with the migrated schema, use a tested forward fix or approve recovery to a consistent database and storage point with a plan for writes after that point.
+2. On the migrated staging database, confirm the prior API starts and supports authentication, booking and data reads with the current schema and the providers that will stay in use. Compare the API contracts for installed mobile clients. If the prior artifact cannot run with the migrated schema or providers, use a tested forward fix or approve recovery to a consistent database and storage point with a plan for writes after that point.
 3. A web-only issue can use the prior compatible web digest or Vercel deployment. For an API or paired rollback, apply the rehearsed order for the versions in the release record. On Fly deploy the known-good digest with its compatible config. On Vercel select the recorded prior deployment and confirm that the project's rollback policy supports it. Then re-run health, scoped roles and validation checks on the restored pair. [Fly deploy reference](https://docs.fly.io/flyctl/cmd/fly_deploy) · [Vercel rollback reference](https://vercel.com/docs/cli/rollback)
 
 ```bash
@@ -252,6 +252,21 @@ For a local synthetic rehearsal, run the migration backup and restore test with 
   ./mvnw -B -ntp '-Dtest=MigrationPathsTest#schemaOnly_restoresSyntheticBackupIntoANewDatabase' test
 )
 ```
+
+### Verify restored document and export files
+
+Use this check for a restored private volume, or for restored objects made available at that path in the isolated rehearsal. Keep the restored data offline while it runs. Point `psql` at the isolated restored database with a read-only credential. Set `RESTORE_RECOVERY_AT` to the approved recovery timestamp in RFC 3339 form, such as `2026-11-23T15:30:00Z`. Set `SCHEDULING_TIME_ZONE` to the clinic time zone in that database and `RESTORED_STORAGE_DIR` to the restored file root.
+
+```bash
+(
+  set -euo pipefail
+  psql -Xq -v ON_ERROR_STOP=1 -v recovery_at="${RESTORE_RECOVERY_AT:?}" \
+    -v clinic_timezone="${SCHEDULING_TIME_ZONE:?}" -f scripts/list-restored-files.sql |
+    python3 scripts/check-restored-files.py "${RESTORED_STORAGE_DIR:?}"
+)
+```
+
+The check verifies the byte counts and SHA-256 values for active and retained soft-deleted documents with managed file keys. It reads each nonempty export that was ready at the recovery point and counts legacy document locators without printing their values. Verify the export backup checksums and check legacy document locations separately. Retain the aggregate result and compare its counts to the expected snapshot inventory. Follow with authorized download tests on the disposable restore.
 
 ## Scrape, alert and triage
 
