@@ -310,41 +310,44 @@ async function apiCaregiver() {
 // =====================================================================================================================
 // Browser
 // =====================================================================================================================
+// A section without a copy marker must identify its main landmark by its accessible name.
 const PAGES = {
   patient: [
     ['dashboard', 'Health Overview'], ['book-appointment', 'Schedule a visit with your healthcare provider'],
-    ['my-appointments', 'Track and manage all your healthcare appointments'], ['consultation-history', 'Your complete clinical record'],
+    ['my-appointments', 'Track and manage all your healthcare appointments'], ['join-consultation', null, 'My Appointments'],
+    ['consultation-history', 'Your complete clinical record'],
     ['prescriptions', 'Your medication history'], ['health-tracking', 'Record your readings and symptoms'],
     ['care-plans', 'The goals and next steps your care team has set out with you'], ['health-alerts', 'Reminders from automated screening'],
     ['medical-records', 'Your complete health record'], ['lab-results', 'Your laboratory test history'],
     ['imaging-results', 'Your radiology and imaging history'], ['documents', 'Files in your health record'],
     ['referrals', 'Referrals your doctors have made'], ['care-team', 'The doctors and other providers looking after you'],
     ['my-proxies', 'Caregivers can message your care team'], ['messages', 'Message your doctors and care team.'],
-    ['notifications', null], ['billing', 'Your invoices, payments'], ['profile-settings', 'Your personal and health information'],
-    ['settings', null], ['help-support', null],
+    ['notifications', null, 'Notifications'], ['billing', 'Your invoices, payments'], ['profile-settings', 'Your personal and health information'],
+    ['settings', null, 'Settings'], ['help-support', null, 'Help & Support'],
   ],
   doctor: [
-    ['schedule', 'Manage your appointments and consultations'], ['availability', 'Set the hours patients can book you in'],
+    ['dashboard', null, 'Dashboard'], ['schedule', 'Manage your appointments and consultations'], ['availability', 'Set the hours patients can book you in'],
     ['consultations', 'Your full consultation history and active sessions'], ['appointments', 'Complete appointment history for your patients'],
     ['patients', 'Patients on your care team, or with an appointment or consultation with you'], ['medical-records', 'All records for patients associated with you'],
-    ['prescriptions', 'Issue prescriptions and manage the ones you have written'], ['labs', 'Laboratory test results for all your patients'],
+    ['documents', null, 'Documents'], ['prescriptions', 'Issue prescriptions and manage the ones you have written'], ['labs', 'Laboratory test results for all your patients'],
     ['imaging', 'Imaging results for all your patients'], ['care-plans', 'Goals, interventions and review dates'],
-    ['referrals', 'Refer patients to specialists'], ['ai-alerts', null], ['billing', 'Invoices for your consultations'],
-    ['messages', 'Conversations with your patients and their caregivers.'], ['notifications', null],
-    ['profile', 'Your professional profile and contact details'], ['settings', null], ['help-support', null],
+    ['referrals', 'Refer patients to specialists'], ['ai-alerts', null, 'Clinical Alerts'], ['billing', 'Invoices for your consultations'],
+    ['messages', 'Conversations with your patients and their caregivers.'], ['notifications', null, 'Notifications'],
+    ['profile', 'Your professional profile and contact details'], ['settings', null, 'Settings'], ['help-support', null, 'Help & Support'],
   ],
   proxy: [
     ['dashboard', 'Loved One Overview'], ['appointments', 'Appointments for your linked patients'], ['medications', 'Prescriptions for your linked patients'],
-    ['care-plans', 'Care plans for the people you care for'], ['notifications', null],
+    ['care-plans', 'Care plans for the people you care for'], ['messages', null, 'Messages'], ['notifications', null, 'Notifications'],
     ['documents-results', 'Lab results, imaging, medical records and consultations'], ['health-summary', 'Health overview for your linked patients'],
     ['health-alerts', 'Reminders from automated screening'], ['billing', 'Invoices, payments and insurance claims'],
     ['profile-settings', 'Patients you have been authorised to manage as proxy'], ['notification-settings', 'Choose how you receive notifications'],
-    ['help-support', null],
+    ['help-support', null, 'Help & Support'],
   ],
   admin: [
     ['dashboard', 'What is waiting for an administrator'], ['users', 'Every CareNexus account.'], ['clinician-queue', 'Check each clinician\'s licence'],
     ['account-requests', 'Data exports, account closures and deletion requests.'], ['corrections', 'Requests from patients and caregivers to correct'],
-    ['messages', 'Conversations people opened from Help & Support.'], ['notifications', null], ['help-support', null],
+    ['billing', null, 'Billing'], ['messages', 'Conversations people opened from Help & Support.'],
+    ['notifications', null, 'Notifications'], ['help-support', null, 'Help & Support'],
     ['audit-log', 'Who did what, and when.'], ['legal', 'The Terms of Service and the Privacy Policy'],
     ['facilities', 'Locations that can be chosen for in-person appointments'], ['system-settings', 'Values the clinic can change without a new deployment.'],
     ['account', 'Your password, sign-in email, two-factor authentication'],
@@ -401,17 +404,33 @@ async function browserRole(browser, role, user, { extra } = {}) {
     await page.waitForURL((u) => u.pathname === home, { timeout: 60_000 });
     check(`sign in${role === 'admin' ? ' with two-factor' : ''} lands on ${home}`, true);
 
-    for (const [key, marker] of PAGES[role]) {
+    for (const [key, marker, landmark] of PAGES[role]) {
       where = key;
       const before = problems.length;
       await page.goto(`${WEB}${home}?section=${key}`, { waitUntil: 'networkidle', timeout: 60_000 });
-      const shown = await (marker ? page.getByText(marker, { exact: false }).first() : page.getByRole('main').first())
-        .waitFor({ timeout: 30_000 }).then(() => true, () => false);
+      const content = marker
+        ? page.getByText(marker, { exact: false }).first()
+        : page.getByRole('main', { name: landmark, exact: true });
+      const shown = await content.waitFor({ timeout: 30_000 }).then(() => true, () => false);
       const fresh = problems.length - before;
       check(`page ${key}`, shown && fresh === 0, `${shown ? 'content shown' : 'content missing'}${fresh ? `, ${fresh} problem(s)` : ''}`);
       if (!shown || fresh) await shot(key);
     }
     if (extra) { where = 'cross'; await extra(page, home); }
+    if (role === 'patient') {
+      where = 'narrow navigation';
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.goto(`${WEB}${home}`, { waitUntil: 'networkidle', timeout: 60_000 });
+      const opener = page.getByRole('button', { name: 'Open menu', exact: true });
+      const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      await opener.click();
+      await drawer.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden', timeout: 5_000 });
+      await page.waitForFunction(element => document.activeElement === element,
+        await opener.elementHandle(), { timeout: 5_000 });
+      check('narrow navigation returns focus after Escape', true);
+    }
   } catch (e) {
     check(`browser ${role} finished (stopped at ${where})`, false, String(e).split('\n')[0].slice(0, 200));
     await shot(`stopped-${where}`);
