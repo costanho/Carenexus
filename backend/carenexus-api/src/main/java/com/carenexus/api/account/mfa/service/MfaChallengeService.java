@@ -24,12 +24,17 @@ import com.carenexus.api.common.spi.LoginStep;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * The MFA step of sign-in. Public endpoints {@code /api/auth/mfa/**} are authenticated by the challenge token that
@@ -42,7 +47,8 @@ import java.util.OptionalLong;
  * </ul>
  * A challenge lives {@code carenexus.auth.mfa-challenge-ttl-seconds} (300 s) and dies after
  * {@link MfaChallenge#MAX_ATTEMPTS} wrong codes. The failed-attempt counter and the failure audit row are committed
- * although the request fails ({@code noRollbackFor}). The session is issued by {@link AuthService#completeLogin},
+ * although the request fails. The audit runs independently after the challenge transaction releases its connection.
+ * The session is issued by {@link AuthService#completeLogin},
  * which re-applies the account-state refusals; its device description comes from the login request (stored on the
  * challenge), the address and user agent from this request.
  */
@@ -67,6 +73,7 @@ public class MfaChallengeService {
     private final AuditService auditService;
     private final RateLimitGuard rateLimitGuard;
     private final Clock clock;
+    private final PlatformTransactionManager transactionManager;
 
     // ==================== LOGIN GATE ====================
 
@@ -109,8 +116,13 @@ public class MfaChallengeService {
     // ==================== VERIFY (MFA on) ====================
 
     /** Second sign-in step with a TOTP code or a recovery code (single use). Returns the session. */
-    @Transactional(noRollbackFor = {MfaErrors.CodeInvalidException.class, MfaErrors.ChallengeInvalidException.class})
+    @Transactional(propagation = Propagation.SUPPORTS,
+            noRollbackFor = {MfaErrors.CodeInvalidException.class, MfaErrors.ChallengeInvalidException.class})
     public AuthResponse verify(MfaVerifyRequest request, String ip, String userAgent) {
+        return withChallengeTransaction(() -> verifyChallenge(request, ip, userAgent));
+    }
+
+    private AuthResponse verifyChallenge(MfaVerifyRequest request, String ip, String userAgent) {
         MfaAccountService.requireCodeOrRecoveryCode(request.getCode(), request.getRecoveryCode());
         MfaChallenge challenge = requireChallenge(request.getChallengeToken(), MfaChallenge.PURPOSE_LOGIN);
         String systemId = challenge.getSystemId();
@@ -166,8 +178,13 @@ public class MfaChallengeService {
      * Proves the new authenticator works, enables MFA (overwriting a pending self-service setup), returns ten recovery
      * codes and issues the session, all in one transaction.
      */
-    @Transactional(noRollbackFor = {MfaErrors.CodeInvalidException.class, MfaErrors.ChallengeInvalidException.class})
+    @Transactional(propagation = Propagation.SUPPORTS,
+            noRollbackFor = {MfaErrors.CodeInvalidException.class, MfaErrors.ChallengeInvalidException.class})
     public MfaSetupConfirmResponse confirmSetup(MfaSetupConfirmRequest request, String ip, String userAgent) {
+        return withChallengeTransaction(() -> confirmSetupChallenge(request, ip, userAgent));
+    }
+
+    private MfaSetupConfirmResponse confirmSetupChallenge(MfaSetupConfirmRequest request, String ip, String userAgent) {
         MfaChallenge challenge = requireChallenge(request.getChallengeToken(), MfaChallenge.PURPOSE_SETUP);
         String systemId = challenge.getSystemId();
         requireEligibleUser(systemId);
@@ -203,6 +220,34 @@ public class MfaChallengeService {
 
     // ==================== HELPERS ====================
 
+    private <T> T withChallengeTransaction(Supplier<T> operation) {
+        AtomicReference<RuntimeException> rejection = new AtomicReference<>();
+        try {
+            T response = new TransactionTemplate(transactionManager).execute(status -> {
+                try {
+                    return operation.get();
+                } catch (FailedAttemptException | MfaErrors.CodeInvalidException | MfaErrors.ChallengeInvalidException e) {
+                    // Complete the attempt update before reporting the rejection to the client.
+                    rejection.set(e);
+                    return null;
+                }
+            });
+            RuntimeException exception = rejection.get();
+            if (exception instanceof FailedAttemptException failed) {
+                throw failed.response;
+            }
+            if (exception != null) {
+                throw exception;
+            }
+            return response;
+        } finally {
+            // The failure audit must survive even when the attempt update fails to commit.
+            if (rejection.get() instanceof FailedAttemptException failed) {
+                auditFailedAttempt(failed.systemId);
+            }
+        }
+    }
+
     /**
      * The live challenge of this token and purpose, locked for the rest of the transaction. 401 M3 when the token is
      * unknown (consumed challenges are deleted), of the other purpose, expired, or already locked.
@@ -236,22 +281,36 @@ public class MfaChallengeService {
     }
 
     /**
-     * Counts a wrong code on the challenge and audits it. Returns the exception to throw: 400 with {@code message}
-     * for attempts 1 to 4, 401 M4 for the attempt that locks the challenge.
+     * Counts a wrong code on the challenge and retains the refusal for auditing after the transaction.
+     * The client receives 400 with {@code message} for attempts 1 to 4, then 401 M4 when the challenge is locked.
      */
-    private RuntimeException failedAttempt(MfaChallenge challenge, String message) {
+    private FailedAttemptException failedAttempt(MfaChallenge challenge, String message) {
         challenge.setAttempts(challenge.getAttempts() + 1);
         challengeRepository.saveAndFlush(challenge);
+        RuntimeException response = challenge.isLocked()
+                ? new MfaErrors.ChallengeInvalidException(MfaErrors.M4_CHALLENGE_LOCKED)
+                : new MfaErrors.CodeInvalidException(message);
+        return new FailedAttemptException(challenge.getSystemId(), response);
+    }
+
+    private void auditFailedAttempt(String systemId) {
         try {
             auditService.logAccountEvent(null, MfaAccountService.AUDIT_FAILURE, MfaAccountService.RESOURCE,
-                    challenge.getSystemId(), "FAILURE");
+                    systemId, "FAILURE");
         } catch (RuntimeException e) {
             log.warn("Could not write {} audit entry: {}", MfaAccountService.AUDIT_FAILURE, e.getClass().getSimpleName());
         }
-        if (challenge.isLocked()) {
-            return new MfaErrors.ChallengeInvalidException(MfaErrors.M4_CHALLENGE_LOCKED);
+    }
+
+    private static final class FailedAttemptException extends RuntimeException {
+        private final String systemId;
+        private final RuntimeException response;
+
+        private FailedAttemptException(String systemId, RuntimeException response) {
+            super(response.getMessage(), response);
+            this.systemId = systemId;
+            this.response = response;
         }
-        return new MfaErrors.CodeInvalidException(message);
     }
 
     private static LoginContext loginContext(MfaChallenge challenge, String ip, String userAgent) {

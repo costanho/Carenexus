@@ -10,11 +10,11 @@ The checkboxes below track release acceptance. See the [implementation status](i
 
 Use the [release and recovery runbook](docs/operations/release-runbook.md) to record rollout, recovery, monitoring and pilot evidence. The [Fly staging and follow-up verification](implementation.md#fly-staging-and-follow-up-verification) records the hosted results and current fixes. The [25 November verification pass](implementation.md#25-november-2026-verification) and [recovery evidence](implementation.md#continued-verification-from-f81a745) cover the earlier rehearsals.
 
-### Work in progress
+### Current engineering tasks
 
 - [x] L11, L13 · Add a read-only web and API smoke check and stop test-account creation when public preflight fails. Run it against Fly staging.
 - [x] L16 · Preserve first-step login denial audits with one free database connection. Rehearse concurrent denials across two local production-mode replicas.
-- [ ] L16 · Fix and verify second-step MFA failures under database connection pressure.
+- [x] L16 · Preserve second-step MFA attempt counts, lockout and independent audits with one free database connection.
 - [ ] L16 · Rehearse the full workload on the planned production topology, including successful-login alerts.
 - [x] L18 · Keep the website notification panel within a short viewport and verify wheel scrolling, Tab and Escape across Chrome, Firefox and WebKit.
 - [ ] L18 · Repeat the browser checks on the deployed candidate and record a manual screen-reader walkthrough.
