@@ -8,7 +8,7 @@
 
 The checkboxes below track release acceptance. See the [implementation status](implementation.md#launch-implementation-progress) for code and tests already completed and the production evidence remaining.
 
-Use the [release and recovery runbook](docs/operations/release-runbook.md) to record rollout, recovery, monitoring and pilot evidence. See the [production hardening pass](implementation.md#production-hardening-and-hosted-acceptance) and [continued verification](implementation.md#continued-verification-from-f81a745) for the latest evidence and remaining environment checks.
+Use the [release and recovery runbook](docs/operations/release-runbook.md) to record rollout, recovery, monitoring and pilot evidence. The [25 November verification pass](implementation.md#25-november-2026-verification) records the latest results. The [production hardening](implementation.md#production-hardening-and-hosted-acceptance) and [recovery evidence](implementation.md#continued-verification-from-f81a745) cover the earlier rehearsals.
 
 ## P0 Release baseline and scope
 

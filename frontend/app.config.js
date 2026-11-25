@@ -1,3 +1,5 @@
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
 const accountPaths = require('./config/mobile-account-paths.json');
 
 function required(name, input, pattern) {
@@ -21,7 +23,24 @@ function httpsOrigin(name, value) {
   return url;
 }
 
-module.exports = ({ config }) => {
+function androidGoogleServicesFile(projectRoot, androidPackage) {
+  const file = process.env.CARENEXUS_ANDROID_GOOGLE_SERVICES_FILE?.trim();
+  if (!file) return undefined;
+
+  let services;
+  try {
+    services = JSON.parse(readFileSync(resolve(projectRoot, file), 'utf8'));
+  } catch {
+    throw new Error('CARENEXUS_ANDROID_GOOGLE_SERVICES_FILE must point to readable Firebase Android configuration JSON.');
+  }
+  if (!Array.isArray(services?.client) || !services.client.some(client =>
+    client?.client_info?.android_client_info?.package_name === androidPackage)) {
+    throw new Error('The Firebase Android configuration must contain a client whose application ID matches CARENEXUS_ANDROID_PACKAGE.');
+  }
+  return file;
+}
+
+module.exports = ({ config, projectRoot }) => {
   const environment = process.env.CARENEXUS_MOBILE_ENVIRONMENT || 'development';
   if (environment === 'development') return config;
   if (environment !== 'staging' && environment !== 'production') {
@@ -41,7 +60,7 @@ module.exports = ({ config }) => {
   const projectId = projectIdInput && required('CARENEXUS_EAS_PROJECT_ID', projectIdInput,
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
   const staging = environment === 'staging';
-  const googleServicesFile = process.env.CARENEXUS_ANDROID_GOOGLE_SERVICES_FILE?.trim();
+  const googleServicesFile = androidGoogleServicesFile(projectRoot, androidPackage);
 
   return {
     ...config,

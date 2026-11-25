@@ -366,6 +366,32 @@ test('public registration role selection supports keyboard navigation and presse
   }
 });
 
+test('the narrow navigation drawer restores focus after it was opened with a pointer', async ({ browser }) => {
+  const { context, page } = await newUserPage(browser, THOMAS, { viewport: { width: 320, height: 720 } });
+  try {
+    const opener = page.getByRole('button', { name: 'Open menu' });
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await opener.click();
+    await expect(drawer).toBeVisible();
+    await expect.poll(() => drawer.evaluate(el => el.contains(document.activeElement))).toBe(true);
+
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
+    await expect(opener).toBeFocused();
+
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+    await page.keyboard.press('Shift+Tab');
+    await expect.poll(() => drawer.evaluate(el => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
 test.describe('accessibility', () => {
   let api: Clients;
   const pages: UserPage[] = [];

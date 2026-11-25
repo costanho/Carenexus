@@ -48,6 +48,7 @@ const skip = (name, why) => { results.push({ section, name, ok: false, skipped: 
 async function call(method, path, { body, token } = {}) {
   const res = await fetch(API + path, {
     method,
+    redirect: 'error',
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), Origin: WEB },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(30_000),
@@ -123,15 +124,15 @@ async function apiPublic() {
   let r = await call('GET', '/actuator/health');
   check('health is UP', r.status === 200 && r.json?.status === 'UP', `${r.status} ${r.json?.status ?? ''}`.trim());
   const preflight = (origin) => fetch(`${API}/api/auth/login`, {
-    method: 'OPTIONS', signal: AbortSignal.timeout(30_000),
+    method: 'OPTIONS', redirect: 'error', signal: AbortSignal.timeout(30_000),
     headers: { Origin: origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' },
   });
   let p = await preflight(WEB);
-  check('CORS allows the web origin', p.headers.get('access-control-allow-origin') === WEB, `${p.status}`);
+  check('CORS allows the web origin', p.ok && p.headers.get('access-control-allow-origin') === WEB, `${p.status}`);
   p = await preflight('https://not-carenexus.example');
   check('CORS refuses another origin', !p.headers.get('access-control-allow-origin'), `${p.status}`);
   r = await call('GET', '/v3/api-docs');
-  check('API docs are not public', r.status !== 200, `${r.status}`);
+  check('API docs are absent or access is denied', [401, 403, 404].includes(r.status), `${r.status}`);
   r = await call('GET', '/api/users/me');
   check('anonymous request is refused', r.status === 401, `${r.status}`);
   r = await call('GET', '/api/legal/current');
@@ -453,6 +454,9 @@ async function cleanUp() {
 let rolesReady = false;
 try {
   await apiPublic();
+  if (results.some(({ ok }) => !ok)) {
+    throw new Error('Public preflight failed. Synthetic account and browser flows were skipped.');
+  }
   await apiPatient();
   rolesReady = await apiAdminAndDoctor();
   if (rolesReady) {

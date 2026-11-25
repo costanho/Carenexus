@@ -208,10 +208,12 @@ class AuthSessionIntegrationTest extends CommittedIntegrationTest {
         assertEquals(200, rotatedResult.getResponse().getStatus(), rotatedResult.getResponse().getContentAsString());
         JsonNode rotatedBody = json(rotatedResult);
         Session rotated = toSession(rotatedBody);
+        assertFalse(rotated.accessToken().isBlank(), "refresh includes an access token");
         assertNotEquals(first.refreshToken(), rotated.refreshToken());
         assertEquals(first.sessionId(), rotated.sessionId());
         assertEquals(900, rotatedBody.path("tokens").path("expiresIn").asLong());
         assertEquals("PAT-00001", rotatedBody.path("user").path("system_id").asText());
+        assertEquals("patient", rotatedBody.path("user").path("role").asText());
         assertTrue(rotatedBody.get("flags").isObject());
         assertTrue(rotatedBody.get("message").isNull());
         assertTrue(rotatedBody.get("challenge").isNull());

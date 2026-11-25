@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.MvcResult;
 
 import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -121,37 +120,6 @@ public class AuthControllerIntegrationTest extends BaseIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    public void testRefreshToken_Success() throws Exception {
-        // First login to get refresh token
-        LoginRequest loginRequest = LoginRequest.builder()
-                .email("linda@example.com")
-                .password("password123")
-                .deviceType("iOS")
-                .deviceInfo("iPhone 14")
-                .build();
-
-        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(loginRequest)))
-                .andExpect(status().isOk())
-                .andReturn();
-
-        String responseBody = loginResult.getResponse().getContentAsString();
-        String refreshToken = objectMapper.readTree(responseBody).get("tokens").get("refreshToken").asText();
-
-        // Now test refresh
-        String refreshRequestBody = objectMapper.writeValueAsString(
-                java.util.Map.of("refreshToken", refreshToken));
-
-        mockMvc.perform(post("/api/auth/refresh")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(refreshRequestBody))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.tokens.accessToken", notNullValue()))
-                .andExpect(jsonPath("$.user.role", notNullValue()));
     }
 
     @Test

@@ -46,8 +46,10 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -62,6 +64,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -130,6 +133,7 @@ public class AuthService {
     private final UserContext userContext;
     private final ObjectProvider<LoginGate> loginGates;
     private final ObjectProvider<SessionFlagContributor> sessionFlagContributors;
+    private final PlatformTransactionManager transactionManager;
 
     /** Valid hash of a random value, compared against for unknown emails so timing does not reveal registered emails. */
     private String dummyPasswordHash;
@@ -560,20 +564,44 @@ public class AuthService {
      * still the newest of its session belongs to a session that was ended on purpose (sign-out, a revoked session)
      * and is simply refused, so ending one session never ends the others.
      *
-     * Failures are audited (TOKEN_REFRESH, or TOKEN_REUSE); a successful refresh is not. noRollbackFor keeps the
-     * revocations when the 401 is thrown.
+     * Commit token changes before writing the independent failure audit so the audit can reuse a pool slot.
+     * Successful refreshes do not write an audit row.
      */
-    @Transactional(noRollbackFor = AuthenticationException.class)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AuthResponse refreshToken(TokenRefreshRequest request) {
         String raw = request == null ? null : request.getRefreshToken();
         if (raw == null || raw.isBlank()) {
             throw new BadCredentialsException("Refresh token is required");
         }
 
-        Optional<RefreshToken> stored = refreshTokenRepository.findByTokenHashForUpdate(sha256Hex(raw.trim()));
+        // Keep the refusal even if the token transaction fails to commit, so the independent audit can still run.
+        AtomicReference<AuthenticationException> rejection = new AtomicReference<>();
+        try {
+            AuthResponse response = new TransactionTemplate(transactionManager).execute(status -> {
+                try {
+                    return rotateRefreshToken(raw.trim());
+                } catch (AuthenticationException exception) {
+                    // Returning normally lets revocations commit before the refusal leaves this method.
+                    rejection.set(exception);
+                    return null;
+                }
+            });
+            AuthenticationException exception = rejection.get();
+            if (exception != null) {
+                throw exception;
+            }
+            return response;
+        } finally {
+            if (rejection.get() instanceof RefreshDeniedException denial) {
+                auditSecurityFailure(denial.action, denial.targetSystemId);
+            }
+        }
+    }
+
+    private AuthResponse rotateRefreshToken(String raw) {
+        Optional<RefreshToken> stored = refreshTokenRepository.findByTokenHashForUpdate(sha256Hex(raw));
         if (stored.isEmpty()) {
-            auditSecurityFailure("TOKEN_REFRESH", null);
-            throw new BadCredentialsException("Invalid refresh token");
+            throw new RefreshDeniedException("Invalid refresh token", "TOKEN_REFRESH", null);
         }
         RefreshToken refreshToken = stored.get();
         String systemId = refreshToken.getSystemId();
@@ -584,24 +612,21 @@ public class AuthService {
             if (rotated) {
                 log.warn("Refresh token reuse detected for {}; revoking all refresh tokens", systemId);
                 revokeAllForUser(systemId);
-                auditSecurityFailure("TOKEN_REUSE", systemId);
-                throw new BadCredentialsException("Refresh token reuse detected. Please sign in again.");
+                throw new RefreshDeniedException("Refresh token reuse detected. Please sign in again.",
+                        "TOKEN_REUSE", systemId);
             }
-            auditSecurityFailure("TOKEN_REFRESH", systemId);
-            throw new BadCredentialsException("Invalid refresh token");
+            throw new RefreshDeniedException("Invalid refresh token", "TOKEN_REFRESH", systemId);
         }
 
         if (refreshToken.getExpiresAt().isBefore(LocalDateTime.now())) {
             revoke(refreshToken);
-            auditSecurityFailure("TOKEN_REFRESH", systemId);
-            throw new BadCredentialsException("Refresh token has expired");
+            throw new RefreshDeniedException("Refresh token has expired", "TOKEN_REFRESH", systemId);
         }
 
         Optional<User> found = userRepository.findBySystemId(systemId);
         if (found.isEmpty() || !Boolean.TRUE.equals(found.get().getIsActive()) || found.get().getClosedAt() != null) {
             revokeAllForUser(systemId);
-            auditSecurityFailure("TOKEN_REFRESH", systemId);
-            throw new BadCredentialsException("User account is inactive");
+            throw new RefreshDeniedException("User account is inactive", "TOKEN_REFRESH", systemId);
         }
         User user = found.get();
 
@@ -612,6 +637,17 @@ public class AuthService {
         String accessToken = jwtUtil.generateToken(user.getUserId(), user.getSystemId(), user.getEmail(), user.getRole());
 
         return buildSessionResponse(user, accessToken, newRawRefreshToken, refreshToken.getSessionId());
+    }
+
+    private static final class RefreshDeniedException extends BadCredentialsException {
+        private final String action;
+        private final String targetSystemId;
+
+        private RefreshDeniedException(String message, String action, String targetSystemId) {
+            super(message);
+            this.action = action;
+            this.targetSystemId = targetSystemId;
+        }
     }
 
     // ==================== SIGN-OUT AND SESSION REVOCATION ====================

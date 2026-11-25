@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView } from 'react-native';
+import {
+  Platform, useWindowDimensions, type GestureResponderEvent, type NativeScrollEvent, type NativeSyntheticEvent,
+  type ScrollView,
+} from 'react-native';
 import { type CurrentUser, useCurrentUser } from '@/hooks/use-current-user';
 import { useUnreadCounts } from '@/hooks/use-notifications';
 import type { SectionNav } from '@/hooks/use-section-nav';
@@ -26,7 +29,7 @@ export interface ShellLayout {
   isCollapsed: boolean;
   isLarge: boolean;
   drawerOpen: boolean;
-  openDrawer: () => void;
+  openDrawer: (event?: GestureResponderEvent) => void;
   closeDrawer: () => void;
 }
 
@@ -34,7 +37,14 @@ export function useShellLayout(): ShellLayout {
   const { width } = useWindowDimensions();
   const isSmall = width < PHONE_MAX;
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const openDrawer  = useCallback(() => setDrawerOpen(true), []);
+  const openDrawer = useCallback((event?: GestureResponderEvent) => {
+    if (Platform.OS === 'web') {
+      // Pointer activation may leave focus on the page. Set the drawer's return target before it opens.
+      const opener = event?.currentTarget as unknown as HTMLElement | undefined;
+      opener?.focus?.();
+    }
+    setDrawerOpen(true);
+  }, []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
   // Wider than a phone the drawer is not shown; close it so it does not pop open again on the way back.
   useEffect(() => { if (!isSmall) setDrawerOpen(false); }, [isSmall]);
