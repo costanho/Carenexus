@@ -9,17 +9,28 @@ function fixture({ provider = 'expo', permission = true } = {}) {
   const events = [];
   const values = new Map();
   let user = 'PAT-00001';
+  let granted = false;
+  let channelImportance = 3;
+  let permissionReadFails = false;
   const dependencies = {
     'expo-constants': { __esModule: true, default: { expoConfig: { extra: { eas: { projectId: 'c89c207e-e254-442e-9af1-fdf797415040' } } } }, ExecutionEnvironment: { StoreClient: 'storeClient' } },
     'expo-device': { isDevice: true },
     'expo-notifications': {
-      AndroidImportance: { DEFAULT: 3 },
+      AndroidImportance: { NONE: 0, DEFAULT: 3 },
       IosAuthorizationStatus: { PROVISIONAL: 3 },
       setNotificationChannelAsync: async () => events.push('channel'),
-      getPermissionsAsync: async () => ({ granted: false, canAskAgain: true }),
+      getNotificationChannelAsync: async (id) => {
+        assert.equal(id, 'updates');
+        return { importance: channelImportance };
+      },
+      getPermissionsAsync: async () => {
+        if (permissionReadFails) throw new Error('Synthetic permission read failure');
+        return { granted, canAskAgain: true };
+      },
       requestPermissionsAsync: async () => {
         events.push('prompt');
-        return { granted: permission };
+        granted = permission;
+        return { granted };
       },
       getExpoPushTokenAsync: async () => {
         events.push('token');
@@ -58,7 +69,14 @@ function fixture({ provider = 'expo', permission = true } = {}) {
     if (!Object.hasOwn(dependencies, name)) throw new Error('Unexpected module ' + name);
     return dependencies[name];
   }, exports);
-  return { push: exports, events, switchAccount: next => { user = next; } };
+  return {
+    push: exports,
+    events,
+    switchAccount: next => { user = next; },
+    setPermission: next => { granted = next; },
+    setChannelImportance: next => { channelImportance = next; },
+    failPermissionRead: () => { permissionReadFails = true; },
+  };
 }
 
 test('checking push status is silent and opt-in registers only after approval', async () => {
@@ -80,6 +98,43 @@ test('unavailable provider and denied permission prevent registration', async ()
   const denied = fixture({ permission: false });
   await assert.rejects(denied.push.enableDevicePush(), /notification permission/i);
   assert.deepEqual(denied.events, ['channel', 'prompt']);
+});
+
+test('status reflects system permission changes without prompting or re-registering', async () => {
+  const { push, events, setPermission } = fixture();
+  await push.enableDevicePush();
+  assert.equal(await push.devicePushStatus(), 'enabled');
+
+  setPermission(false);
+  assert.equal(await push.devicePushStatus(), 'blocked');
+  setPermission(true);
+  assert.equal(await push.devicePushStatus(), 'enabled');
+  assert.deepEqual(events, ['channel', 'prompt', 'token', 'register']);
+
+  setPermission(false);
+  await push.disableDevicePush();
+  assert.equal(events.at(-1), 'unregister');
+  assert.equal(await push.devicePushStatus(), 'disabled');
+});
+
+test('Android reports a blocked updates channel even when app permission is granted', async () => {
+  const { push, events, setChannelImportance } = fixture();
+  await push.enableDevicePush();
+  setChannelImportance(0);
+  assert.equal(await push.devicePushStatus(), 'blocked');
+  setChannelImportance(3);
+  assert.equal(await push.devicePushStatus(), 'enabled');
+  assert.deepEqual(events, ['channel', 'prompt', 'token', 'register']);
+});
+
+test('a failed permission read preserves the ability to unregister', async () => {
+  const { push, events, failPermissionRead } = fixture();
+  await push.enableDevicePush();
+  failPermissionRead();
+  assert.equal(await push.devicePushStatus(), 'unavailable');
+  await push.disableDevicePush();
+  assert.equal(events.at(-1), 'unregister');
+  assert.equal(await push.devicePushStatus(), 'disabled');
 });
 
 test('sign-out cleanup cannot remove another account registration', async () => {

@@ -25,6 +25,7 @@ import com.carenexus.api.common.exception.ConflictException;
 import com.carenexus.api.common.exception.ResourceNotFoundException;
 import com.carenexus.api.common.service.AuditService;
 import com.carenexus.api.common.spi.LoginContext;
+import com.carenexus.api.common.spi.LoginDeniedException;
 import com.carenexus.api.common.spi.LoginGate;
 import com.carenexus.api.common.spi.LoginStep;
 import com.carenexus.api.common.spi.SessionFlagContributor;
@@ -376,10 +377,9 @@ public class AuthService {
      * {@link LoginGate} beans in order (the first challenge ends the login without tokens), then
      * {@link #completeLogin}.
      *
-     * Failure paths only write audit rows; noRollbackFor keeps them from being rolled back with the thrown
-     * exception even if AuditService joins this transaction.
+     * Failed-login audits run independently after sign-in releases its connection.
      */
-    @Transactional(noRollbackFor = RuntimeException.class)
+    @Transactional(propagation = Propagation.SUPPORTS, noRollbackFor = RuntimeException.class)
     public AuthResponse login(LoginRequest request, String ipAddress, String userAgent) {
         String email = normalizeEmail(request == null ? null : request.getEmail());
         String password = request == null ? null : request.getPassword();
@@ -396,23 +396,50 @@ public class AuthService {
             throw e;
         }
 
+        LoginContext context = new LoginContext(ipAddress, userAgent, request.getDeviceType(), request.getDeviceInfo());
+        AtomicReference<RuntimeException> rejection = new AtomicReference<>();
+        try {
+            AuthResponse response = new TransactionTemplate(transactionManager).execute(status -> {
+                try {
+                    return signIn(email, password, context);
+                } catch (RuntimeException exception) {
+                    // Preserve login's existing commit policy for runtime exceptions.
+                    rejection.set(exception);
+                    return null;
+                }
+            });
+            RuntimeException exception = rejection.get();
+            if (exception instanceof LoginDeniedException denial) {
+                throw denial.getRejection();
+            }
+            if (exception != null) {
+                throw exception;
+            }
+            return response;
+        } finally {
+            if (rejection.get() instanceof LoginDeniedException denial) {
+                auditFailedLogin(email, ipAddress, userAgent, denial.getAuditReason());
+            }
+        }
+    }
+
+    private AuthResponse signIn(String email, String password, LoginContext context) {
         Optional<User> found = findUserByEmail(email);
         if (found.isEmpty() || found.get().getPasswordHash() == null) {
             // Spend the same bcrypt time as a real check so response timing does not reveal registered emails
             passwordEncoder.matches(password, dummyPasswordHash);
-            throw failLogin(email, ipAddress, userAgent, found.isEmpty() ? "Unknown account" : "Account has no password");
+            throw failLogin(email, context.ip(), found.isEmpty() ? "Unknown account" : "Account has no password");
         }
         User user = found.get();
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {
-            throw failLogin(email, ipAddress, userAgent, "Invalid password");
+            throw failLogin(email, context.ip(), "Invalid password");
         }
 
         // The password is right: forget the attempts counted for this email.
-        loginAttemptThrottle.recordSuccess(email, ipAddress);
+        loginAttemptThrottle.recordSuccess(email, context.ip());
 
-        LoginContext context = new LoginContext(ipAddress, userAgent, request.getDeviceType(), request.getDeviceInfo());
         // Only now, after the password was verified, so the answer never reveals whether an email is registered.
-        requireUsableAccount(user, context);
+        requireUsableAccount(user);
 
         for (LoginGate gate : loginGates.orderedStream().toList()) {
             LoginStep step = gate.afterPasswordVerified(user, context);
@@ -445,7 +472,12 @@ public class AuthService {
         LoginContext context = ctx != null ? ctx : new LoginContext(null, null, null, null);
         User user = (systemId == null ? Optional.<User>empty() : userRepository.findBySystemId(systemId))
                 .orElseThrow(InvalidCredentialsException::new);
-        requireUsableAccount(user, context);
+        try {
+            requireUsableAccount(user);
+        } catch (LoginDeniedException denial) {
+            auditFailedLogin(user.getEmail(), context.ip(), context.userAgent(), denial.getAuditReason());
+            throw denial.getRejection();
+        }
         return issueSession(user, context);
     }
 
@@ -468,10 +500,10 @@ public class AuthService {
      * Account-state refusals, first match wins: closed, clinician pending, clinician rejected, inactive.
      * Each refusal is audited as a failed login (reason only, never the email).
      */
-    private void requireUsableAccount(User user, LoginContext context) {
+    private void requireUsableAccount(User user) {
         if (user.getClosedAt() != null) {
-            auditFailedLogin(user.getEmail(), context.ip(), context.userAgent(), "Account closed");
-            throw new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_CLOSED, ACCOUNT_CLOSED_MESSAGE);
+            throw new LoginDeniedException("Account closed",
+                    new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_CLOSED, ACCOUNT_CLOSED_MESSAGE));
         }
         if ("DOCTOR".equals(user.getRole())) {
             // A doctor without a doctors row was never verified either.
@@ -479,19 +511,18 @@ public class AuthService {
                     .map(Doctor::getVerificationStatus)
                     .orElse(Doctor.VERIFICATION_PENDING);
             if (status == null || Doctor.VERIFICATION_PENDING.equals(status)) {
-                auditFailedLogin(user.getEmail(), context.ip(), context.userAgent(), "Clinician pending verification");
-                throw new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_PENDING_VERIFICATION,
-                        ACCOUNT_PENDING_MESSAGE);
+                throw new LoginDeniedException("Clinician pending verification",
+                        new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_PENDING_VERIFICATION,
+                                ACCOUNT_PENDING_MESSAGE));
             }
             if (Doctor.VERIFICATION_REJECTED.equals(status)) {
-                auditFailedLogin(user.getEmail(), context.ip(), context.userAgent(), "Clinician registration rejected");
-                throw new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_REJECTED, ACCOUNT_REJECTED_MESSAGE);
+                throw new LoginDeniedException("Clinician registration rejected",
+                        new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_REJECTED, ACCOUNT_REJECTED_MESSAGE));
             }
         }
         if (!Boolean.TRUE.equals(user.getIsActive())) {
             // Deactivated by an administrator, including a suspended clinician.
-            auditFailedLogin(user.getEmail(), context.ip(), context.userAgent(), "Account inactive");
-            throw new BadRequestException(ACCOUNT_INACTIVE_MESSAGE);
+            throw new LoginDeniedException("Account inactive", new BadRequestException(ACCOUNT_INACTIVE_MESSAGE));
         }
     }
 
@@ -501,10 +532,9 @@ public class AuthService {
     }
 
     /** Unknown account and wrong password get the same 401 and text (no account enumeration). */
-    private RuntimeException failLogin(String email, String ipAddress, String userAgent, String reason) {
+    private LoginDeniedException failLogin(String email, String ipAddress, String reason) {
         loginAttemptThrottle.recordFailure(email, ipAddress);
-        auditFailedLogin(email, ipAddress, userAgent, reason);
-        return new InvalidCredentialsException();
+        return new LoginDeniedException(reason, new InvalidCredentialsException());
     }
 
     private void auditFailedLogin(String email, String ipAddress, String userAgent, String reason) {
@@ -518,8 +548,11 @@ public class AuthService {
     /** The per-account limit refused a sign-in: recorded only when the account exists. */
     private void auditAccountLocked(String email) {
         try {
-            findUserByEmail(email).ifPresent(user ->
-                    auditService.logAccountEvent(null, "ACCOUNT_LOCKED", RESOURCE, user.getSystemId(), "FAILURE"));
+            String systemId = new TransactionTemplate(transactionManager).execute(status ->
+                    findUserByEmail(email).map(User::getSystemId).orElse(null));
+            if (systemId != null) {
+                auditService.logAccountEvent(null, "ACCOUNT_LOCKED", RESOURCE, systemId, "FAILURE");
+            }
         } catch (RuntimeException e) {
             log.warn("Could not write account-locked audit entry: {}", e.getClass().getSimpleName());
         }

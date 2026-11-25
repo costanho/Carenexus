@@ -7,6 +7,7 @@
 //
 //   npm run smoke:staging                       # https://carenexus-{api,web}-staging.fly.dev
 //   npm run smoke:staging -- --api-only         # skip the browser parts
+//   npm run smoke:staging -- --public-only      # read-only API and web checks
 //   SMOKE_API=https://api.example.com SMOKE_WEB=https://app.example.com npm run smoke:staging
 //
 // Admin credentials: SMOKE_ADMIN_EMAIL, SMOKE_ADMIN_PASSWORD, SMOKE_ADMIN_TOTP_SECRET (Base32, the account's
@@ -27,6 +28,7 @@ if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 const API = (process.env.SMOKE_API ?? 'https://carenexus-api-staging.fly.dev').replace(/\/$/, '');
 const WEB = (process.env.SMOKE_WEB ?? 'https://carenexus-web-staging.fly.dev').replace(/\/$/, '');
 const API_ONLY = process.argv.includes('--api-only');
+const PUBLIC_ONLY = process.argv.includes('--public-only');
 const OUT = join(process.cwd(), 'smoke-results');
 const ADMIN = {
   email: process.env.SMOKE_ADMIN_EMAIL, password: process.env.SMOKE_ADMIN_PASSWORD, totp: process.env.SMOKE_ADMIN_TOTP_SECRET,
@@ -138,6 +140,42 @@ async function apiPublic() {
   r = await call('GET', '/api/legal/current');
   if (r.status === 200 && r.json?.terms?.version) legal = { terms: r.json.terms.version, privacy: r.json.privacy.version };
   check('current legal documents', r.status === 200 || r.status === 404, `${r.status} terms=${legal.terms} privacy=${legal.privacy}`);
+}
+
+function hasEnabledHsts(header) {
+  if (!header) return false;
+  // Parse one directive at a time so separators inside quoted extension values stay intact.
+  const directive = /\s*(?:([!#$%&'*+.^`|~\w-]+)(?:\s*=\s*([!#$%&'*+.^`|~\w-]+|"(?:[^"\\]|\\.)*"))?\s*)?(?:;|$)/gy;
+  const seen = new Set();
+  let enabled = false;
+  while (directive.lastIndex < header.length) {
+    const match = directive.exec(header);
+    if (!match) return false;
+    const [, rawName, value] = match;
+    if (!rawName) continue;
+    const name = rawName.toLowerCase();
+    if (seen.has(name)) return false;
+    seen.add(name);
+    if (name === 'includesubdomains' && value !== undefined) return false;
+    if (name === 'max-age') {
+      enabled = /^(?:[0-9]+|"[0-9]+")$/.test(value ?? '') && /[1-9]/.test(value);
+    }
+  }
+  return enabled;
+}
+
+async function webPublic() {
+  heading(`Web basics  ${WEB}`);
+  const https = new URL(WEB).protocol === 'https:';
+  for (const route of ['/', '/legal/account-deletion.html']) {
+    const response = await fetch(WEB + route, { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+    await response.body?.cancel();
+    const html = /^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '');
+    check(`GET ${route} serves HTML`, response.status === 200 && html, `${response.status}`);
+    if (https) {
+      check(`HSTS is enabled on ${route}`, hasEnabledHsts(response.headers.get('strict-transport-security')));
+    }
+  }
 }
 
 async function apiPatient() {
@@ -473,19 +511,22 @@ async function cleanUp() {
 let rolesReady = false;
 try {
   await apiPublic();
+  if (!API_ONLY) await webPublic();
   if (results.some(({ ok }) => !ok)) {
     throw new Error('Public preflight failed. Synthetic account and browser flows were skipped.');
   }
-  await apiPatient();
-  rolesReady = await apiAdminAndDoctor();
-  if (rolesReady) {
-    await apiCross();
-    await apiCaregiver();
-  } else {
-    skip('doctor, booking, messaging and caregiver flows', 'the doctor could not be approved');
+  if (!PUBLIC_ONLY) {
+    await apiPatient();
+    rolesReady = await apiAdminAndDoctor();
+    if (rolesReady) {
+      await apiCross();
+      await apiCaregiver();
+    } else {
+      skip('doctor, booking, messaging and caregiver flows', 'the doctor could not be approved');
+    }
   }
 
-  if (!API_ONLY) {
+  if (!API_ONLY && !PUBLIC_ONLY) {
     mkdirSync(OUT, { recursive: true });
     const { chromium } = await import('@playwright/test');
     const browser = await chromium.launch();
@@ -537,5 +578,5 @@ for (const r of results) {
 console.log('\nSummary');
 for (const [name, s] of Object.entries(bySection)) console.log(`  ${s.fail ? 'FAIL' : 'ok  '}  ${name}: ${s.pass}/${s.pass + s.fail}`);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed${failed.length ? `, ${failed.length} failed or skipped` : ''}.`);
-console.log(`Test accounts: ${patient.email}, ${doctor.email}, ${carer.email}`);
+if (!PUBLIC_ONLY) console.log(`Test accounts: ${patient.email}, ${doctor.email}, ${carer.email}`);
 process.exit(failed.length ? 1 : 0);

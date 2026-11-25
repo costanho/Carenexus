@@ -67,3 +67,61 @@ test('staging smoke refuses a redirected API response', async (t) => {
   });
   assert.deepEqual(requests, [{ method: 'GET', url: '/actuator/health' }]);
 });
+
+function withWebPreflight({ hsts, deletionStatus = 200 }, args = []) {
+  const preload = `
+    globalThis.fetch = async (input, options = {}) => {
+      const url = new URL(input);
+      const method = options.method ?? 'GET';
+      if (!['GET', 'OPTIONS'].includes(method)) {
+        console.log('UNEXPECTED WRITE ' + method);
+        throw new Error('This fixture permits only public reads');
+      }
+      if (url.origin === 'https://web.example.test') {
+        return new Response('<html></html>', {
+          status: url.pathname === '/legal/account-deletion.html' ? ${deletionStatus} : 200,
+          headers: { 'content-type': 'text/html', ...${JSON.stringify(hsts ? { 'strict-transport-security': hsts } : {})} },
+        });
+      }
+      if (url.pathname === '/actuator/health') return Response.json({ status: 'UP' });
+      if (method === 'OPTIONS') {
+        const origin = options.headers.Origin;
+        const allowed = origin === 'https://web.example.test';
+        return new Response(null, {
+          status: allowed ? 204 : 403,
+          headers: allowed ? { 'access-control-allow-origin': origin } : {},
+        });
+      }
+      return new Response(null, { status: url.pathname === '/api/legal/current' ? 404 : 401 });
+    };
+  `;
+  const loader = 'data:text/javascript,' + encodeURIComponent(preload);
+  return run(process.execPath, ['--import', loader, smoke, ...args], {
+    timeout: 8_000,
+    env: { ...process.env, SMOKE_API: 'https://api.example.test', SMOKE_WEB: 'https://web.example.test', SMOKE_ENV_FILE: '' },
+  });
+}
+
+for (const scenario of [
+  { name: 'HSTS is missing', hsts: null },
+  { name: 'HSTS is disabled', hsts: 'max-age=0' },
+  { name: 'multiple HSTS values are returned', hsts: 'max-age=31536000, max-age=0' },
+  { name: 'includeSubDomains has a value', hsts: 'max-age=31536000; includeSubDomains=0' },
+  { name: 'includeSubDomains is repeated', hsts: 'max-age=31536000; includeSubDomains; includeSubDomains' },
+  { name: 'the account-deletion export is missing', hsts: 'max-age=31536000', deletionStatus: 404 },
+]) {
+  test(`staging smoke stops before writing when ${scenario.name}`, async () => {
+    await assert.rejects(withWebPreflight(scenario), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stdout, /Public preflight failed/);
+      assert.doesNotMatch(error.stdout, /UNEXPECTED WRITE/);
+      return true;
+    });
+  });
+}
+
+test('public-only smoke checks HTTPS pages without creating accounts', async () => {
+  const { stdout } = await withWebPreflight({ hsts: 'max-age="31536000"; includeSubDomains' }, ['--public-only']);
+  assert.match(stdout, /PASS  HSTS is enabled on \/legal\/account-deletion\.html/);
+  assert.doesNotMatch(stdout, /UNEXPECTED WRITE/);
+});

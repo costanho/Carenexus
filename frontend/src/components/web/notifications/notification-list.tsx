@@ -153,7 +153,7 @@ export function NotificationList({
 
   return (
     <ThemeContext.Provider value={theme}>
-      <View style={[styles.wrap, !compact && styles.page]}>
+      <View style={[styles.wrap, compact ? styles.preview : styles.page]}>
         <View style={styles.header}>
           <Text
             ref={titleRef}
@@ -355,6 +355,7 @@ function NotificationRow({ item, compact, handlers, onActivate }: {
 
 const styles = StyleSheet.create({
   wrap:       { backgroundColor: WHITE, minWidth: 0 },
+  preview:    { flexShrink: 1, minHeight: 0 },
   page:       { flex: 1, backgroundColor: BG },
   flex:       { flex: 1 },
   header:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: BORDER, backgroundColor: WHITE },

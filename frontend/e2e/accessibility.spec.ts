@@ -392,6 +392,49 @@ test('the narrow navigation drawer restores focus after it was opened with a poi
   }
 });
 
+test('the notification preview stays on-screen and scrolls in a short viewport', async ({ browser }) => {
+  const viewport = { width: 568, height: 320 };
+  const { context, page } = await newUserPage(browser, THOMAS, { viewport });
+  try {
+    const content = Array.from({ length: 12 }, (_, index) => ({
+      notificationId: 12 - index,
+      type: 'SYSTEM',
+      title: `Preview update ${index + 1}`,
+      message: 'A synthetic update for the preview.',
+      createdAt: '2026-09-01T09:00:00Z',
+      priority: 'NORMAL',
+      read: false,
+    }));
+    await page.route('**/api/notifications?*', route => route.fulfill({ json: { content, totalPages: 1 } }));
+    const opener = bell(page);
+    await opener.click();
+    const panel = page.getByRole('dialog', { name: 'Notifications' });
+    await expect(panel).toBeVisible();
+    const firstUpdate = panel.getByRole('button', { name: /^Preview update 1,/ });
+    const lastUpdate = panel.getByRole('button', { name: /^Preview update 12,/ });
+    await expect(firstUpdate).toBeInViewport();
+    await expect.poll(() => panel.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(viewport.height);
+    await firstUpdate.hover();
+    for (const [target, delta] of [[lastUpdate, 1000], [firstUpdate, -1000]] as const) {
+      // Firefox limits each wheel event to a viewport's worth of scrolling.
+      await expect(async () => {
+        await page.mouse.wheel(0, delta);
+        await expect(target).toBeInViewport({ ratio: 0.95, timeout: 350 });
+      }).toPass({ timeout: 8_000 });
+    }
+
+    await tabTo(page, () => lastUpdate.evaluate(el => el === document.activeElement), 'last notification');
+    // Allow the panel border to clip a fraction of the row at the bottom of the scroll region.
+    await expect(lastUpdate).toBeInViewport({ ratio: 0.95 });
+
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
 test.describe('accessibility', () => {
   let api: Clients;
   const pages: UserPage[] = [];

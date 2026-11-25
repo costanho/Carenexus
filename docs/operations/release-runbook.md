@@ -215,7 +215,16 @@ When native distribution is in scope, run this check from the repository root wi
 
 Try verified email, clinician approval, role permission changes and the scoped booking and billing journeys with synthetic staging accounts. Include browser and signed-device evidence when those surfaces are part of the release.
 
-The [staging smoke](../../frontend/scripts/staging-smoke.mjs) creates accounts and assumes the checked-in Fly staging email-verification setting. Use it on an approved isolated test stage whose configuration matches that contract. Supply `SMOKE_ADMIN_EMAIL`, `SMOKE_ADMIN_PASSWORD` and `SMOKE_ADMIN_TOTP_SECRET` for its dedicated test administrator via the approved secret store, or provide `SMOKE_ENV_FILE` with that restricted fixture configuration. The smoke stops before creating accounts if a public preflight check fails. Use the final API origin so its checks and account requests receive direct responses. The test cancels its booking and revokes its grant. Schedule cleanup of the synthetic accounts and retain redacted results. On production-like staging, keep verified email enabled and exercise the real relay, controlled inbox and recovery flows separately. Confirm each required flow passed and review skipped checks as well as the process exit status.
+Run the [read-only smoke](../../frontend/scripts/staging-smoke.mjs) to check the public API contract, direct responses for the homepage and account-deletion export, and HSTS on both HTTPS pages. It needs no test accounts or browser.
+
+```bash
+(
+  cd frontend
+  SMOKE_API="${RELEASE_API_ORIGIN:?}" SMOKE_WEB="${RELEASE_WEB_ORIGIN:?}" npm run smoke:staging -- --public-only
+)
+```
+
+The full staging smoke creates accounts and assumes the checked-in Fly staging email-verification setting. Use it on an approved isolated test stage whose configuration matches that contract. Supply `SMOKE_ADMIN_EMAIL`, `SMOKE_ADMIN_PASSWORD` and `SMOKE_ADMIN_TOTP_SECRET` for its dedicated test administrator via the approved secret store, or provide `SMOKE_ENV_FILE` with that restricted fixture configuration. The smoke stops before creating accounts if a public preflight check fails. Use the final origins so their checks receive direct responses. The test cancels its booking and revokes its grant. Schedule cleanup of the synthetic accounts and retain redacted results. On production-like staging, keep verified email enabled and exercise the real relay, controlled inbox and recovery flows separately. Confirm each required flow passed and review skipped checks as well as the process exit status.
 
 ```bash
 (

@@ -1,11 +1,24 @@
 import { useCallback, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useNotificationChannels } from '@/hooks/use-notification-channels';
+import { usePageActive } from '@/hooks/use-page-active';
 import { useResource } from '@/hooks/use-resource';
 import { disableDevicePush, devicePushStatus, enableDevicePush } from '@/lib/notifications/device-push';
 
+const descriptions = {
+  enabled: 'Alerts are enabled on this device.',
+  pending: 'Device alert setup is incomplete.',
+  blocked: 'Allow notifications in your device settings to receive alerts.',
+  unavailable: 'Could not check notification permission for this device.',
+  disabled: 'Get a general alert when there’s an update. Open CareNexus to view it.',
+};
+
 export function DevicePushPreferences() {
-  const device = useResource(devicePushStatus, [], { errorMessage: 'Could not load device alert settings.' });
+  const { visible } = usePageActive();
+  const device = useResource(devicePushStatus, [], {
+    enabled: visible,
+    errorMessage: 'Could not load device alert settings.',
+  });
   const { channels, error: channelError, refetch: reloadChannels } = useNotificationChannels();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -27,18 +40,15 @@ export function DevicePushPreferences() {
   }, [busy, reloadDevice]);
 
   const allowed = channels?.push.available && channels.push.provider === 'expo';
-  const registered = device.data === 'enabled' || device.data === 'pending';
+  const registered = device.data !== null && device.data !== 'disabled';
+  const canEnable = allowed && (!registered || device.data === 'pending');
   if (!allowed && !registered && !channelError && !device.error) return null;
   return (
     <View style={styles.preference}>
       <Text style={styles.heading}>Device alerts</Text>
-      <Text style={styles.description}>
-        {device.data === 'enabled' ? 'Alerts are enabled on this device.'
-          : device.data === 'pending' ? 'Device alert setup is incomplete.'
-          : 'Get a general alert when there’s an update. Open CareNexus to view it.'}
-      </Text>
+      <Text style={styles.description}>{descriptions[device.data ?? 'disabled']}</Text>
       <View style={styles.actions}>
-        {!!allowed && device.data !== 'enabled' && (
+        {!!canEnable && (
           <TouchableOpacity style={styles.button} accessibilityRole="button"
             accessibilityState={{ disabled: busy || device.loading }} disabled={busy || device.loading}
             onPress={() => void change(true)}
@@ -58,7 +68,7 @@ export function DevicePushPreferences() {
       {(failure || device.error || channelError) && (
         <Text accessibilityRole="alert" style={styles.error}>{failure || device.error || channelError}</Text>
       )}
-      {(device.error || channelError) && (
+      {(device.data === 'unavailable' || device.error || channelError) && (
         <TouchableOpacity style={styles.button} accessibilityRole="button" onPress={() => {
           reloadDevice();
           reloadChannels();

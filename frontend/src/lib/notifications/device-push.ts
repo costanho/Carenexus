@@ -1,4 +1,4 @@
-export type DevicePushStatus = 'disabled' | 'pending' | 'enabled';
+export type DevicePushStatus = 'disabled' | 'pending' | 'enabled' | 'blocked' | 'unavailable';
 
 // Platform fallback. The native module owns all permission and registration operations.
 export function isDevicePushSupported(): boolean { return false; }

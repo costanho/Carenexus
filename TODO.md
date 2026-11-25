@@ -1,6 +1,6 @@
 # CareNexus launch checklist
 
-**Public launch decision — hold.** Audit date is 20 November 2026. The implementation branch builds on the web/API and mobile candidate at `94eb58e`. It contains the launch-scope work from PR #7 and the staging changes from PR #10. The deployed release and its operating controls still need acceptance. See [implementation.md](implementation.md) for the completed-work review, evidence, and execution order.
+**Public launch decision remains on hold.** The original audit was on 20 November 2026 and the evidence was updated on 25 November. The implementation branch builds on the web, API and mobile candidate at `94eb58e`, including launch-scope work from PR #7 and staging changes from PR #10. See [implementation.md](implementation.md) for the completed-work review, evidence, and execution order.
 
 **Working scope.** Start with the patient, doctor, caregiver and administrator web roles. The October launch checklist is the baseline. Any change to required features needs a recorded scope decision and corresponding API, UI, support and launch-copy updates. Suggested owners below are roles for the team to assign.
 
@@ -8,7 +8,18 @@
 
 The checkboxes below track release acceptance. See the [implementation status](implementation.md#launch-implementation-progress) for code and tests already completed and the production evidence remaining.
 
-Use the [release and recovery runbook](docs/operations/release-runbook.md) to record rollout, recovery, monitoring and pilot evidence. The [25 November verification pass](implementation.md#25-november-2026-verification) records the latest results. The [production hardening](implementation.md#production-hardening-and-hosted-acceptance) and [recovery evidence](implementation.md#continued-verification-from-f81a745) cover the earlier rehearsals.
+Use the [release and recovery runbook](docs/operations/release-runbook.md) to record rollout, recovery, monitoring and pilot evidence. The [Fly staging and follow-up verification](implementation.md#fly-staging-and-follow-up-verification) records the hosted results and current fixes. The [25 November verification pass](implementation.md#25-november-2026-verification) and [recovery evidence](implementation.md#continued-verification-from-f81a745) cover the earlier rehearsals.
+
+### Work in progress
+
+- [x] L11, L13 · Add a read-only web and API smoke check and stop test-account creation when public preflight fails. Run it against Fly staging.
+- [x] L16 · Preserve first-step login denial audits with one free database connection. Rehearse concurrent denials across two local production-mode replicas.
+- [ ] L16 · Fix and verify second-step MFA failures under database connection pressure.
+- [ ] L16 · Rehearse the full workload on the planned production topology, including successful-login alerts.
+- [x] L18 · Keep the website notification panel within a short viewport and verify wheel scrolling, Tab and Escape across Chrome, Firefox and WebKit.
+- [ ] L18 · Repeat the browser checks on the deployed candidate and record a manual screen-reader walkthrough.
+- [x] M05 · Refresh mobile notification permission on app resume and cover revocation and re-enabling in the native regression tests. Export iOS and Android bundles.
+- [ ] M02, M05, M06 · Test account links, notification permission changes, delivery and revocation on signed physical devices.
 
 ## P0 Release baseline and scope
 

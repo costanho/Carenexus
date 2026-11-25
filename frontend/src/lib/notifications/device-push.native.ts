@@ -10,6 +10,7 @@ import type { DevicePushStatus } from './device-push';
 
 const STORAGE_KEY = 'carenexus.push-device.v1';
 const DEVICES = '/api/notifications/devices';
+const UPDATES_CHANNEL = 'updates';
 const TOKEN = /^(?:Exponent|Expo)PushToken\[[A-Za-z0-9_-]{1,490}\]$/;
 
 interface Registration {
@@ -71,7 +72,23 @@ export function isDevicePushSupported(): boolean {
 export async function devicePushStatus(): Promise<DevicePushStatus> {
   const account = (await getUser())?.system_id;
   const current = account ? await registration(account) : null;
-  return current ? current.confirmed ? 'enabled' : 'pending' : 'disabled';
+  if (!current) return 'disabled';
+  if (!current.confirmed) return 'pending';
+  if (!isDevicePushSupported()) return 'unavailable';
+
+  try {
+    const notifications = await import('expo-notifications');
+    const permission = await notifications.getPermissionsAsync();
+    if (!allowsNotifications(notifications, permission)) return 'blocked';
+    if (Platform.OS === 'android') {
+      const channel = await notifications.getNotificationChannelAsync(UPDATES_CHANNEL);
+      if (channel?.importance === notifications.AndroidImportance.NONE) return 'blocked';
+    }
+    return 'enabled';
+  } catch {
+    // A permission check can fail even though the saved registration can still be removed.
+    return 'unavailable';
+  }
 }
 
 function allowsNotifications(notifications: typeof ExpoNotifications, status: ExpoNotifications.NotificationPermissionsStatus): boolean {
@@ -108,7 +125,7 @@ export function enableDevicePush(): Promise<void> {
     const notifications = await import('expo-notifications');
     const platform = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
     if (platform === 'ANDROID') {
-      await notifications.setNotificationChannelAsync('updates', {
+      await notifications.setNotificationChannelAsync(UPDATES_CHANNEL, {
         name: 'CareNexus updates', importance: notifications.AndroidImportance.DEFAULT,
       });
     }
