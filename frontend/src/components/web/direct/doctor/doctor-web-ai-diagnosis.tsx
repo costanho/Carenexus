@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Image,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { api } from '@/lib/auth/auth.interceptor';
+import { getAccessToken } from '@/lib/auth/auth.storage';
 import { useCurrentUser } from '@/hooks/use-current-user';
 
 // ─── Color palette ─────────────────────────────────────────────────────────────
@@ -54,6 +56,7 @@ interface DiagnosisResult {
   drugWarning: string | null;
   evidence: string[];
   caseId: string;
+  gradcamUrl: string | null;
 }
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -69,12 +72,29 @@ const STEPS = [
   'CLAHE preprocessing',
   'DenseNet-121 forward pass',
   'Generating Grad-CAM heatmap',
-  'Embedding RAG query',
-  'ChromaDB vector retrieval',
+  'Retrieving guidelines (RAG)',
   'LLM generating report...',
+  'Saving to database',
 ];
 
-const STEP_DELAYS = [700, 600, 700, 1100, 1000, 800, 700, 1400];
+const SSE_BASE =
+  Platform.OS === 'web'
+    ? 'http://localhost:9000'
+    : (process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.0.47:9000');
+
+// Python AI backend — used only for serving static Grad-CAM images
+// (Spring Boot proxies API calls; files are served directly by the AI service)
+const AI_FILES_BASE =
+  Platform.OS === 'web'
+    ? (process.env.EXPO_PUBLIC_AI_FILES_URL ?? 'http://localhost:8000')
+    : (process.env.EXPO_PUBLIC_AI_FILES_URL ?? 'http://10.0.0.47:8000');
+
+function buildGradcamUrl(fsPath: string | null | undefined): string | null {
+  if (!fsPath) return null;
+  // fsPath is an absolute container path: /data/gradcam/YYYY/MM/timestamp.jpg
+  const match = fsPath.match(/\/data\/gradcam\/(.+)/);
+  return match ? `${AI_FILES_BASE}/files/gradcam/${match[1]}` : null;
+}
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 const AVATAR_COLORS = ['#4F6EF7', '#2DD4BF', '#F59E0B', '#EF4444', '#8B5CF6', '#10B981', '#EC4899'];
@@ -106,80 +126,48 @@ function formatLastVisit(iso: string | null) {
   return new Date(iso).toISOString().split('T')[0];
 }
 
-// ─── Generate Diagnosis ────────────────────────────────────────────────────────
-function generateDiagnosis(symptoms: string[], patient: Patient): DiagnosisResult {
-  const hasCough      = symptoms.includes('Cough >2 weeks');
-  const hasNightSw    = symptoms.includes('Night sweats');
-  const hasWeightLoss = symptoms.includes('Weight loss');
-  const hasHaemopt    = symptoms.includes('Haemoptysis');
-  const hasChestPain  = symptoms.includes('Chest pain');
-  const hasDyspnoea   = symptoms.includes('Dyspnoea');
-  const hasHIV        =
-    (patient.chronicConditions ?? '').toLowerCase().includes('hiv') ||
-    (patient.healthStatus ?? '').toLowerCase().includes('hiv');
+// ─── Map backend response → DiagnosisResult ───────────────────────────────────
+const MODEL_LABEL_COLORS: Record<string, string> = {
+  'Tuberculosis':  '#F87171',
+  'Pneumonia':     '#FB923C',
+  'Consolidation': '#FBBF24',
+  'Effusion':      '#A78BFA',
+  'No Finding':    '#4A6180',
+  'Infiltration':  '#60A5FA',
+};
 
-  const caseId = `CNX-${new Date().getFullYear()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+function mapBackendResult(data: any, caseId: number): DiagnosisResult {
+  const rawConf = data.confidence ?? data.confidenceScore ?? 0;
+  const confidence = rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf);
+  const label = data.label ?? data.diagnosis ?? data.primaryDiagnosis ?? 'Undetermined';
 
-  if (hasCough && (hasNightSw || hasWeightLoss || hasHaemopt)) {
-    const conf = 94 + Math.floor(Math.random() * 4);
-    return {
-      primaryDiagnosis: 'Pulmonary TB',
-      confidence: conf,
-      icdCode: 'A15.0',
-      findings: `${conf}% — upper lobe infiltrates, left hilar adenopathy confirmed on Grad-CAM.`,
-      modelOutput: [
-        { label: 'Tuberculosis',  pct: conf, color: '#F87171' },
-        { label: 'Consolidation', pct: 34,   color: '#FBBF24' },
-        { label: 'Effusion',      pct: 11,   color: '#4A6180' },
-        { label: 'No Finding',    pct: 2,    color: '#4A6180' },
-      ],
-      treatmentPlan: `Diagnosis: Pulmonary Tuberculosis (PTB)\nConfidence: ${conf}% — upper lobe infiltrates, left hilar adenopathy confirmed on Grad-CAM.\n\nTreatment Plan (EDLIZ 7th Ed. p.47):\nIntensive phase: RHZE daily × 2 months\n  Rifampicin 600mg · Isoniazid 300mg\n  Pyrazinamide 1500mg · Ethambutol 1200mg\n\nContinuation phase: RH daily × 4 months\n  Rifampicin 600mg · Isoniazid 300mg${hasHIV
-        ? '\n\n⚠ Drug Interaction Warning:\nRifampicin is a strong CYP3A4 inducer. Co-administration with Tenofovir/Efavirenz reduces ART plasma levels by 25–35%. Monitor viral load at 2 and 6 months. Consider switching to Raltegravir-based ART per WHO 2022 §6.4.\n\nEvidence: EDLIZ 2015 7th Ed. pp.47–51 · WHO TB Guidelines 2022 §3.2, §6.4 · Zimbabwe Drug Formulary 2023'
-        : '\n\nEvidence: EDLIZ 2015 7th Ed. pp.47–51 · WHO TB Guidelines 2022 §3.2 · Zimbabwe Drug Formulary 2023'}`,
-      drugWarning: hasHIV
-        ? 'Rifampicin + Tenofovir/Efavirenz interaction detected. Monitor ART viral load at months 2 and 6. Ref: WHO 2022.'
-        : null,
-      evidence: ['EDLIZ 7th Ed. 2015', 'WHO TB Guidelines 2022', 'ZW Drug Formulary 2023', 'Similarity: 0.94'],
-      caseId,
-    };
+  // Build model output bars from top_labels if available
+  const modelOutput = Array.isArray(data.top_labels)
+    ? data.top_labels.map((t: any) => ({
+        label: t.label,
+        pct:   t.score <= 1 ? Math.round(t.score * 100) : Math.round(t.score),
+        color: MODEL_LABEL_COLORS[t.label] ?? '#4A6180',
+      }))
+    : Array.isArray(data.modelOutput) ? data.modelOutput : [];
+
+  // Drug warning from first warning with interaction description
+  let drugWarning: string | null = null;
+  if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+    const w = data.warnings[0];
+    drugWarning = w?.description ?? w?.detail ?? String(w);
   }
 
-  if (hasChestPain || hasDyspnoea) {
-    const conf = 78 + Math.floor(Math.random() * 8);
-    return {
-      primaryDiagnosis: 'CAP',
-      confidence: conf,
-      icdCode: 'J18.9',
-      findings: `${conf}% — right lower lobe consolidation with air bronchograms on Grad-CAM.`,
-      modelOutput: [
-        { label: 'Consolidation', pct: conf,     color: '#FBBF24' },
-        { label: 'Pneumonia',     pct: conf - 5, color: '#F87171' },
-        { label: 'Effusion',      pct: 22,       color: '#4A6180' },
-        { label: 'No Finding',    pct: 4,        color: '#4A6180' },
-      ],
-      treatmentPlan: `Diagnosis: Community-Acquired Pneumonia (CAP)\nConfidence: ${conf}% — right lower lobe consolidation.\n\nTreatment Plan (EDLIZ 7th Ed. p.82):\nAmoxicillin 500mg TDS × 7 days\nOR Azithromycin 500mg OD × 5 days (atypical)\n\nOxygen therapy if SpO2 < 94%.\nReassess at 48–72 hours.\n\nEvidence: EDLIZ 2015 7th Ed. p.82 · BTS Pneumonia Guidelines 2019`,
-      drugWarning: null,
-      evidence: ['EDLIZ 7th Ed. 2015', 'BTS Guidelines 2019', 'WHO AMR 2023'],
-      caseId,
-    };
-  }
-
-  const conf = 65 + Math.floor(Math.random() * 15);
   return {
-    primaryDiagnosis: 'Pleural Effusion',
-    confidence: conf,
-    icdCode: 'J90',
-    findings: `${conf}% — moderate right-sided pleural effusion with blunting of costophrenic angle.`,
-    modelOutput: [
-      { label: 'Effusion',      pct: conf, color: '#A78BFA' },
-      { label: 'Consolidation', pct: 28,   color: '#FBBF24' },
-      { label: 'No Finding',    pct: 15,   color: '#4A6180' },
-      { label: 'Tuberculosis',  pct: 8,    color: '#4A6180' },
-    ],
-    treatmentPlan: `Diagnosis: Pleural Effusion (Moderate)\nConfidence: ${conf}%\n\nRecommend diagnostic thoracentesis.\nSend pleural fluid for LDH, protein, pH, culture, and cytology.\n\nIf exudate: investigate for TB, malignancy, or parapneumonic effusion.\n\nEvidence: BTS Pleural Guidelines 2023 · EDLIZ 7th Ed.`,
-    drugWarning: null,
-    evidence: ['EDLIZ 7th Ed. 2015', 'BTS Pleural Guidelines 2023', 'NICE CG144'],
-    caseId,
+    primaryDiagnosis: label,
+    confidence,
+    icdCode:       data.icdCode ?? '—',
+    findings:      data.findings ?? `${confidence}% confidence — ${label}`,
+    modelOutput,
+    treatmentPlan: data.treatment_plan ?? data.treatmentPlan ?? data.report ?? '',
+    drugWarning,
+    evidence:      Array.isArray(data.evidence) ? data.evidence : [],
+    caseId:        String(caseId),
+    gradcamUrl:    buildGradcamUrl(data.gradcam_path),
   };
 }
 
@@ -194,12 +182,31 @@ export default function DoctorWebAIDiagnosis() {
   const [selectedPatient,  setSelectedPatient]  = useState<Patient | null>(null);
   const [xraySource,       setXraySource]       = useState<'upload' | 'system'>('upload');
   const [xrayFileName,     setXrayFileName]     = useState<string | null>(null);
+  const [xrayFile,         setXrayFile]         = useState<File | null>(null);
   const [symptoms,         setSymptoms]         = useState<string[]>([]);
   const [clinicalNotes,    setClinicalNotes]    = useState('');
   const [completedSteps,   setCompletedSteps]   = useState<number>(-1);
+  const [activeStep,       setActiveStep]       = useState<number>(-1);
+  const [errorSteps,       setErrorSteps]       = useState<Set<number>>(new Set());
   const [progressAnim]                          = useState(new Animated.Value(0));
   const [result,           setResult]           = useState<DiagnosisResult | null>(null);
-  const fileInputRef = useRef<any>(null);
+  const [activeCaseId,     setActiveCaseId]     = useState<number | null>(null);
+  const [error,            setError]            = useState<string | null>(null);
+  const fileInputRef  = useRef<any>(null);
+  const abortRef      = useRef<AbortController | null>(null);
+
+  // Animate progress bar whenever a step completes
+  useEffect(() => {
+    if (completedSteps < 0) return;
+    Animated.timing(progressAnim, {
+      toValue:         (completedSteps + 1) / STEPS.length,
+      duration:        400,
+      useNativeDriver: false,
+    }).start();
+  }, [completedSteps]);
+
+  // Abort any in-flight SSE fetch on unmount
+  useEffect(() => () => { abortRef.current?.abort(); }, []);
 
   // Fetch patients
   useEffect(() => {
@@ -224,36 +231,148 @@ export default function DoctorWebAIDiagnosis() {
     setSymptoms(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]);
   }
 
-  function startAnalysis() {
+  // Maps SSE step names emitted by the Python pipeline to UI step indices
+  const STEP_NAME_TO_IDX: Record<string, number> = {
+    uploading: 0, converting: 1, preprocessing: 2,
+    densenet: 3, gradcam: 4, embedding: 5, llm: 6, database: 7,
+  };
+
+  async function streamAnalyse(caseId: number, file: File): Promise<any> {
+    const token = await getAccessToken();
+    const form = new FormData();
+    form.append('file', file);
+
+    abortRef.current = new AbortController();
+
+    const resp = await fetch(`${SSE_BASE}/api/ai/cases/${caseId}/analyse`, {
+      method:  'POST',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Accept: 'text/event-stream',
+      },
+      body:   form,
+      signal: abortRef.current.signal,
+    });
+    if (!resp.ok) throw new Error(`Analysis failed: ${resp.status}`);
+    if (!resp.body) throw new Error('No streaming body received');
+
+    const reader = resp.body.getReader();
+    const dec    = new TextDecoder();
+    let   buf    = '';
+    const captured: any = {};
+
+    outer: while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const raw = line.slice(5).trim();
+        if (raw === '[DONE]') break outer;
+        try {
+          const ev  = JSON.parse(raw);
+          const idx = STEP_NAME_TO_IDX[ev.step];
+          if (idx !== undefined) {
+            if (ev.status === 'active')  setActiveStep(idx);
+            if (ev.status === 'done')  { setActiveStep(-1); setCompletedSteps(idx); }
+            if (ev.status === 'error')   setErrorSteps(prev => new Set(prev).add(idx));
+          }
+          if (ev.step === 'densenet' && ev.status === 'done') {
+            captured.label        = ev.label;
+            captured.confidence   = ev.confidence;
+            captured.top_labels   = ev.top_labels;
+          }
+          if (ev.step === 'gradcam' && ev.status === 'done') {
+            captured.gradcam_path = ev.path;
+          }
+          if (ev.step === 'llm' && ev.status === 'done') {
+            captured.diagnosis      = ev.diagnosis;
+            captured.treatment_plan = ev.treatment_plan;
+            captured.warnings       = ev.warnings;
+            captured.evidence       = ev.evidence;
+          }
+          if (ev.step === 'complete') {
+            setActiveStep(-1);
+            setCompletedSteps(STEPS.length - 1);
+            break outer;
+          }
+        } catch {}
+      }
+    }
+    return Object.keys(captured).length > 0 ? captured : null;
+  }
+
+  async function startAnalysis() {
     if (!selectedPatient || symptoms.length === 0) return;
-    const diagResult = generateDiagnosis(symptoms, selectedPatient);
-    setResult(diagResult);
+    if (!xrayFile) { setError('Please upload an X-ray image before running analysis.'); return; }
+
     setScreen('analyzing');
     setCompletedSteps(-1);
+    setActiveStep(-1);
+    setErrorSteps(new Set());
+    setError(null);
     progressAnim.setValue(0);
 
-    Animated.timing(progressAnim, {
-      toValue: 1,
-      duration: STEP_DELAYS.reduce((a, b) => a + b, 0) + 500,
-      useNativeDriver: false,
-    }).start();
+    try {
+      // 1. Create case using system_ids
+      const { data: caseData } = await api.post('/api/ai/cases', {
+        patient_system_id: selectedPatient.patientSystemId,
+        doctor_system_id:  user?.system_id ?? null,
+        ...(clinicalNotes ? { clinical_notes: clinicalNotes } : {}),
+      });
+      const caseId: number = caseData.id;
+      setActiveCaseId(caseId);
 
-    let elapsed = 0;
-    STEP_DELAYS.forEach((delay, idx) => {
-      elapsed += delay;
-      setTimeout(() => setCompletedSteps(idx), elapsed);
-    });
-    setTimeout(() => setScreen('results'), elapsed + 600);
+      // 2. Stream SSE analysis (file sent directly — no separate upload needed)
+      const sseData = await streamAnalyse(caseId, xrayFile);
+
+      // 3. Map server result — densenet label + confidence are required minimum
+      if (!sseData?.label) throw new Error('Analysis completed but returned no prediction. Check the AI service logs.');
+      const diagResult = mapBackendResult(sseData, caseId);
+
+      setResult(diagResult);
+      setCompletedSteps(STEPS.length - 1);
+      setTimeout(() => setScreen('results'), 600);
+
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;  // user navigated away — ignore
+      const msg = err?.response?.data?.message ?? err?.message ?? 'Analysis failed. Please try again.';
+      setError(msg);
+      setScreen('new-case');
+      progressAnim.setValue(0);
+    }
+  }
+
+  async function handleApproveReport() {
+    if (!activeCaseId || !result) return;
+    const hasHIV = (selectedPatient?.chronicConditions ?? '').toLowerCase().includes('hiv');
+    try {
+      await api.post(`/api/ai/cases/${activeCaseId}/report`, {
+        case_id:              activeCaseId,
+        prediction_label:     result.primaryDiagnosis,
+        prediction_confidence: result.confidence / 100,
+        hiv_status:           hasHIV ? 'positive' : 'negative',
+      });
+      resetToSearch();
+    } catch {}
   }
 
   function resetToSearch() {
+    abortRef.current?.abort();
     setScreen('search');
     setSelectedPatient(null);
     setXrayFileName(null);
+    setXrayFile(null);
     setSymptoms([]);
     setClinicalNotes('');
     setResult(null);
+    setActiveCaseId(null);
+    setError(null);
     setCompletedSteps(-1);
+    setActiveStep(-1);
+    setErrorSteps(new Set());
     progressAnim.setValue(0);
   }
 
@@ -334,6 +453,13 @@ export default function DoctorWebAIDiagnosis() {
           <View style={{ width: 80 }} />
         </View>
 
+        {error && (
+          <View style={s.errorBanner}>
+            <Ionicons name="alert-circle-outline" size={16} color={RED} />
+            <Text style={s.errorBannerTxt}>{error}</Text>
+          </View>
+        )}
+
         <ScrollView style={{ flex: 1 }} contentContainerStyle={s.ncScrollContent}>
           <View style={s.ncColumns}>
             {/* LEFT COLUMN */}
@@ -368,7 +494,7 @@ export default function DoctorWebAIDiagnosis() {
                   style={{ display: 'none' } as any}
                   onChange={(e: any) => {
                     const file = e.target.files?.[0];
-                    if (file) setXrayFileName(file.name);
+                    if (file) { setXrayFileName(file.name); setXrayFile(file); }
                   }}
                 />
               )}
@@ -478,7 +604,7 @@ export default function DoctorWebAIDiagnosis() {
                     <Text style={s.pipelineStepTxt}>{step}</Text>
                   </View>
                 ))}
-                <Text style={s.pipelineEta}>Estimated time: 8–15 seconds</Text>
+                <Text style={s.pipelineEta}>Estimated time: 2–15 min (LLM on CPU)</Text>
               </View>
             </View>
           </View>
@@ -501,7 +627,6 @@ export default function DoctorWebAIDiagnosis() {
 
   // ─── SCREEN 3: Analyzing ─────────────────────────────────────────────────────
   function renderAnalyzing() {
-    const totalDuration = STEP_DELAYS.reduce((a, b) => a + b, 0) + 500;
     const progressWidth = progressAnim.interpolate({
       inputRange:  [0, 1],
       outputRange: ['0%', '100%'],
@@ -515,7 +640,7 @@ export default function DoctorWebAIDiagnosis() {
         </View>
 
         <Text style={s.analyzingTitle}>Analysing X-ray...</Text>
-        <Text style={s.analyzingSubtitle}>CareNexus AI — DenseNet-121 + Mistral 7B</Text>
+        <Text style={s.analyzingSubtitle}>CareNexus AI — DenseNet-121 + Llama 3.2 3B</Text>
 
         {/* Progress bar */}
         <View style={s.progressBarTrack}>
@@ -526,22 +651,25 @@ export default function DoctorWebAIDiagnosis() {
         <View style={s.stepsContainer}>
           {STEPS.map((step, idx) => {
             const done    = completedSteps >= idx;
-            const current = completedSteps === idx - 1 && idx > 0
-              ? true
-              : completedSteps === -1 && idx === 0;
+            const running = !done && activeStep === idx;
+            const failed  = !done && errorSteps.has(idx);
 
             return (
               <View key={idx} style={s.stepCard}>
                 <View style={s.stepIconWrap}>
                   {done ? (
                     <Ionicons name="checkmark-circle" size={20} color={TEAL} />
+                  ) : failed ? (
+                    <Ionicons name="close-circle" size={20} color={RED} />
+                  ) : running ? (
+                    <View style={[s.stepDotPending, { borderColor: TEAL, borderWidth: 2 }]} />
                   ) : (
-                    <View style={[s.stepDotPending, current && { borderColor: TEAL }]} />
+                    <View style={s.stepDotPending} />
                   )}
                 </View>
-                <Text style={[s.stepTxt, done && s.stepTxtDone]}>{step}</Text>
-                <Text style={[s.stepStatus, done && s.stepStatusDone]}>
-                  {done ? 'done' : current ? '...' : ''}
+                <Text style={[s.stepTxt, done && s.stepTxtDone, failed && { color: RED }]}>{step}</Text>
+                <Text style={[s.stepStatus, done && s.stepStatusDone, failed && { color: RED }]}>
+                  {done ? 'done' : failed ? 'error' : running ? '...' : ''}
                 </Text>
               </View>
             );
@@ -594,7 +722,10 @@ export default function DoctorWebAIDiagnosis() {
             <TouchableOpacity style={[s.headerActionBtn, { borderColor: RED }]}>
               <Text style={[s.headerActionTxt, { color: RED }]}>✗ Reject</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[s.headerActionBtn, { backgroundColor: TEAL, borderColor: TEAL }]}>
+            <TouchableOpacity
+              style={[s.headerActionBtn, { backgroundColor: TEAL, borderColor: TEAL }]}
+              onPress={handleApproveReport}
+            >
               <Text style={[s.headerActionTxt, { color: '#080F1D' }]}>✓ Approve Report</Text>
             </TouchableOpacity>
           </View>
@@ -606,17 +737,18 @@ export default function DoctorWebAIDiagnosis() {
           <ScrollView style={s.resultsLeft} contentContainerStyle={{ padding: 20 }}>
             <Text style={s.fieldLabel}>IMAGING</Text>
 
-            {/* X-ray / Grad-CAM visualization */}
-            <View style={s.imagingBox}>
-              {/* Lung outline — left lung */}
-              <View style={[s.lungOutline, { left: '18%', top: '12%' }]} />
-              {/* Lung outline — right lung */}
-              <View style={[s.lungOutline, { right: '18%', top: '12%' }]} />
-              {/* Heat blob outer */}
-              <View style={s.heatBlobOuter} />
-              {/* Heat blob inner */}
-              <View style={s.heatBlobInner} />
-            </View>
+            {/* Grad-CAM heatmap from server */}
+            {r.gradcamUrl ? (
+              <Image
+                source={{ uri: r.gradcamUrl }}
+                style={s.imagingBox}
+                resizeMode="contain"
+              />
+            ) : (
+              <View style={[s.imagingBox, { alignItems: 'center', justifyContent: 'center' }]}>
+                <Text style={{ color: DIM, fontSize: 13 }}>Grad-CAM unavailable</Text>
+              </View>
+            )}
 
             {/* Footer row */}
             <View style={s.imagingFooter}>
@@ -643,7 +775,7 @@ export default function DoctorWebAIDiagnosis() {
                   <Text style={s.modelOutputPct}>{item.pct}%</Text>
                 </View>
               ))}
-              <Text style={s.modelFooter}>densenet121_cxr_v3 · 187ms · ONNX</Text>
+              <Text style={s.modelFooter}>densenet121_cxr · PyTorch CPU</Text>
             </View>
           </ScrollView>
 
@@ -932,6 +1064,23 @@ const s = StyleSheet.create({
   pcLastVisitTxt: {
     color: DIM,
     fontSize: 11,
+  },
+
+  // ── Error banner
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(248,113,113,0.1)',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(248,113,113,0.3)',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+  },
+  errorBannerTxt: {
+    color: RED,
+    fontSize: 13,
+    flex: 1,
   },
 
   // ── New Case screen
