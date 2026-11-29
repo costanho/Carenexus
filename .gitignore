@@ -80,6 +80,30 @@ build/
 example
 *.md
 erd-output/
+# Python (AI module)
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+*.egg
+pip-log.txt
+venv/
+ENV/
+env/
+.venv
+
+# Python testing & analysis
+.pytest_cache/
+.coverage
+.tox/
+htmlcov/
+.hypothesis/
+*.cover
+.ipynb_checkpoints/
+.mypy_cache/
+.ruff_cache/
+
 # Communications contract, release notes and runbooks are tracked (overrides *.md above)
 !docs/communications/
 !docs/communications/**
