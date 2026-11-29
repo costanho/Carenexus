@@ -41,6 +41,12 @@ const sections: NavSection[] = [
     ],
   },
   {
+    title: 'AI MODULES',
+    items: [
+      { key: 'ai-diagnosis', label: 'AI Diagnosis', icon: 'pulse-outline' },
+    ],
+  },
+  {
     title: 'COMMUNICATION',
     items: [
       { key: 'messages',      label: 'Messages',       icon: 'chatbubble-outline' },
@@ -100,7 +106,6 @@ export interface DoctorLeftSidebarProps {
 
 export function DoctorLeftSidebar({ collapsed = false, activeKey = 'dashboard', onNavigate }: DoctorLeftSidebarProps) {
   const { handleLogout, loading } = useLogout();
-  // The top navbar bell polls the counts; the sidebar only reads them.
   const { unreadCount, unreadMessageCount } = useUnreadCounts(false);
 
   return (
@@ -164,7 +169,6 @@ export function DoctorLeftSidebar({ collapsed = false, activeKey = 'dashboard', 
       <View style={styles.footer}>
         <View style={styles.divider} />
 
-        {/* Brand / version row */}
         <View style={[styles.brandRow, collapsed && styles.brandRowCollapsed]}>
           <View style={styles.footerIconBg}>
             <Ionicons name="shield-outline" size={16} color={TEAL} />
@@ -177,7 +181,6 @@ export function DoctorLeftSidebar({ collapsed = false, activeKey = 'dashboard', 
           )}
         </View>
 
-        {/* Logout button */}
         <TouchableOpacity
           style={[styles.logoutBtn, collapsed && styles.logoutBtnCollapsed]}
           onPress={handleLogout}
@@ -215,7 +218,7 @@ const styles = StyleSheet.create({
   },
   badge:     { marginLeft: 'auto', minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: TEAL, alignItems: 'center', justifyContent: 'center' },
   badgeText: { color: BG, fontSize: 11, fontWeight: '700' },
-  badgeDot:  { position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: 4, backgroundColor: LOGOUT_RED }, // bright red: the only unread cue on the navy rail
+  badgeDot:  { position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: 4, backgroundColor: LOGOUT_RED },
   soonText: { fontSize: 9, fontWeight: '700', color: '#8BA3BE', letterSpacing: 0.5 },
 
   sidebar: {

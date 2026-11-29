@@ -9,6 +9,7 @@
     "@livekit/components-react": "2.9.24",
     "@livekit/components-styles": "1.2.0",
     "axios": "^1.18.1",
+    "done": "^1.1.8",
     "expo": "^56.0.4",
     "expo-clipboard": "~56.0.4",
     "expo-constants": "~56.0.14",

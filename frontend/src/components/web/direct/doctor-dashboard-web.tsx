@@ -13,6 +13,7 @@ const DoctorWebMedicalRecords  = lazy(() => import('./doctor/doctor-web-medical-
 const DoctorWebPrescription    = lazy(() => import('./doctor/doctor-web-prescription'));
 const DoctorWebLabResults      = lazy(() => import('./doctor/doctor-web-lab-results'));
 const DoctorWebProfile         = lazy(() => import('./doctor/doctor-web-profile'));
+const DoctorWebAIDiagnosis     = lazy(() => import('./doctor/doctor-web-ai-diagnosis'));
 const MessagesScreen           = lazy(() => import('../messages/messages-screen').then(m => ({ default: m.MessagesScreen })));
 const NotificationList         = lazy(() => import('../notifications/notification-list').then(m => ({ default: m.NotificationList })));
 
@@ -33,19 +34,16 @@ const loader = (
 export function DoctorDashboardWeb() {
   const { width } = useWindowDimensions();
   const isCollapsed = width < 1024;
-  // Phones: the sidebar becomes a drawer behind a menu button, so pages get the full width.
   const isSmall = width < 768;
   const [activeKey, setActiveKey] = useState('dashboard');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
-  // Wider than a phone the drawer is not shown; close it so it does not pop open again on the way back.
   useEffect(() => { if (!isSmall) setDrawerOpen(false); }, [isSmall]);
   function navigateFromSidebar(key: string) {
     setActiveKey(key);
     setDrawerOpen(false);
   }
   const [openThreadId, setOpenThreadId] = useState<number | null>(null);
-
   const openThread = useCallback((threadId: number) => {
     setOpenThreadId(threadId);
     setActiveKey('messages');
@@ -125,6 +123,13 @@ export function DoctorDashboardWeb() {
       return (
         <Suspense fallback={loader}>
           <DoctorWebProfile />
+        </Suspense>
+      );
+    }
+    if (activeKey === 'ai-diagnosis') {
+      return (
+        <Suspense fallback={loader}>
+          <DoctorWebAIDiagnosis />
         </Suspense>
       );
     }
