@@ -77,18 +77,20 @@ async function pickSlot(page: Page, group: string, time: string): Promise<void> 
 }
 
 /** The innermost card that holds `reason` and the given control. */
-function cardOf(page: Page, reason: string, control: Locator): Locator {
-  return page.locator('div').filter({ has: page.getByText(reason, { exact: true }) }).filter({ has: control }).last();
+function cardOf(page: Page, reason: string, control: Locator, root: Page | Locator = page): Locator {
+  return root.locator('div').filter({ has: page.getByText(reason, { exact: true }) }).filter({ has: control }).last();
 }
 
 /** Patient > My Appointments: reveals ("Show N more appointments", 10 at a time) the card for `reason`. */
 async function revealPatientAppointment(page: Page, reason: string): Promise<Locator> {
-  const text = page.getByText(reason, { exact: true });
+  // Scoped to the list: the "Upcoming appointment" side panel can show the same reason when it is the next visit.
+  const list = page.getByRole('main', { name: 'My Appointments', exact: true });
+  const text = list.getByText(reason, { exact: true });
   for (let i = 0; i < 30 && !(await text.isVisible()); i++) {
     await page.getByRole('button', { name: /^Show (\d+ )?more appointments?$/ }).click();
   }
   await expect(text).toBeVisible();
-  return cardOf(page, reason, page.getByRole('button', { name: /Show details|Show less/ }));
+  return cardOf(page, reason, page.getByRole('button', { name: /Show details|Show less/ }), list);
 }
 
 /** Card date as the patient list shows it: "Wed 18 Nov 2026" (no comma). */
