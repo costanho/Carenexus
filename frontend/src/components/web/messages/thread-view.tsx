@@ -405,7 +405,7 @@ function PendingBubble({ local, onRetry, onDiscard }: { local: LocalMessage; onR
         style={[
           styles.bubble, styles.bubbleMine, { backgroundColor: accent },
           local.urgent && styles.bubbleUrgent,
-          { opacity: failed ? 1 : 0.7 },
+          // No fading while sending: the text must keep its contrast (WCAG 1.4.3); "Sending…" shows the state.
           failed && styles.bubbleFailed,
         ]}
         role="group"
