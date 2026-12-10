@@ -278,6 +278,10 @@
 							<nvdDatafeedUrl>${dependency-check.nvdDatafeedUrl}</nvdDatafeedUrl>
 							<nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
 							<skipTestScope>true</skipTestScope>
+							<!-- Accepted residual findings, each with an expiry date: docs/security/DEPENDENCIES.md. -->
+							<suppressionFiles>
+								<suppressionFile>${project.basedir}/dependency-check-suppressions.xml</suppressionFile>
+							</suppressionFiles>
 							<ossIndexAnalyzerEnabled>${dependency-check.ossIndex}</ossIndexAnalyzerEnabled>
 							<!-- Analyzers for ecosystems this module does not ship (.NET, npm lock files inside jars). -->
 							<assemblyAnalyzerEnabled>false</assemblyAnalyzerEnabled>

@@ -184,7 +184,13 @@ The before and after scans used the same vulnerability database (NVD feeds downl
 An advisory may stay open only when it is not exploitable in CareNexus or no fixed version exists yet.
 Each one gets a row here with the reason, and is reviewed again by the date in the last column.
 
-Backend: none. Both scanners report zero findings for the upgraded dependency set.
+Backend: on 2026-12-10 RetireJS reported two new DOMPurify advisories inside the Swagger UI webjar
+(see the table). No fixed webjar exists yet, so CVE-2026-144292 is suppressed in
+`backend/carenexus-api/dependency-check-suppressions.xml` until 2027-01-10.
+
+On the same day `npm audit fix` (lock file only) cleared the new critical `cross-spawn` advisories
+(GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) and several high and moderate ones.
+It left 9 flagged packages (0 critical, 6 high, 3 moderate).
 
 On 2026-11-23, `npm audit` went from 22 flagged packages (0 critical, 7 high, 15 moderate) to 21
 (0 critical, 6 high, 15 moderate) after the Metro patch. The count represents five remaining
@@ -200,6 +206,7 @@ autolinking found no duplicate native modules.
 
 | Advisory | Package and version | CVSS | Found by | Why it is not exploitable here, or what blocks the fix | Accepted by / on | Review by |
 |---|---|---|---|---|---|---|
+| CVE-2026-144292, CVE-2026-140391 (DOMPurify, inside Swagger UI) | `DOMPurify` 3.4.17 bundled in `org.webjars:swagger-ui` 5.34.1 (`swagger-ui-bundle.js`, `swagger-ui-es-bundle.js`) | unscored (HIGH); the gate counts CVE-2026-144292 as 10.0 | dependency-check (RetireJS) | Swagger UI is served only when `SWAGGER_ENABLED=true`, which only the local developer profile sets. Staging and production never serve the script. No fixed webjar yet: 5.36.0 (newest on 2026-12-10) still bundles DOMPurify 3.4.17. CVE-2026-144292 is suppressed until 2027-01-10. | launch merge, owner to confirm / 2026-12-10 | 2027-01-10, or the first Swagger UI webjar with a fixed DOMPurify |
 | GHSA-mrhx-c7xc-m3w5 (zod memory exhaustion on oversized constrained collections) | `zod` 3.25.76, nested under `expo/node_modules` through `@expo/cli` | 7.5 | npm audit | This copy serves Expo CLI and its development tooling. CareNexus uses the fixed `zod` 4.6.7 in application code. The SDK 56 CLI requires Zod 3, while the patched range starts at 4.6.6. | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
 | GHSA-vcc3-ghjq-m6fr, GHSA-qr28-fpjm-wq7f (decode-uri-component denial of service on malformed percent-encoding) | `decode-uri-component` 0.2.2 through `query-string` 7.1.3 and `expo-router` 56.2.22 | up to 8.2 (CVSS v4) | npm audit | Present in the web, iOS and Android bundles. Expo Router's default link parser uses URLSearchParams. Its bundled React Navigation fallback still calls `query-string`. The known impact is client availability, and CareNexus route reachability remains unverified. The decoder fix is 0.5.1 and `query-string` 7 requires `^0.2.2`. Expo Router's SDK 58 source drops `query-string`. | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
 | GHSA-3g3m-2fjr-6pw4 (glob AbortSignal cancellation bypass) | `glob` 13.0.6 (through `@expo/config`, `@expo/config-plugins`, `@expo/fingerprint`, `@expo/metro-config`, `@expo/cli`) | unscored (moderate) | npm audit | Build tooling that globs the repository's own files. No untrusted pattern or time-limited glob is involved. Fixed only in glob 14.0.2 (a new major version, Expo SDK 58). | dependency upgrade (W8), owner to confirm / 2026-11-11 | 2027-02-11 or the Expo SDK 58 upgrade |
@@ -214,8 +221,7 @@ Rules:
 - CVSS 9.0 or higher (or unscored CRITICAL) fails the backend scan. Accepting one also needs a
   dependency-check suppression: a `dependency-check-suppressions.xml` next to `pom.xml`, referenced
   from the `dependency-check` profile with `<suppressionFiles>`. Each entry needs the advisory id, the
-  exact package URL, a `<notes>` reason matching this table, and an `until` date. No suppression is
-  needed today, so the file does not exist.
+  exact package URL, a `<notes>` reason matching this table, and an `until` date.
 - npm critical advisories fail `npm audit`. npm has no suppression mechanism, so a critical advisory
   is always fixed (upgrade or `overrides` in `package.json`), never accepted.
 

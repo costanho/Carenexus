@@ -81,7 +81,10 @@ export async function acceptTermsInterstitial(page: Page): Promise<void> {
       if (new URL(page.url()).pathname !== ACCEPT_TERMS_PATH) return true;
       const next = page.getByRole('button', { name: /^Accept / }).first();
       if (!(await next.isVisible().catch(() => false))) return false;
-      const nextName = (await next.getAttribute('aria-label').catch(() => null)) ?? (await next.innerText().catch(() => ''));
+      // Short timeouts: the button can vanish between isVisible and these reads when the page hands over to the
+      // dashboard, and the default action timeout would outlast the poll.
+      const nextName = (await next.getAttribute('aria-label', { timeout: 1_000 }).catch(() => null))
+        ?? (await next.innerText({ timeout: 1_000 }).catch(() => ''));
       return nextName !== name;
     }, { message: 'accept-terms moves on after Accept', timeout: 20_000 }).toBe(true);
   }
