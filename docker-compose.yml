@@ -90,6 +90,10 @@ services:
       CLINIC_NAME: ${CLINIC_NAME:-}
       SUPPORT_CONTACT_EMAIL: ${SUPPORT_CONTACT_EMAIL:-}
       SUPPORT_CONTACT_PHONE: ${SUPPORT_CONTACT_PHONE:-}
+      # Enable only when testing a provisioned private imaging service.
+      AI_SERVICE_ENABLED: ${AI_SERVICE_ENABLED:-false}
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-backend:8000}
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:-}
     ports:
       - "9000:9000"
     depends_on:
@@ -122,5 +126,89 @@ services:
     ports:
       - "8081:8081"
 
+  # Optional local research stack. Supply AI_INTERNAL_KEY, AI_POSTGRES_PASSWORD and AI_WEIGHTS_DIR
+  # (the directory containing the trained checkpoint) before enabling --profile imaging.
+  # Imaging has its own PostgreSQL database and storage. Only the main API can proxy browser requests.
+  ai-postgres:
+    profiles: [imaging]
+    image: postgres:16
+    environment:
+      POSTGRES_DB: imaging
+      POSTGRES_USER: imaging
+      POSTGRES_PASSWORD: ${AI_POSTGRES_PASSWORD:-}
+    volumes:
+      - ai-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "imaging", "-d", "imaging"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    profiles: [imaging]
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: 5m
+      OLLAMA_FLASH_ATTN: "1"
+    mem_limit: 6g
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  ai-backend:
+    profiles: [imaging]
+    build: ./backend/ai-image-recognition
+    depends_on:
+      ai-postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    environment:
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:-}
+      DATABASE_URL: postgresql://imaging@ai-postgres:5432/imaging
+      PGPASSWORD: ${AI_POSTGRES_PASSWORD:-}
+      OLLAMA_HOST: http://ollama:11434
+      VISION_WEIGHTS_PATH: /weights/best_model_5_diseases.pth
+      ENVIRONMENT: research
+    volumes:
+      - xray-data:/data
+      - type: bind
+        source: ${AI_WEIGHTS_DIR:-./backend/ai-image-recognition/weights}
+        target: /weights
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${AI_INTERNAL_KEY:?Set AI_INTERNAL_KEY for the imaging profile}"
+        test -s "$${VISION_WEIGHTS_PATH}"
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, os, sys
+          from urllib.request import Request, urlopen
+          request = Request("http://localhost:8000/ready", headers={"X-Internal-Key": os.environ["AI_INTERNAL_KEY"]})
+          with urlopen(request, timeout=5) as response:
+              sys.exit(0 if json.load(response).get("available") is True else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
 volumes:
   postgres-data:
+  ai-postgres-data:
+  ollama-models:
+  xray-data:

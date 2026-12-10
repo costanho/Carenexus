@@ -160,6 +160,10 @@
 			<artifactId>flyway-database-postgresql</artifactId>
 		</dependency>
 
+		<dependency>
+			<groupId>org.apache.httpcomponents.client5</groupId>
+			<artifactId>httpclient5</artifactId>
+		</dependency>
 		<!-- LiveKit server SDK: room management, access tokens, webhook verification (video calls) -->
 		<dependency>
 			<groupId>io.livekit</groupId>

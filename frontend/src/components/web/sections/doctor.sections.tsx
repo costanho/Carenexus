@@ -20,6 +20,7 @@ const DoctorWebDocuments      = lazy(() => import('../direct/doctor/doctor-web-d
 const DoctorWebPrescription   = lazy(() => import('../direct/doctor/doctor-web-prescription'));
 const DoctorWebLabResults     = lazy(() => import('../direct/doctor/doctor-web-lab-results'));
 const DoctorWebImaging        = lazy(() => import('../direct/doctor/doctor-web-imaging'));
+const DoctorWebAiDiagnosis    = lazy(() => import('../direct/doctor/doctor-web-ai-diagnosis'));
 const DoctorWebCarePlans      = lazy(() => import('../direct/doctor/doctor-web-care-plans'));
 const DoctorWebReferrals      = lazy(() => import('../direct/doctor/doctor-web-referrals'));
 const DoctorWebAiAlerts       = lazy(() => import('../direct/doctor/doctor-web-ai-alerts'));
@@ -76,6 +77,10 @@ export const sections: SectionDef[] = [
   {
     key: 'imaging', label: 'Imaging', icon: 'scan-outline', group: 'CLINICAL',
     render: p => <DoctorWebImaging {...p} />,
+  },
+  {
+    key: 'ai-diagnosis', label: 'AI Diagnosis', icon: 'pulse-outline', group: 'CLINICAL',
+    render: p => <DoctorWebAiDiagnosis {...p} />,
   },
   {
     key: 'care-plans', label: 'Care Plans', icon: 'clipboard-outline', group: 'CLINICAL',

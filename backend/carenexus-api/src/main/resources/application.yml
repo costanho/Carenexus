@@ -41,6 +41,12 @@ jwt:
   secret: ${JWT_SECRET:}
   expiration: ${JWT_EXPIRATION:900000}  # access token lifetime in milliseconds (15 minutes)
 
+ai:
+  service:
+    enabled: ${AI_SERVICE_ENABLED:false}
+    url: ${AI_SERVICE_URL:}
+    internal-key: ${AI_INTERNAL_KEY:}
+
 carenexus:
   # Where this instance runs: development | staging | production. Startup fails when a developer profile
   # (local, docker, test) is combined with staging or production (EnvironmentStartupChecks).

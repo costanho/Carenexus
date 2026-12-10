@@ -1,0 +1,87 @@
+version: '3.8'
+
+# Standalone dev compose for the AI service only.
+# In the full CareNexus stack use the root docker-compose.yml instead —
+# this file is only for running the AI service in isolation during development.
+
+services:
+  postgres_db:
+    image: postgres:15
+    container_name: carenexus-postgres_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: user_postgress
+      POSTGRES_PASSWORD: mypassword
+      POSTGRES_DB: carenexus_posgress_db
+    ports:
+      - "5433:5432"
+    networks:
+      - carenexus-network
+    volumes:
+      - ai-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user_postgress -d carenexus_posgress_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: carenexus-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    networks:
+      - carenexus-network
+    volumes:
+      - ollama-models:/root/.ollama
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: "5m"
+      OLLAMA_FLASH_ATTN: "1"
+    mem_limit: 6g
+    command: serve
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  ai-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: carenexus-ai-backend
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_started
+      postgres_db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://user_postgress:mypassword@carenexus-postgres_db:5432/carenexus_posgress_db
+      OLLAMA_HOST: http://carenexus-ollama:11434
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:?Set the shared internal imaging service key}
+      ENVIRONMENT: development
+    ports:
+      - "8000:8000"
+    networks:
+      - carenexus-network
+      - carenexus_default
+    volumes:
+      - .:/app
+      - /Users/cosy/Documents/Data_2/knowledge_base:/data/chroma
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+volumes:
+  ollama-models:
+  ai-postgres-data:
+
+networks:
+  carenexus-network:
+    driver: bridge
+  carenexus_default:
+    external: true

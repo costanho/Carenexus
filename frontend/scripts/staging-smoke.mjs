@@ -368,7 +368,7 @@ const PAGES = {
     ['consultations', 'Your full consultation history and active sessions'], ['appointments', 'Complete appointment history for your patients'],
     ['patients', 'Patients on your care team, or with an appointment or consultation with you'], ['medical-records', 'All records for patients associated with you'],
     ['documents', null, 'Documents'], ['prescriptions', 'Issue prescriptions and manage the ones you have written'], ['labs', 'Laboratory test results for all your patients'],
-    ['imaging', 'Imaging results for all your patients'], ['care-plans', 'Goals, interventions and review dates'],
+    ['imaging', 'Imaging results for all your patients'], ['ai-diagnosis', 'Review chest X-ray cases'], ['care-plans', 'Goals, interventions and review dates'],
     ['referrals', 'Refer patients to specialists'], ['ai-alerts', null, 'Clinical Alerts'], ['billing', 'Invoices for your consultations'],
     ['messages', 'Conversations with your patients and their caregivers.'], ['notifications', null, 'Notifications'],
     ['profile', 'Your professional profile and contact details'], ['settings', null, 'Settings'], ['help-support', null, 'Help & Support'],

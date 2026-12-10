@@ -179,6 +179,10 @@ public class SecurityConfig {
                         .hasAnyRole("ADMIN", MetricsScrapeAuthenticationFilter.ROLE)
                 // Role gates (first match wins; controllers still do their own self/ownership checks)
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                // An SSE response resumes on an internal async dispatch after doctor and case authorization.
+                .requestMatchers(request -> request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC
+                        && request.getRequestURI().startsWith("/api/ai/cases/")).permitAll()
+                .requestMatchers("/api/ai/**").hasRole("DOCTOR")
                 // Doctor directory used by patients and caregivers for booking: any signed-in user.
                 // /list/active is the legacy alias the booking hooks still call.
                 .requestMatchers(HttpMethod.GET,

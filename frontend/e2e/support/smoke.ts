@@ -173,6 +173,7 @@ export const DOCTOR_SECTIONS: Section[] = [
   { key: 'prescriptions',   nav: 'Prescriptions',   marker: 'Issue prescriptions and manage the ones you have written', title: 'Prescriptions' },
   { key: 'labs',            nav: 'Labs & Results',  marker: 'Laboratory test results for all your patients',      title: 'Labs & Results' },
   { key: 'imaging',         nav: 'Imaging',         marker: 'Imaging results for all your patients',              title: 'Imaging' },
+  { key: 'ai-diagnosis',    nav: 'AI Diagnosis',    marker: 'Review chest X-ray cases', title: 'AI Diagnosis' },
   { key: 'care-plans',      nav: 'Care Plans',      marker: 'Goals, interventions and review dates for the patients in your care', title: 'Care Plans' },
   { key: 'referrals',       nav: 'Referrals',       marker: 'Refer patients to specialists and respond to referrals addressed to you.', title: 'Referrals' },
   // The subtitle becomes the unacknowledged count once it has loaded.
