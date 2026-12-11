@@ -451,8 +451,31 @@ jobs:
           for p in $PROJECTS; do args+=("--project=$p"); done
           npx playwright test "${args[@]}"
 
+      # On CI a failed test runs once more (frontend/playwright.config.ts). A test that passed only on that retry
+      # is flaky: it does not fail the job, but it is listed here and its report is uploaded, so it gets fixed.
+      - name: Report flaky tests
+        id: flaky
+        if: always() && steps.projects.outputs.run == 'true'
+        working-directory: frontend
+        run: |
+          results=e2e-results/results.json
+          if [ ! -f "$results" ]; then
+            echo "No $results (the run did not finish)."
+            exit 0
+          fi
+          flaky="$(jq -r '[.. | objects | select(has("specs")) | .specs[] | select(any(.tests[]; .status == "flaky"))
+            | "\(.file):\(.line) \(.title)"] | .[]' "$results")"
+          if [ -n "$flaky" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Flaky end-to-end tests (passed only on retry)"
+              echo
+              echo "$flaky" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload Playwright report
-        if: failure()
+        if: failure() || steps.flaky.outputs.found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: e2e-report-${{ github.event_name }}

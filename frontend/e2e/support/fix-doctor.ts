@@ -82,16 +82,8 @@ export function cardOf(page: Page, reason: string, control: Locator): Locator {
   return page.locator('div').filter({ has: page.getByText(reason, { exact: true }) }).filter({ has: control }).last();
 }
 
-/** Selects a day in a CalendarPicker inside `scope`, moving forward month by month as needed. */
-export async function pickDate(scope: Locator, days: number): Promise<void> {
-  const { label } = futureDay(days);
-  const day = scope.getByRole('button', { name: label, exact: true });
-  for (let i = 0; i < 4 && !(await day.isVisible()); i++) {
-    await scope.getByRole('button', { name: 'Next month' }).click();
-  }
-  await day.click();
-  await expect(scope.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
-}
+/** Selects a day in a CalendarPicker inside `scope` (shared with the smoke suite). */
+export { pickDate } from './smoke';
 
 /** "h:mm AM/PM" as the doctor's reschedule time slots name it. */
 export function slotLabel(s: Slot): string {

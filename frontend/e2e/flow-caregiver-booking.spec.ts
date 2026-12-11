@@ -2,9 +2,10 @@ import { expect, type Locator, type Page, test } from '@playwright/test';
 import { registerAccount, type RegisteredUser } from './support/accounts';
 import { Api, listAppointments } from './support/api';
 import { JAMES, runTag } from './support/env';
+import { pickCalendarDay, searchDoctors } from './support/smoke';
 import { escapeRe, openSectionAt } from './support/ui';
 import {
-  calendarDayName, cancelAppointments, closeAll, firstFreeSlot, flowPage, type FlowPage, grantCaregiver, marked,
+  cancelAppointments, closeAll, firstFreeSlot, flowPage, type FlowPage, grantCaregiver, marked,
   uniqueSurname, waitForNotifications,
 } from './flows/account-helpers';
 
@@ -20,16 +21,6 @@ import {
 // the appointment itself.
 
 test.describe.configure({ mode: 'serial' });
-
-/** Picks a day in the booking calendar inside `scope`, moving forward month by month as needed. */
-async function pickDay(scope: Locator, isoDate: string): Promise<void> {
-  const day = scope.getByRole('button', { name: calendarDayName(isoDate), exact: true });
-  for (let i = 0; i < 4 && !(await day.isVisible()); i++) {
-    await scope.getByRole('button', { name: 'Next month' }).click();
-  }
-  await day.click();
-  await expect(day).toHaveAttribute('aria-pressed', 'true');
-}
 
 /** The booking form: the element that holds both the "Date & Time" card and the final Book Appointment button. */
 function bookingForm(page: Page): Locator {
@@ -81,11 +72,11 @@ test.describe('flow: caregiver books for a dependent', () => {
 
         const form = bookingForm(c.page);
         await form.getByRole('group', { name: 'Appointment type' }).getByRole('button', { name: /^In Person\b/ }).click();
-        await form.getByLabel('Search doctors', { exact: true }).fill('Banda');
+        await searchDoctors(form, 'Banda');
         await form.getByRole('button', { name: /^Dr\. James Banda\b/ }).click();
         const thirty = form.getByRole('group', { name: 'Duration' }).getByRole('button', { name: '30 min', exact: true });
         if (await thirty.isVisible()) await thirty.click();
-        await pickDay(form, slot.date);
+        await pickCalendarDay(form, slot.date);
         await form.getByRole('button', { name: slot.time, exact: true }).click();
         // In-person visits ask for a clinic location once the clinic has facilities; wait for that list first.
         await expect(form.getByText('Loading clinic locations…')).toHaveCount(0, { timeout: 20_000 });
