@@ -69,8 +69,9 @@ public class ConsentLedgerService {
             log.warn("Consent ledger: grant {} of a {} step does not exist; no row written", event.accessId(), event.kind());
             return Optional.empty();
         }
-        boolean ended = CaregiverGrantRecordedEvent.REVOKED.equals(event.kind())
-                || CaregiverGrantRecordedEvent.EXPIRED.equals(event.kind());
+        boolean revoked = CaregiverGrantRecordedEvent.REVOKED.equals(event.kind())
+                || CaregiverGrantRecordedEvent.GUARDIAN_REJECTED.equals(event.kind());
+        boolean ended = revoked || CaregiverGrantRecordedEvent.EXPIRED.equals(event.kind());
         LocalDateTime now = LocalDateTime.now(clock);
         ConsentRecord row = ConsentRecord.builder()
                 .patientSystemId(grant.getPatientSystemId())
@@ -83,8 +84,7 @@ public class ConsentLedgerService {
                 .signedDate(now)
                 .expiresAt(grant.getExpiresAt())
                 .isActive(!ended)
-                .revokedAt(CaregiverGrantRecordedEvent.REVOKED.equals(event.kind())
-                        ? (grant.getRevokedAt() != null ? grant.getRevokedAt() : now) : null)
+                .revokedAt(revoked ? (grant.getRevokedAt() != null ? grant.getRevokedAt() : now) : null)
                 .build();
         return Optional.of(consentRecordRepository.save(row));
     }

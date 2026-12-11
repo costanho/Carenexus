@@ -342,6 +342,9 @@ public class CaregiverService {
                 .canMessageCareTeam(Boolean.TRUE.equals(request.getCanMessageCareTeam()))
                 .canJoinCalls(Boolean.TRUE.equals(request.getCanJoinCalls()))
                 .guardianAttestedAt(attested ? Instant.now(clockOrDefault()) : null)
+                // V72: the caregiver authorised this grant themselves, so it gives no clinical access until an
+                // administrator verifies their guardian authority (only the basic profile meanwhile).
+                .guardianVerificationStatus(DependentAccess.GUARDIAN_PENDING)
                 .expiresAt(expiresAt)
                 .isActive(true)
                 .build();
@@ -480,6 +483,11 @@ public class CaregiverService {
         clearMessagingApproval(access);
         clearCallsApproval(access);
         access.setGuardianAttestedAt(null);
+        // The patient authorises this grant: no guardian claim to verify
+        access.setGuardianVerificationStatus(null);
+        access.setGuardianDecidedAt(null);
+        access.setGuardianDecidedBySystemId(null);
+        access.setGuardianDecisionReason(null);
         applyCommunicationChanges(access, Boolean.TRUE.equals(request.getCanMessageCareTeam()),
                 Boolean.TRUE.equals(request.getCanJoinCalls()), patientSystemId);
         access.setExpiresAt(expiresAt);
@@ -554,6 +562,100 @@ public class CaregiverService {
             recordGrant(saved, callerSystemId, CaregiverGrantRecordedEvent.REVOKED);
         }
         publishChange(before, saved);
+    }
+
+    // ==================== GUARDIAN VERIFICATION (V72, admin) ====================
+
+    static final String NO_GUARDIAN_CLAIM_MESSAGE = "This access has no guardian claim to verify";
+    static final String GUARDIAN_REJECTED_MESSAGE = "This guardian claim was already rejected";
+    static final String GUARDIAN_VERIFIED_MESSAGE =
+            "This guardian claim was already verified. Revoke the access to remove it.";
+    static final String GUARDIAN_REVOKED_MESSAGE = "This access has been revoked";
+
+    /**
+     * An administrator verifies the guardian authority of a caregiver who created a dependant: PENDING_VERIFICATION
+     * becomes VERIFIED, after which the grant's flags apply as for any other grant. Already VERIFIED: returned
+     * unchanged. Audited GUARDIAN_VERIFY (account event about the caregiver) and UPDATE DEPENDENT_ACCESS; consent
+     * ledger GUARDIAN_VERIFIED. The caller checks the ADMIN role and notifies the caregiver.
+     *
+     * @throws ResourceNotFoundException "Access record not found"
+     * @throws ConflictException         no guardian claim, rejected, or revoked
+     */
+    @Transactional
+    public DependentAccess verifyGuardianClaim(String adminSystemId, Integer accessId, String note) {
+        DependentAccess access = dependentAccessRepository.findForUpdateById(accessId)
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND_MESSAGE));
+        String status = access.getGuardianVerificationStatus();
+        if (status == null) {
+            throw new ConflictException(NO_GUARDIAN_CLAIM_MESSAGE);
+        }
+        if (DependentAccess.GUARDIAN_VERIFIED.equals(status)) {
+            return access;
+        }
+        if (DependentAccess.GUARDIAN_REJECTED.equals(status)) {
+            throw new ConflictException(GUARDIAN_REJECTED_MESSAGE);
+        }
+        if (!Boolean.TRUE.equals(access.getIsActive()) || access.getRevokedAt() != null) {
+            throw new ConflictException(GUARDIAN_REVOKED_MESSAGE);
+        }
+        DependentAccess before = copyOf(access);
+        access.setGuardianVerificationStatus(DependentAccess.GUARDIAN_VERIFIED);
+        access.setGuardianDecidedAt(Instant.now(clockOrDefault()));
+        access.setGuardianDecidedBySystemId(adminSystemId);
+        access.setGuardianDecisionReason(note == null || note.isBlank() ? null : note.trim());
+        DependentAccess saved = dependentAccessRepository.save(access);
+        auditService.logAccountEvent(adminSystemId, "GUARDIAN_VERIFY", RESOURCE, saved.getCaregiverSystemId(), "SUCCESS");
+        auditService.logClinicalAccess("UPDATE", RESOURCE, accessId, saved.getPatientSystemId());
+        recordGrant(saved, adminSystemId, CaregiverGrantRecordedEvent.GUARDIAN_VERIFIED);
+        publishChange(before, saved);
+        return saved;
+    }
+
+    /**
+     * An administrator rejects the guardian claim: PENDING_VERIFICATION becomes REJECTED with the reason, and the
+     * grant is revoked in the same step (approvals cleared, conversation memberships end through the usual change
+     * event). The dependant's account is kept. Already REJECTED: returned unchanged (the first reason is kept).
+     * Audited GUARDIAN_REJECT and DELETE DEPENDENT_ACCESS; consent ledger GUARDIAN_REJECTED.
+     *
+     * @throws BadRequestException       without a reason
+     * @throws ResourceNotFoundException "Access record not found"
+     * @throws ConflictException         no guardian claim, or already verified
+     */
+    @Transactional
+    public DependentAccess rejectGuardianClaim(String adminSystemId, Integer accessId, String reason) {
+        String cleanReason = reason == null ? null : reason.trim();
+        if (cleanReason == null || cleanReason.isEmpty()) {
+            throw new BadRequestException("Reason is required");
+        }
+        DependentAccess access = dependentAccessRepository.findForUpdateById(accessId)
+                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND_MESSAGE));
+        String status = access.getGuardianVerificationStatus();
+        if (status == null) {
+            throw new ConflictException(NO_GUARDIAN_CLAIM_MESSAGE);
+        }
+        if (DependentAccess.GUARDIAN_REJECTED.equals(status)) {
+            return access;
+        }
+        if (DependentAccess.GUARDIAN_VERIFIED.equals(status)) {
+            throw new ConflictException(GUARDIAN_VERIFIED_MESSAGE);
+        }
+        DependentAccess before = copyOf(access);
+        access.setGuardianVerificationStatus(DependentAccess.GUARDIAN_REJECTED);
+        access.setGuardianDecidedAt(Instant.now(clockOrDefault()));
+        access.setGuardianDecidedBySystemId(adminSystemId);
+        access.setGuardianDecisionReason(cleanReason);
+        access.setIsActive(false);
+        if (access.getRevokedAt() == null) {
+            access.setRevokedAt(LocalDateTime.now());
+        }
+        clearMessagingApproval(access);
+        clearCallsApproval(access);
+        DependentAccess saved = dependentAccessRepository.save(access);
+        auditService.logAccountEvent(adminSystemId, "GUARDIAN_REJECT", RESOURCE, saved.getCaregiverSystemId(), "SUCCESS");
+        auditService.logClinicalAccess("DELETE", RESOURCE, accessId, saved.getPatientSystemId());
+        recordGrant(saved, adminSystemId, CaregiverGrantRecordedEvent.GUARDIAN_REJECTED);
+        publishChange(before, saved);
+        return saved;
     }
 
     // ==================== ACTIVITY FEED ====================
@@ -1000,6 +1102,10 @@ public class CaregiverService {
                 .callsApprovedAt(a.getCallsApprovedAt())
                 .callsApprovedBySystemId(a.getCallsApprovedBySystemId())
                 .guardianAttestedAt(a.getGuardianAttestedAt())
+                .guardianVerificationStatus(a.getGuardianVerificationStatus())
+                .guardianDecidedAt(a.getGuardianDecidedAt())
+                .guardianDecidedBySystemId(a.getGuardianDecidedBySystemId())
+                .guardianDecisionReason(a.getGuardianDecisionReason())
                 .authorizedDate(a.getAuthorizedDate())
                 .expiresAt(a.getExpiresAt())
                 .revokedAt(a.getRevokedAt())
@@ -1161,6 +1267,9 @@ public class CaregiverService {
                 .pendingApproval(isApprovalPending(access))
                 .accessStatus(accessStatus(access))
                 .guardianAttestedAt(access.getGuardianAttestedAt())
+                .guardianVerificationStatus(access.getGuardianVerificationStatus())
+                .guardianDecidedAt(access.getGuardianDecidedAt())
+                .guardianDecisionReason(access.getGuardianDecisionReason())
                 .managed(managed)
                 .canInvite(caregiverView && managed && active
                         && access.getCaregiverSystemId().equals(access.getAuthorizedBySystemId()));

@@ -457,6 +457,10 @@ export default function PatientProxyMobileAddDependent({
           <Text style={[styles.cardSub, { fontSize: s(13), textAlign: 'center', lineHeight: s(20) }]}>
             {created.firstName} {created.lastName} has been added as a linked patient under your care.
           </Text>
+          <Text style={[styles.cardSub, { fontSize: s(12), textAlign: 'center', lineHeight: s(18) }]}>
+            Next, CareNexus checks that you are {created.firstName}&apos;s parent or legal guardian. Until then you see
+            only the profile. The rest of the access you chose starts once you are verified, and we will notify you.
+          </Text>
 
           {created.email && created.password ? (
             <View style={[styles.credentialsBox, { borderRadius: s(12), padding: s(16), gap: s(10) }]}>

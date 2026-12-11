@@ -100,6 +100,7 @@ const ADMIN_LINKS: DeepLink[] = [
   { target: 'CORRECTIONS',            section: 'corrections',      label: 'Correction requests' },
   { target: 'ADMIN_CLINICIAN_QUEUE',  section: 'clinician-queue',  label: 'Clinician verification' },
   { target: 'ADMIN_ACCOUNT_REQUESTS', section: 'account-requests', label: 'Account requests' },
+  { target: 'ADMIN_GUARDIAN_QUEUE',   section: 'guardian-claims',  label: 'Guardian verification' },
   { target: 'ADMIN_BILLING',          section: 'billing',          label: 'Billing' },
 ];
 

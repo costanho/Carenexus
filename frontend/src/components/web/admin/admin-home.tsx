@@ -10,6 +10,7 @@ import { useSectionNav } from '@/hooks/use-section-nav';
 import { listPendingDoctors } from '@/lib/admin/api';
 import { countOpenClaims, listAdminInvoices } from '@/lib/admin/billing-api';
 import { countUnassignedCorrections } from '@/lib/admin/corrections-api';
+import { countPendingGuardianClaims } from '@/lib/admin/guardian-claims';
 import { countPendingDeletionRequests } from '@/lib/admin/ops-api';
 import { navGroups, ROLE_THEME, type RoleTheme, type SectionParamsInput, type SectionProps } from '@/lib/nav/sections';
 import { fetchSupportThreads } from '@/lib/support/api';
@@ -173,6 +174,7 @@ export default function AdminHome({ navigate, theme }: Partial<SectionProps>) {
 
   const pendingClinicians = useCount(countPendingClinicians, 'The number of pending verifications could not be loaded.');
   const accountRequests = useCount(countPendingDeletionRequests, 'The number of open account requests could not be loaded.');
+  const guardianClaims  = useCount(countPendingGuardianClaims, 'The number of guardian claims to verify could not be loaded.');
   const openClaims      = useCount(countOpenClaims, 'The number of open insurance claims could not be loaded.');
   const overdueInvoices = useCount(countOverdueInvoices, 'The number of overdue invoices could not be loaded.');
   const corrections     = useCount(countUnassignedCorrections, 'The number of unassigned correction requests could not be loaded.');
@@ -186,6 +188,10 @@ export default function AdminHome({ navigate, theme }: Partial<SectionProps>) {
     {
       key: 'account-requests', title: 'Open account requests', icon: 'person-remove-outline',
       section: 'account-requests', linkText: 'Review deletion requests', state: accountRequests,
+    },
+    {
+      key: 'guardian-claims', title: 'Guardian claims to verify', icon: 'people-circle-outline',
+      section: 'guardian-claims', linkText: 'Open guardian verification', state: guardianClaims,
     },
     {
       key: 'claims', title: 'Open insurance claims', icon: 'document-attach-outline',

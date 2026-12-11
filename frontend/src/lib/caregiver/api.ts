@@ -5,7 +5,7 @@ import type { PageResponse } from '@/lib/api/types';
 import type {
   AccessRequestStatus, ActivityQuery, CaregiverAccessRequest, CaregiverActivityPage, CaregiverAppointment,
   CaregiverConsultation, CaregiverDependent, CreateAccessRequestBody, CreateDependentBody, DependentProfile,
-  NarrowAccessBody, UpdateDependentProfileBody,
+  GuardianVerificationStatus, NarrowAccessBody, UpdateDependentProfileBody,
 } from './types';
 
 // The caregiver's API client: one function per endpoint. The caregiver is always the signed-in user (taken from
@@ -17,6 +17,10 @@ const ACCESS_REQUESTS = '/api/caregiver/access-requests';
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function guardianStatus(value: unknown): GuardianVerificationStatus | null {
+  return value === 'PENDING_VERIFICATION' || value === 'VERIFIED' || value === 'REJECTED' ? value : null;
 }
 
 /**
@@ -47,6 +51,9 @@ export function toDependent(row: unknown): CaregiverDependent {
     managed:                 r.managed === true,
     canInvite:               r.canInvite === true,
     guardianAttestedAt:      text(r.guardianAttestedAt),
+    guardianVerificationStatus: guardianStatus(r.guardianVerificationStatus),
+    guardianDecidedAt:       text(r.guardianDecidedAt),
+    guardianDecisionReason:  text(r.guardianDecisionReason),
     caregiverName:           text(r.caregiverName),
     caregiverEmail:          text(r.caregiverEmail),
     patientPhone:            text(r.patientPhone),

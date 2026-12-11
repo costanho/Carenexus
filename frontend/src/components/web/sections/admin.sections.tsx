@@ -7,6 +7,7 @@ import { HelpSupportSection, NotificationsSection } from './shared-sections';
 // (`/dashboard/admin?section=<key>`), the home overview and notification links all read this list.
 // Keys are stable: backend notification links depend on them (CONTRACTS 7.1 and 12.1):
 //   ADMIN_CLINICIAN_QUEUE -> clinician-queue, ADMIN_ACCOUNT_REQUESTS -> account-requests,
+//   ADMIN_GUARDIAN_QUEUE -> guardian-claims,
 //   ADMIN_BILLING and BILLING -> billing, CORRECTIONS -> corrections, MESSAGES -> messages (support inbox),
 //   ACCOUNT_SECURITY -> account.
 // Admin screens live in components/web/admin/admin-<section>.tsx and take SectionProps.
@@ -16,6 +17,7 @@ const AdminUsers           = lazy(() => import('../admin/admin-users'));
 const AdminUserDetail      = lazy(() => import('../admin/admin-user-detail'));
 const AdminClinicianQueue  = lazy(() => import('../admin/admin-clinician-queue'));
 const AdminAccountRequests = lazy(() => import('../admin/admin-account-requests'));
+const AdminGuardianClaims  = lazy(() => import('../admin/admin-guardian-claims'));
 const AdminCorrections     = lazy(() => import('../admin/admin-corrections'));
 const AdminBilling         = lazy(() => import('../admin/admin-billing'));
 const AdminSupportInbox    = lazy(() => import('../admin/admin-support-inbox'));
@@ -70,6 +72,10 @@ export const sections: SectionDef[] = [
   {
     key: 'account-requests', label: 'Account requests', icon: 'person-remove-outline', group: 'PEOPLE',
     render: p => <AdminAccountRequests {...p} />,
+  },
+  {
+    key: 'guardian-claims', label: 'Guardian verification', icon: 'people-circle-outline', group: 'PEOPLE',
+    render: p => <AdminGuardianClaims {...p} />,
   },
 
   // Records and money

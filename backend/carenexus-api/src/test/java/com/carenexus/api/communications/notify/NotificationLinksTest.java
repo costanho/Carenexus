@@ -41,6 +41,7 @@ class NotificationLinksTest {
             CORRECTIONS            | section=medical-records&id=7&tab=corrections  | section=medical-records&id=7&tab=corrections       | section=documents-results&patient=PAT-00001&id=7&tab=corrections    | section=corrections&id=7
             ADMIN_CLINICIAN_QUEUE  | -                                             | -                                                  | -                                                                   | section=clinician-queue&id=7
             ADMIN_ACCOUNT_REQUESTS | -                                             | -                                                  | -                                                                   | section=account-requests&id=7
+            ADMIN_GUARDIAN_QUEUE   | -                                             | -                                                  | -                                                                   | section=guardian-claims&id=7
             ADMIN_BILLING          | -                                             | -                                                  | -                                                                   | section=billing&id=7
             """)
     void everyTarget_forEveryRole(NotificationTarget target, String patient, String doctor, String proxy, String admin) {
