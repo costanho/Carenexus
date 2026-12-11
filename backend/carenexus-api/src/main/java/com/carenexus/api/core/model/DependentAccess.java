@@ -53,6 +53,10 @@ public class DependentAccess {
     @Builder.Default
     private Boolean canViewLabResults = false;
 
+    @Column(name = "can_view_care_plans", nullable = false)
+    @Builder.Default
+    private Boolean canViewCarePlans = false;
+
     @Column(name = "can_view_imaging", nullable = false)
     @Builder.Default
     private Boolean canViewImaging = false;

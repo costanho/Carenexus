@@ -48,8 +48,12 @@ public enum PatientPermission {
     MANAGE_BILLING("INVOICE", true, DependentAccess::getCanManageBilling),
 
     // ---- Care plans, health tracking, referrals, documents, AI alerts, care team ----
-    /** View care plans. Caregiver needs can_view_records or can_manage_care_plan (changes: {@link #MANAGE_CARE_PLAN}). */
-    CARE_PLANS("CARE_PLAN", false, access -> Boolean.TRUE.equals(access.getCanViewRecords())
+    /**
+     * View care plans. Caregiver needs can_view_care_plans (V71), or can_manage_care_plan, which implies viewing
+     * (changes: {@link #MANAGE_CARE_PLAN}). can_view_records does NOT grant care plans: the patient chooses them
+     * separately (Phase 1 alignment brief, consent finding).
+     */
+    CARE_PLANS("CARE_PLAN", false, access -> Boolean.TRUE.equals(access.getCanViewCarePlans())
             || Boolean.TRUE.equals(access.getCanManageCarePlan())),
     /** View vitals, readings and symptom logs. Caregiver needs can_view_records. */
     HEALTH_METRICS("HEALTH_METRIC", false, DependentAccess::getCanViewRecords),

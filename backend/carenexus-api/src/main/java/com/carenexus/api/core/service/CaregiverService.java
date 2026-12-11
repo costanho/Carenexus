@@ -330,6 +330,7 @@ public class CaregiverService {
                 .canViewAppointments(Boolean.TRUE.equals(request.getCanViewAppointments()))
                 .canViewMedications(Boolean.TRUE.equals(request.getCanViewMedications()))
                 .canViewLabResults(Boolean.TRUE.equals(request.getCanViewLabResults()))
+                .canViewCarePlans(Boolean.TRUE.equals(request.getCanViewCarePlans()))
                 .canViewImaging(Boolean.TRUE.equals(request.getCanViewImaging()))
                 .canViewConsultations(Boolean.TRUE.equals(request.getCanViewConsultations()))
                 .canScheduleAppointments(Boolean.TRUE.equals(request.getCanScheduleAppointments()))
@@ -465,6 +466,7 @@ public class CaregiverService {
         access.setCanViewAppointments(Boolean.TRUE.equals(request.getCanViewAppointments()));
         access.setCanViewMedications(Boolean.TRUE.equals(request.getCanViewMedications()));
         access.setCanViewLabResults(Boolean.TRUE.equals(request.getCanViewLabResults()));
+        access.setCanViewCarePlans(Boolean.TRUE.equals(request.getCanViewCarePlans()));
         access.setCanViewImaging(Boolean.TRUE.equals(request.getCanViewImaging()));
         access.setCanViewConsultations(Boolean.TRUE.equals(request.getCanViewConsultations()));
         access.setCanScheduleAppointments(Boolean.TRUE.equals(request.getCanScheduleAppointments()));
@@ -727,6 +729,7 @@ public class CaregiverService {
                 || turnsOnWithout(PatientPermission.APPOINTMENTS, request.getCanViewAppointments(), access.getCanViewAppointments(), access)
                 || turnsOnWithout(PatientPermission.MEDICATIONS, request.getCanViewMedications(), access.getCanViewMedications(), access)
                 || turnsOnWithout(PatientPermission.LAB_RESULTS, request.getCanViewLabResults(), access.getCanViewLabResults(), access)
+                || turnsOnWithout(PatientPermission.CARE_PLANS, request.getCanViewCarePlans(), access.getCanViewCarePlans(), access)
                 || turnsOnWithout(PatientPermission.IMAGING, request.getCanViewImaging(), access.getCanViewImaging(), access)
                 || turnsOnWithout(PatientPermission.CONSULTATIONS, request.getCanViewConsultations(), access.getCanViewConsultations(), access)
                 || turnsOnWithout(PatientPermission.MANAGE_APPOINTMENTS, request.getCanScheduleAppointments(), access.getCanScheduleAppointments(), access)
@@ -740,7 +743,7 @@ public class CaregiverService {
     }
 
     /**
-     * The stored data flags follow the access level: FULL_ACCESS stores all ten data flags true, VIEW_ONLY stores
+     * The stored data flags follow the access level: FULL_ACCESS stores all eleven data flags true, VIEW_ONLY stores
      * the three write flags false. EDIT_ONLY and CUSTOM keep the flags as set. Communication flags are untouched.
      */
     static void normalizeFlags(DependentAccess access) {
@@ -749,6 +752,7 @@ public class CaregiverService {
             access.setCanViewAppointments(true);
             access.setCanViewMedications(true);
             access.setCanViewLabResults(true);
+            access.setCanViewCarePlans(true);
             access.setCanViewImaging(true);
             access.setCanViewConsultations(true);
             access.setCanScheduleAppointments(true);
@@ -960,6 +964,7 @@ public class CaregiverService {
         if (request.getCanViewAppointments() != null)     access.setCanViewAppointments(request.getCanViewAppointments());
         if (request.getCanViewMedications() != null)      access.setCanViewMedications(request.getCanViewMedications());
         if (request.getCanViewLabResults() != null)       access.setCanViewLabResults(request.getCanViewLabResults());
+        if (request.getCanViewCarePlans() != null)        access.setCanViewCarePlans(request.getCanViewCarePlans());
         if (request.getCanViewImaging() != null)          access.setCanViewImaging(request.getCanViewImaging());
         // canMessageCareTeam / canJoinCalls: see applyCommunicationChanges (they carry the approval rule)
         if (request.getCanViewConsultations() != null)    access.setCanViewConsultations(request.getCanViewConsultations());
@@ -981,6 +986,7 @@ public class CaregiverService {
                 .canViewAppointments(a.getCanViewAppointments())
                 .canViewMedications(a.getCanViewMedications())
                 .canViewLabResults(a.getCanViewLabResults())
+                .canViewCarePlans(a.getCanViewCarePlans())
                 .canViewImaging(a.getCanViewImaging())
                 .canMessageCareTeam(a.getCanMessageCareTeam())
                 .canViewConsultations(a.getCanViewConsultations())
@@ -1134,6 +1140,7 @@ public class CaregiverService {
                 .canViewAppointments(access.getCanViewAppointments())
                 .canViewMedications(access.getCanViewMedications())
                 .canViewLabResults(access.getCanViewLabResults())
+                .canViewCarePlans(access.getCanViewCarePlans())
                 .canViewImaging(access.getCanViewImaging())
                 .canMessageCareTeam(access.getCanMessageCareTeam())
                 .canViewConsultations(access.getCanViewConsultations())

@@ -62,6 +62,7 @@ export type ViewFlag =
   | 'canViewAppointments'
   | 'canViewMedications'
   | 'canViewLabResults'
+  | 'canViewCarePlans'
   | 'canViewImaging'
   | 'canViewConsultations';
 
