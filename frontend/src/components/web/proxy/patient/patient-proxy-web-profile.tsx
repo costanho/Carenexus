@@ -21,7 +21,9 @@ import {
   fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile,
 } from '@/lib/caregiver/api';
 import { CommunicationFields, PermissionFields } from '@/lib/caregiver/permission-fields';
-import { effectivePermission, effectivePermissions, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
+import {
+  effectivePermission, effectivePermissions, guardianClaimNotice, hasCaregiverPermission, isGrantActive,
+} from '@/lib/caregiver/permissions';
 import {
   HEALTH_FIELDS, healthChanges, healthDefaults, healthProfileSchema, type HealthProfileValues,
   PERSONAL_FIELDS, personalChanges, personalDefaults, personalDetailsSchema, type PersonalDetailsValues,
@@ -505,6 +507,7 @@ export default function PatientProxyWebProfile({
 
   const name = (data ? `${data.firstName ?? ''} ${data.lastName ?? ''}` : dependent.patientName ?? '').trim() || 'Your loved one';
   const firstName = (data?.firstName ?? dependent.patientName ?? '').trim().split(/\s+/)[0] || 'the patient';
+  const guardian = guardianClaimNotice(dependent, firstName);
   const status = canSeeRecords ? (data?.healthStatus ?? dependent.patientHealthStatus ?? null) : null;
   const dob = data?.dateOfBirth ?? dependent.patientDateOfBirth;
   const gender = data?.gender ?? dependent.patientGender;
@@ -601,6 +604,8 @@ export default function PatientProxyWebProfile({
             action={profile.errorStatus === 403 ? undefined : { label: 'Retry', onPress: profile.refetch }}
           />
         ) : null}
+
+        {guardian ? <Banner tone={guardian.tone} text={`${guardian.title}. ${guardian.text}`} /> : null}
 
         {/* ── Summary ── */}
         <HeroCard

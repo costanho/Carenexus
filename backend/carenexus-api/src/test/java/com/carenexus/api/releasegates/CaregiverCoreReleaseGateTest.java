@@ -150,8 +150,12 @@ class CaregiverCoreReleaseGateTest extends CommittedIntegrationTest {
         assertTrue(body.path("patientEmail").isNull());
         assertEquals("Rudo Moyo", body.path("patientName").asText());
         assertEquals("FEMALE", body.path("patientGender").asText());
-        assertEquals("O+", body.path("patientBloodType").asText());
-        assertEquals("STABLE", body.path("patientHealthStatus").asText());
+        // V72: the guardian claim waits for an administrator; until then only the basic profile is shared
+        assertEquals("PENDING_VERIFICATION", body.path("guardianVerificationStatus").asText());
+        assertTrue(body.path("patientBloodType").isNull(), body.toString());
+        assertTrue(body.path("patientHealthStatus").isNull(), body.toString());
+        assertEquals("O+", jdbc.queryForObject("SELECT blood_type FROM patients WHERE system_id = 'PAT-00003'",
+                String.class));
 
         Map<String, Object> user = jdbc.queryForMap(
                 "SELECT email, password_hash, role, is_active FROM users WHERE system_id = 'PAT-00003'");

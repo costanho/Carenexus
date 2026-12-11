@@ -1,0 +1,109 @@
+import { z } from 'zod';
+import type { StatusTone } from '@/components/web/ui';
+import { fetchPage } from '@/lib/api/paged';
+import type { PageResponse } from '@/lib/api/types';
+import { api } from '@/lib/auth/auth.interceptor';
+
+// Guardian claims (V72): a caregiver who creates a dependant claims to be the dependant's parent or legal guardian.
+// Until an administrator verifies the claim the caregiver sees only the dependant's profile. Rejecting it ends the
+// caregiver's access. Endpoints: /api/admin/guardian-claims (ADMIN only, not facility administrators).
+
+export const GUARDIAN_CLAIM_STATUSES = ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED'] as const;
+export type GuardianClaimStatus = typeof GUARDIAN_CLAIM_STATUSES[number];
+
+export const GUARDIAN_CLAIM_STATUS_LABEL: Record<GuardianClaimStatus, string> = {
+  PENDING_VERIFICATION: 'Waiting for verification',
+  VERIFIED:             'Verified',
+  REJECTED:             'Rejected',
+};
+
+export function isGuardianClaimStatus(value: unknown): value is GuardianClaimStatus {
+  return typeof value === 'string' && (GUARDIAN_CLAIM_STATUSES as readonly string[]).includes(value);
+}
+
+export interface AdminGuardianClaim {
+  accessId:            number;
+  status:              GuardianClaimStatus;
+  relationship:        string | null;
+  /** When the caregiver attested to being the parent or legal guardian; null for dependants created with sign-in details. */
+  guardianAttestedAt:  string | null;
+  createdAt:           string | null;
+  caregiverSystemId:   string;
+  caregiverName:       string | null;
+  caregiverEmail:      string | null;
+  caregiverPhone:      string | null;
+  patientSystemId:     string;
+  patientName:         string | null;
+  patientDateOfBirth:  string | null;
+  patientGender:       string | null;
+  /** True while the dependant's account has no password (the caregiver manages it). */
+  managed:             boolean;
+  accessLevel:         string | null;
+  grantActive:         boolean;
+  decidedAt:           string | null;
+  /** Null with a decision time: an existing grant the V72 migration marked verified. */
+  decidedBySystemId:   string | null;
+  decisionReason:      string | null;
+}
+
+export function guardianClaimState(claim: Pick<AdminGuardianClaim, 'status' | 'decidedBySystemId' | 'decidedAt'>): { label: string; tone: StatusTone } {
+  if (claim.status === 'PENDING_VERIFICATION') return { label: 'Waiting for verification', tone: 'warning' };
+  if (claim.status === 'REJECTED') return { label: 'Rejected, access ended', tone: 'danger' };
+  if (!claim.decidedBySystemId && claim.decidedAt) return { label: 'Verified (existing dependant)', tone: 'success' };
+  return { label: 'Verified', tone: 'success' };
+}
+
+/** "Rudo Moyo", or the system id when the row carries no name. */
+export function claimCaregiverName(claim: Pick<AdminGuardianClaim, 'caregiverName' | 'caregiverSystemId'>): string {
+  return claim.caregiverName?.trim() || claim.caregiverSystemId;
+}
+
+export function claimPatientName(claim: Pick<AdminGuardianClaim, 'patientName' | 'patientSystemId'>): string {
+  return claim.patientName?.trim() || claim.patientSystemId;
+}
+
+export const rejectGuardianClaimSchema = z.object({
+  reason: z.string().trim()
+    .min(1, 'Enter the reason. The caregiver sees it.')
+    .max(500, 'The reason must be at most 500 characters'),
+});
+export type RejectGuardianClaimValues = z.infer<typeof rejectGuardianClaimSchema>;
+
+/** Shown wherever a claim can be decided. */
+export const GUARDIAN_CLAIM_STATEMENT =
+  'Verify only when you have confirmed that the caregiver is the parent or legal guardian, for example from a birth '
+  + 'certificate or a court order. Until then the caregiver sees only the dependant\'s profile. Rejecting ends their access.';
+
+// ─── API ──────────────────────────────────────────────────────────────────────
+
+/** GET /api/admin/guardian-claims: oldest first; no status = every claim. */
+export function listGuardianClaims(status: GuardianClaimStatus | undefined, page: number, size?: number): Promise<PageResponse<AdminGuardianClaim>> {
+  return fetchPage<AdminGuardianClaim>('/api/admin/guardian-claims', page, size, { status });
+}
+
+/** GET /api/admin/guardian-claims/{accessId}: one claim (notification deep link). */
+export async function getGuardianClaim(accessId: number): Promise<AdminGuardianClaim> {
+  const { data } = await api.get<AdminGuardianClaim>(`/api/admin/guardian-claims/${accessId}`);
+  return data;
+}
+
+/** POST /api/admin/guardian-claims/{accessId}/verify: the note is optional and kept with the decision. */
+export async function verifyGuardianClaim(accessId: number, note?: string): Promise<AdminGuardianClaim> {
+  const { data } = await api.post<AdminGuardianClaim>(
+    `/api/admin/guardian-claims/${accessId}/verify`,
+    note?.trim() ? { reason: note.trim() } : {},
+  );
+  return data;
+}
+
+/** POST /api/admin/guardian-claims/{accessId}/reject: ends the caregiver's access; the reason is shown to them. */
+export async function rejectGuardianClaim(accessId: number, reason: string): Promise<AdminGuardianClaim> {
+  const { data } = await api.post<AdminGuardianClaim>(`/api/admin/guardian-claims/${accessId}/reject`, { reason });
+  return data;
+}
+
+/** Number of claims waiting for verification (for the admin home overview). */
+export async function countPendingGuardianClaims(): Promise<number> {
+  const page = await listGuardianClaims('PENDING_VERIFICATION', 0, 1);
+  return page.totalElements;
+}

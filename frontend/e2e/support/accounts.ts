@@ -142,6 +142,14 @@ export async function approveClinician(admin: Api, doctorSystemId: string): Prom
   await admin.ok(admin.post(`/api/admin/doctors/${encodeURIComponent(doctorSystemId)}/verify`), `approve clinician ${doctorSystemId}`);
 }
 
+/**
+ * An administrator verifies the guardian claim of a caregiver-created dependant (V72), so the caregiver's chosen
+ * access takes effect. Until then the caregiver sees only the profile.
+ */
+export async function verifyGuardianClaim(admin: Api, accessId: number): Promise<void> {
+  await admin.ok(admin.post(`/api/admin/guardian-claims/${accessId}/verify`), `verify guardian claim ${accessId}`);
+}
+
 /** Registers a throwaway doctor and has the administrator approve it, so it can sign in. */
 export async function registerApprovedDoctor(admin: Api, opts: Omit<RegisterOptions, 'role'> = {}): Promise<RegisteredUser> {
   const doctor = await registerAccount({ ...opts, role: 'doctor' });

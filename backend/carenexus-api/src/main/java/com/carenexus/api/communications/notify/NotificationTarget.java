@@ -25,5 +25,7 @@ public enum NotificationTarget {
     CORRECTIONS,
     ADMIN_CLINICIAN_QUEUE,
     ADMIN_ACCOUNT_REQUESTS,
+    /** Guardian claims of caregiver-created dependants waiting for verification (V72). */
+    ADMIN_GUARDIAN_QUEUE,
     ADMIN_BILLING
 }

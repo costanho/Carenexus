@@ -136,7 +136,9 @@ public class AccessNotifications {
                 message = "Your access to " + patientName + "'s information has expired";
             }
             default -> {
-                return; // NARROWED: the caregiver reduced their own access
+                // NARROWED: the caregiver reduced their own access. GUARDIAN_VERIFIED / GUARDIAN_REJECTED: notified
+                // by guardianClaimDecided (it carries the administrator's reason).
+                return;
             }
         }
         publishAccessChange(event.caregiverSystemId(), event.patientSystemId(), event.actorSystemId(), title, message,
@@ -155,6 +157,24 @@ public class AccessNotifications {
                 "Your access expires soon",
                 "Your access to " + name + "'s information ends on " + NOTICE_DATE.format(expiresAt),
                 "ACCESS_EXPIRING:" + grant.getAccessId() + ":" + expiresAt.toLocalDate());
+    }
+
+    /**
+     * The caregiver's notice of an administrator's decision on their guardian claim (V72). A rejection carries the
+     * administrator's reason. Once per grant and decision (dedupe key).
+     */
+    public boolean guardianClaimDecided(DependentAccess grant, String adminSystemId) {
+        String name = people.patientName(grant.getPatientSystemId());
+        boolean verified = DependentAccess.GUARDIAN_VERIFIED.equals(grant.getGuardianVerificationStatus());
+        String title = verified ? "Guardian authority verified" : "Guardian authority not verified";
+        String message = verified
+                ? "An administrator verified that you are " + name + "'s parent or legal guardian. "
+                        + "You can now see the information you were given access to."
+                : "An administrator could not verify that you are " + name + "'s parent or legal guardian, so your "
+                        + "access was removed."
+                        + (grant.getGuardianDecisionReason() == null ? "" : " Reason: " + grant.getGuardianDecisionReason());
+        return publishAccessChange(grant.getCaregiverSystemId(), grant.getPatientSystemId(), adminSystemId, title,
+                message, "GUARDIAN_" + grant.getGuardianVerificationStatus() + ":" + grant.getAccessId());
     }
 
     private boolean publishAccessChange(String caregiverSystemId, String patientSystemId, String actorSystemId,

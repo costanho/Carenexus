@@ -1,5 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
-import { registerAccount } from './support/accounts';
+import { loginAdmin, registerAccount, verifyGuardianClaim } from './support/accounts';
 import { Api, type Clients, disposeAll, loginAll, restoreSarahConsent, sarahGrant } from './support/api';
 import { type DemoUser, ROLE_HOME, SARAH, THOMAS, throwawayEmail } from './support/env';
 import { CHANGE_PASSWORD_PATH, finishSignIn, submitLogin } from './support/ui';
@@ -277,8 +277,19 @@ test.describe('smoke caregiver access', () => {
         const dep = deps.find(d => d.patientEmail === depEmail);
         expect(dep, 'dependent linked on the server').toBeTruthy();
         expect(dep.accessLevel).toBe('VIEW_ONLY');
-        expect(dep.patientBloodType).toBe('B+');
-        expect(dep.patientDateOfBirth, 'date of birth stored as entered').toBe('1950-03-15');
+        // V72: the health profile stays hidden until an administrator verifies the guardian claim.
+        expect(dep.guardianVerificationStatus).toBe('PENDING_VERIFICATION');
+        expect(dep.patientBloodType, 'blood type hidden while the claim is pending').toBeNull();
+        const admin = await loginAdmin();
+        try {
+          await verifyGuardianClaim(admin, dep.accessId);
+        } finally {
+          await admin.dispose();
+        }
+        const after = (await capi.ok(capi.get<any[]>('/api/caregiver/dependents'), 'dependents')).find(d => d.patientEmail === depEmail);
+        expect(after.guardianVerificationStatus).toBe('VERIFIED');
+        expect(after.patientBloodType).toBe('B+');
+        expect(after.patientDateOfBirth, 'date of birth stored as entered').toBe('1950-03-15');
       } finally {
         await capi.dispose();
       }

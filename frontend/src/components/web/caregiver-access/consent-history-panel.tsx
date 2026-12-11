@@ -20,6 +20,8 @@ const EVENT_TONES: Record<string, StatusTone> = {
   NARROWED:               'info',
   REVOKED:                'danger',
   EXPIRED:                'neutral',
+  GUARDIAN_VERIFIED:      'success',
+  GUARDIAN_REJECTED:      'danger',
 };
 
 function ConsentRow({ record, showCaregiver }: { record: ConsentRecord; showCaregiver: boolean }) {

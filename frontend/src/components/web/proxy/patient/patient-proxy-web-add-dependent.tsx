@@ -387,6 +387,13 @@ function CreatedView({ created, copy, onDone }: {
           ? `${name} was already added by your earlier attempt and is now linked under your care. No second account was created.`
           : `${name} has been added as a linked patient under your care.`}
       </Text>
+      {dependent.guardianVerificationStatus === 'PENDING_VERIFICATION' ? (
+        <Banner
+          tone="warning"
+          text={`Next, CareNexus checks that you are ${firstName}'s parent or legal guardian. Until then you see only `
+            + `${firstName}'s profile. The rest of the access you chose starts once you are verified, and we will notify you.`}
+        />
+      ) : null}
 
       {canSignIn ? (
         <View style={styles.credentials}>

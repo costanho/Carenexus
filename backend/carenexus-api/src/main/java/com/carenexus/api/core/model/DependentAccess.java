@@ -114,6 +114,26 @@ public class DependentAccess {
     @Column(name = "guardian_attested_at", columnDefinition = "timestamptz")
     private Instant guardianAttestedAt;
 
+    /**
+     * Guardian claim of a caregiver-created dependant (V72): null when the grant was not created by the caregiver,
+     * {@link #GUARDIAN_PENDING} until an administrator decides (only PatientPermission.PROFILE is allowed meanwhile),
+     * {@link #GUARDIAN_VERIFIED} or {@link #GUARDIAN_REJECTED} (the grant is revoked in the same step).
+     */
+    @Column(name = "guardian_verification_status", length = 30)
+    private String guardianVerificationStatus;
+
+    /** When an administrator verified or rejected the guardian claim (V72). */
+    @Column(name = "guardian_decided_at", columnDefinition = "timestamptz")
+    private Instant guardianDecidedAt;
+
+    /** The administrator who decided the guardian claim; null with a decision time = backfilled by V72. */
+    @Column(name = "guardian_decided_by_system_id", length = 20)
+    private String guardianDecidedBySystemId;
+
+    /** The administrator's reason (required for a rejection; shown to the caregiver). */
+    @Column(name = "guardian_decision_reason", length = 500)
+    private String guardianDecisionReason;
+
     @Column(name = "authorized_date", nullable = false)
     private LocalDateTime authorizedDate;
 
@@ -130,6 +150,18 @@ public class DependentAccess {
     @Column(name = "is_active", nullable = false)
     @Builder.Default
     private Boolean isActive = true;
+
+    public static final String GUARDIAN_PENDING = "PENDING_VERIFICATION";
+    public static final String GUARDIAN_VERIFIED = "VERIFIED";
+    public static final String GUARDIAN_REJECTED = "REJECTED";
+
+    /**
+     * True while a caregiver-created dependant's guardian claim is not verified (pending or rejected): every
+     * permission except the basic profile is denied (see PatientPermission#isGrantedBy).
+     */
+    public boolean isGuardianVerificationOutstanding() {
+        return guardianVerificationStatus != null && !GUARDIAN_VERIFIED.equals(guardianVerificationStatus);
+    }
 
     @PrePersist
     protected void onCreate() {

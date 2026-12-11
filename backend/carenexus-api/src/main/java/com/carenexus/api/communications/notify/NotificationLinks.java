@@ -81,6 +81,7 @@ public final class NotificationLinks {
         row(NotificationTarget.CORRECTIONS, "medical-records&corrections", "medical-records&corrections", "documents-results&corrections", "corrections");
         row(NotificationTarget.ADMIN_CLINICIAN_QUEUE, null, null, null, "clinician-queue");
         row(NotificationTarget.ADMIN_ACCOUNT_REQUESTS, null, null, null, "account-requests");
+        row(NotificationTarget.ADMIN_GUARDIAN_QUEUE, null, null, null, "guardian-claims");
         row(NotificationTarget.ADMIN_BILLING, null, null, null, "billing");
     }
 
