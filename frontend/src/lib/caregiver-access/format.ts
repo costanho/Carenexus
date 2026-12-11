@@ -98,6 +98,8 @@ const CONSENT_LABELS: Record<ConsentEventKind, string> = {
   NARROWED:               'Access reduced by the caregiver',
   REVOKED:                'Access removed',
   EXPIRED:                'Access expired',
+  GUARDIAN_VERIFIED:      'Guardian authority verified',
+  GUARDIAN_REJECTED:      'Guardian authority not verified, access ended',
 };
 
 export function consentEventLabel(kind: string | null | undefined): string {
@@ -107,7 +109,7 @@ export function consentEventLabel(kind: string | null | undefined): string {
 /** True for the steps after which the caregiver holds nothing. */
 export function consentEndsAccess(kind: string | null | undefined): boolean {
   const k = key(kind);
-  return k === 'REVOKED' || k === 'EXPIRED';
+  return k === 'REVOKED' || k === 'EXPIRED' || k === 'GUARDIAN_REJECTED';
 }
 
 /** Who performed a step: "You", the caregiver's name, "An administrator" or "CareNexus (automatic)". */

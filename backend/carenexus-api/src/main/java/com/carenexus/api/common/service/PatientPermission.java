@@ -19,10 +19,17 @@ import java.util.function.Function;
  * deprecated MESSAGE_CARE_TEAM): the flag is only a request. It takes effect only with the patient's approval
  * stamp (approved_at set AND approved_by_system_id = the patient). The access level is ignored: FULL_ACCESS does
  * not grant them and VIEW_ONLY does not block them.
+ *
+ * Guardian verification (V72): while a caregiver-created dependant's guardian claim is not verified by an
+ * administrator ({@link DependentAccess#isGuardianVerificationOutstanding()}), only {@link #PROFILE} is granted;
+ * every other permission is denied whatever the flags and access level say.
  */
 public enum PatientPermission {
 
-    /** Basic demographics / profile view (name, contact). Any active caregiver grant is enough. */
+    /**
+     * Basic demographics / profile view (name, contact). Any active caregiver grant is enough, including one whose
+     * guardian claim is still waiting for verification.
+     */
     PROFILE("PROFILE", false, access -> Boolean.TRUE),
     /** Edit the patient's profile / emergency contacts. Caregiver needs can_manage_care_plan. */
     MANAGE_PROFILE("PROFILE", true, DependentAccess::getCanManageCarePlan),
@@ -48,8 +55,12 @@ public enum PatientPermission {
     MANAGE_BILLING("INVOICE", true, DependentAccess::getCanManageBilling),
 
     // ---- Care plans, health tracking, referrals, documents, AI alerts, care team ----
-    /** View care plans. Caregiver needs can_view_records or can_manage_care_plan (changes: {@link #MANAGE_CARE_PLAN}). */
-    CARE_PLANS("CARE_PLAN", false, access -> Boolean.TRUE.equals(access.getCanViewRecords())
+    /**
+     * View care plans. Caregiver needs can_view_care_plans (V71), or can_manage_care_plan, which implies viewing
+     * (changes: {@link #MANAGE_CARE_PLAN}). can_view_records does NOT grant care plans: the patient chooses them
+     * separately (Phase 1 alignment brief, consent finding).
+     */
+    CARE_PLANS("CARE_PLAN", false, access -> Boolean.TRUE.equals(access.getCanViewCarePlans())
             || Boolean.TRUE.equals(access.getCanManageCarePlan())),
     /** View vitals, readings and symptom logs. Caregiver needs can_view_records. */
     HEALTH_METRICS("HEALTH_METRIC", false, DependentAccess::getCanViewRecords),
@@ -126,6 +137,9 @@ public enum PatientPermission {
      */
     public boolean isGrantedBy(DependentAccess access) {
         if (access == null) {
+            return false;
+        }
+        if (this != PROFILE && access.isGuardianVerificationOutstanding()) {
             return false;
         }
         if (isCommunication()) {

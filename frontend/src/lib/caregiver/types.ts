@@ -20,12 +20,13 @@ export type CallStatus =
   | 'CANCELLED'
   | 'NEEDS_TIME_CONFIRMATION';
 
-/** The ten data permissions of a grant. Read flags first, then the three write flags. */
+/** The eleven data permissions of a grant. Read flags first, then the three write flags. */
 export type DataFlag =
   | 'canViewRecords'
   | 'canViewAppointments'
   | 'canViewMedications'
   | 'canViewLabResults'
+  | 'canViewCarePlans'
   | 'canViewImaging'
   | 'canViewConsultations'
   | 'canViewBilling'
@@ -52,6 +53,7 @@ export interface CaregiverDependent {
   canViewAppointments:      boolean;
   canViewMedications:       boolean;
   canViewLabResults:        boolean;
+  canViewCarePlans:        boolean;
   canViewImaging:           boolean;
   canMessageCareTeam:       boolean;
   canViewConsultations:     boolean;
@@ -74,6 +76,15 @@ export interface CaregiverDependent {
   accessStatus:        AccessStatus;
   /** When the caregiver attested to being the parent or legal guardian; null when not attested. */
   guardianAttestedAt:  string | null;
+  /**
+   * Guardian claim of a dependant the caregiver created (V72). PENDING_VERIFICATION and REJECTED: only the profile
+   * is shared, whatever the flags say. Null for grants the patient gave.
+   */
+  guardianVerificationStatus: GuardianVerificationStatus | null;
+  /** When an administrator verified or rejected the claim; null while pending. */
+  guardianDecidedAt:   string | null;
+  /** The administrator's note or reason for rejecting. */
+  guardianDecisionReason: string | null;
   /** True while the patient's account has no password, so the patient cannot sign in. */
   managed:             boolean;
   /** The caregiver created this managed dependent and may send (or re-send) the sign-in invitation. */
@@ -93,6 +104,8 @@ export interface CaregiverDependent {
   patientGender:        string | null;
   patientBloodType:     string | null;
 }
+
+export type GuardianVerificationStatus = 'PENDING_VERIFICATION' | 'VERIFIED' | 'REJECTED';
 
 // ─── Activity feed ────────────────────────────────────────────────────────────
 

@@ -16,6 +16,7 @@ export type CaregiverFlag =
   | 'canViewAppointments'
   | 'canViewMedications'
   | 'canViewLabResults'
+  | 'canViewCarePlans'
   | 'canViewImaging'
   | 'canViewConsultations'
   | 'canScheduleAppointments'
@@ -49,6 +50,7 @@ export interface CaregiverGrant {
   canViewAppointments?:     boolean | null;
   canViewMedications?:      boolean | null;
   canViewLabResults?:       boolean | null;
+  canViewCarePlans?:       boolean | null;
   canViewImaging?:          boolean | null;
   canViewConsultations?:    boolean | null;
   canScheduleAppointments?: boolean | null;
@@ -61,6 +63,17 @@ export interface CaregiverGrant {
   messagingAllowed?:        boolean | null;
   /** Server-computed: joining calls requested AND approved by the patient. */
   joinCallsAllowed?:        boolean | null;
+  /** V72: guardian claim of a dependant the caregiver created; null for grants the patient gave. */
+  guardianVerificationStatus?: string | null;
+}
+
+/**
+ * True while an administrator has not verified the caregiver's guardian claim (pending or rejected). The backend
+ * then grants only PROFILE, whatever the access level and flags say (PatientPermission.isGrantedBy).
+ */
+export function isGuardianVerificationOutstanding(dependent: CaregiverGrant | null | undefined): boolean {
+  const status = dependent?.guardianVerificationStatus;
+  return !!status && status !== 'VERIFIED';
 }
 
 const WRITE_FLAGS: ReadonlySet<CaregiverFlag> = new Set<CaregiverFlag>([
@@ -98,6 +111,7 @@ export function effectivePermission(
   now: Date = new Date(),
 ): boolean {
   if (!dependent || !isGrantActive(dependent, now)) return false;
+  if (isGuardianVerificationOutstanding(dependent)) return false;
 
   if (flag === 'canMessageCareTeam') return dependent.messagingAllowed === true;
   if (flag === 'canJoinCalls')       return dependent.joinCallsAllowed === true;
@@ -113,7 +127,7 @@ export function effectivePermissions(
   now: Date = new Date(),
 ): Record<CaregiverFlag, boolean> {
   const flags: CaregiverFlag[] = [
-    'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewImaging',
+    'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewCarePlans', 'canViewImaging',
     'canViewConsultations', 'canScheduleAppointments', 'canManageCarePlan', 'canViewBilling', 'canManageBilling',
     'canMessageCareTeam', 'canJoinCalls',
   ];
@@ -132,6 +146,7 @@ export function hasCaregiverPermission(
   now: Date = new Date(),
 ): boolean {
   const has = (flag: CaregiverFlag) => effectivePermission(dependent, flag, now);
+  if (permission !== 'PROFILE' && isGuardianVerificationOutstanding(dependent)) return false;
   switch (permission) {
     case 'PROFILE':
     case 'CARE_TEAM':             return isGrantActive(dependent, now);
@@ -144,9 +159,10 @@ export function hasCaregiverPermission(
     case 'REFERRALS':
     case 'DOCUMENTS':
     case 'AI_ALERTS':             return has('canViewRecords');
-    // A read permission: either flag is enough, and VIEW_ONLY does not block it even when the flag is the manage one.
+    // A read permission of its own (V71: viewing records no longer includes care plans). Either flag is enough, and
+    // VIEW_ONLY does not block it even when the flag is the manage one.
     case 'CARE_PLANS':
-      return has('canViewRecords')
+      return has('canViewCarePlans')
         || (isGrantActive(dependent, now) && dependent?.canManageCarePlan === true);
     case 'MEDICATIONS':           return has('canViewMedications');
     case 'LAB_RESULTS':           return has('canViewLabResults');
@@ -160,4 +176,34 @@ export function hasCaregiverPermission(
     case 'JOIN_CALLS':            return has('canJoinCalls');
     default:                      return false;
   }
+}
+
+/**
+ * What to tell the caregiver about their guardian claim (V72), or null when there is nothing to say: a verified claim
+ * or a grant the patient gave. Shown on the loved one's profile on web and mobile.
+ */
+export function guardianClaimNotice(
+  dependent: (CaregiverGrant & { guardianDecisionReason?: string | null }) | null | undefined,
+  firstName: string,
+): { tone: 'warning' | 'danger'; title: string; text: string } | null {
+  const status = dependent?.guardianVerificationStatus;
+  if (status === 'PENDING_VERIFICATION') {
+    return {
+      tone: 'warning',
+      title: 'Waiting for guardian verification',
+      text: `CareNexus is checking that you are ${firstName}'s parent or legal guardian. Until then you see only `
+        + `${firstName}'s profile. Records, appointments and the other access you chose start once you are verified. `
+        + 'We will notify you.',
+    };
+  }
+  if (status === 'REJECTED') {
+    const reason = dependent?.guardianDecisionReason?.trim();
+    return {
+      tone: 'danger',
+      title: 'Guardian authority not verified',
+      text: `CareNexus could not verify that you are ${firstName}'s parent or legal guardian, so your access ended.`
+        + (reason ? ` Reason: ${reason}` : ''),
+    };
+  }
+  return null;
 }

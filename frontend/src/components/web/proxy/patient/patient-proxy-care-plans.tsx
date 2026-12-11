@@ -66,7 +66,7 @@ function DependentCarePlans({ dependent, status, openId, linked, onOpenChange }:
         <NoAccessView
           compact
           message={`Your access to ${name} does not include care plans.`}
-          sub="Care plans can be read with permission to view records or to manage the care plan."
+          sub="Care plans are shared separately from records. Ask them to turn on viewing care plans or managing the care plan."
         />
       ) : (
         <CarePlanList

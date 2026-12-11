@@ -307,7 +307,7 @@ export async function cancelAppointments(api: Api | undefined, ids: number[]): P
 // ── Caregiver grants ────────────────────────────────────────────────────────
 
 export type GrantFlags = Partial<Record<
-  | 'canViewRecords' | 'canViewAppointments' | 'canViewMedications' | 'canViewLabResults' | 'canViewImaging'
+  | 'canViewRecords' | 'canViewAppointments' | 'canViewMedications' | 'canViewLabResults' | 'canViewCarePlans' | 'canViewImaging'
   | 'canViewConsultations' | 'canViewBilling' | 'canScheduleAppointments' | 'canManageCarePlan' | 'canManageBilling'
   | 'canMessageCareTeam' | 'canJoinCalls', boolean>>;
 

@@ -10,12 +10,13 @@ export type AccessLevel = 'FULL_ACCESS' | 'VIEW_ONLY' | 'EDIT_ONLY' | 'CUSTOM';
 export type AccessStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED';
 export type AccessRequestStatus = 'PENDING' | 'APPROVED' | 'DECLINED' | 'CANCELLED' | 'EXPIRED';
 
-/** The ten data permissions a level and the individual switches decide. */
+/** The eleven data permissions a level and the individual switches decide. */
 export interface DataFlags {
   canViewRecords:          boolean;
   canViewAppointments:     boolean;
   canViewMedications:      boolean;
   canViewLabResults:       boolean;
+  canViewCarePlans:       boolean;
   canViewImaging:          boolean;
   canViewConsultations:    boolean;
   canViewBilling:          boolean;
@@ -150,7 +151,9 @@ export interface ConsentScope extends AccessFlags {
 }
 
 export type ConsentEventKind =
-  | 'GRANTED' | 'PERMISSIONS_CHANGED' | 'COMMUNICATION_APPROVED' | 'EXTENDED' | 'NARROWED' | 'REVOKED' | 'EXPIRED';
+  | 'GRANTED' | 'PERMISSIONS_CHANGED' | 'COMMUNICATION_APPROVED' | 'EXTENDED' | 'NARROWED' | 'REVOKED' | 'EXPIRED'
+  // V72: an administrator's decision on the guardian claim of a caregiver who created the dependant
+  | 'GUARDIAN_VERIFIED' | 'GUARDIAN_REJECTED';
 
 /** One immutable row of the patient's consent ledger (GET /api/patients/me/consents). */
 export interface ConsentRecord {

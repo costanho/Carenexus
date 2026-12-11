@@ -45,6 +45,9 @@ public class CaregiverDependentResponse {
     @JsonProperty("canViewLabResults")
     private Boolean canViewLabResults;
 
+    @JsonProperty("canViewCarePlans")
+    private Boolean canViewCarePlans;
+
     @JsonProperty("canViewImaging")
     private Boolean canViewImaging;
 
@@ -113,6 +116,23 @@ public class CaregiverDependentResponse {
     @JsonProperty("guardianAttestedAt")
     @Schema(description = "When the caregiver attested to being the parent or legal guardian (UTC); null when not attested")
     private Instant guardianAttestedAt;
+
+    /**
+     * Guardian claim of a dependant the caregiver created (V72): null (not caregiver-created), PENDING_VERIFICATION
+     * (basic profile only until an administrator decides), VERIFIED or REJECTED.
+     */
+    @JsonProperty("guardianVerificationStatus")
+    @Schema(description = "null, PENDING_VERIFICATION, VERIFIED or REJECTED (V72). While PENDING_VERIFICATION only the "
+            + "basic profile is shared, whatever the permission flags say")
+    private String guardianVerificationStatus;
+
+    @JsonProperty("guardianDecidedAt")
+    @Schema(description = "When an administrator verified or rejected the guardian claim (UTC); null while pending")
+    private Instant guardianDecidedAt;
+
+    @JsonProperty("guardianDecisionReason")
+    @Schema(description = "The administrator's reason for the decision (always given for a rejection)")
+    private String guardianDecisionReason;
 
     /** True while the patient's account has no password (it cannot sign in). */
     @JsonProperty("managed")

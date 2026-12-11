@@ -17,4 +17,8 @@ public record CaregiverGrantRecordedEvent(
     public static final String NARROWED = "NARROWED";
     public static final String REVOKED = "REVOKED";
     public static final String EXPIRED = "EXPIRED";
+    /** An administrator verified the guardian claim of a caregiver-created dependant (V72). */
+    public static final String GUARDIAN_VERIFIED = "GUARDIAN_VERIFIED";
+    /** An administrator rejected the guardian claim; the grant was revoked in the same step (V72). */
+    public static final String GUARDIAN_REJECTED = "GUARDIAN_REJECTED";
 }

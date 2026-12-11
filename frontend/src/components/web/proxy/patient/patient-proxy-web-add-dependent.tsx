@@ -54,8 +54,9 @@ const BLOOD_TYPE_OPTIONS: { value: BloodType; label: string }[] =
   (['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as BloodType[]).map(v => ({ value: v, label: v }));
 
 const DATA_FLAG_NAMES: readonly DataFlag[] = [
-  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewImaging',
-  'canViewConsultations', 'canViewBilling', 'canScheduleAppointments', 'canManageCarePlan', 'canManageBilling',
+  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewCarePlans',
+  'canViewImaging', 'canViewConsultations', 'canViewBilling', 'canScheduleAppointments', 'canManageCarePlan',
+  'canManageBilling',
 ];
 
 // ─── Choice ───────────────────────────────────────────────────────────────────
@@ -386,6 +387,13 @@ function CreatedView({ created, copy, onDone }: {
           ? `${name} was already added by your earlier attempt and is now linked under your care. No second account was created.`
           : `${name} has been added as a linked patient under your care.`}
       </Text>
+      {dependent.guardianVerificationStatus === 'PENDING_VERIFICATION' ? (
+        <Banner
+          tone="warning"
+          text={`Next, CareNexus checks that you are ${firstName}'s parent or legal guardian. Until then you see only `
+            + `${firstName}'s profile. The rest of the access you chose starts once you are verified, and we will notify you.`}
+        />
+      ) : null}
 
       {canSignIn ? (
         <View style={styles.credentials}>

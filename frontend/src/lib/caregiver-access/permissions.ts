@@ -1,7 +1,7 @@
 import { effectivePermission, isWriteFlag } from '@/lib/caregiver/permissions';
 import type { AccessLevel, CommunicationFlag, CommunicationFlags, DataFlag, DataFlags } from './types';
 
-// The permission model behind the patient's permission editor: the access levels (presets), the ten data
+// The permission model behind the patient's permission editor: the access levels (presets), the eleven data
 // permissions and the two communication permissions. The level rule itself (FULL_ACCESS grants every data
 // permission, VIEW_ONLY blocks the three write permissions) has one implementation on web,
 // `effectivePermission` in '@/lib/caregiver/permissions'; everything here goes through it.
@@ -39,11 +39,12 @@ export interface DataFlagOption {
 export const DATA_FLAG_OPTIONS: readonly DataFlagOption[] = [
   {
     key: 'canViewRecords', label: 'View medical records', noun: 'medical records', write: false,
-    sub: 'Records, documents, referrals, care plans, health tracking and health alerts.',
+    sub: 'Records, documents, referrals, health tracking and health alerts. Care plans are a separate choice.',
   },
   { key: 'canViewAppointments',  label: 'View appointments',    noun: 'appointments',    write: false, sub: 'Upcoming and past appointments.' },
   { key: 'canViewMedications',   label: 'View medications',     noun: 'medications',     write: false, sub: 'Prescriptions and medication schedules.' },
   { key: 'canViewLabResults',    label: 'View lab results',     noun: 'lab results',     write: false, sub: 'Laboratory test results.' },
+  { key: 'canViewCarePlans',     label: 'View care plans',      noun: 'care plans',      write: false, sub: 'Care plan goals, interventions and review dates.' },
   { key: 'canViewImaging',       label: 'View imaging results', noun: 'imaging results', write: false, sub: 'Scans and imaging reports.' },
   { key: 'canViewConsultations', label: 'View consultations',   noun: 'consultations',   write: false, sub: 'Summaries of your visits.' },
   { key: 'canViewBilling',       label: 'View billing',         noun: 'billing',         write: false, sub: 'Invoices, payments and insurance claims.' },
@@ -77,7 +78,7 @@ export const COMMUNICATION_FLAG_OPTIONS: readonly CommunicationFlagOption[] = [
 
 export const NO_DATA_FLAGS: DataFlags = {
   canViewRecords: false, canViewAppointments: false, canViewMedications: false, canViewLabResults: false,
-  canViewImaging: false, canViewConsultations: false, canViewBilling: false,
+  canViewCarePlans: false, canViewImaging: false, canViewConsultations: false, canViewBilling: false,
   canScheduleAppointments: false, canManageCarePlan: false, canManageBilling: false,
 };
 
@@ -87,7 +88,7 @@ type FlagSource = { [K in DataFlag]?: boolean | null };
 
 /**
  * The data permissions a level and a set of stored flags amount to, whether or not the grant is active right
- * now: FULL_ACCESS gives all ten, VIEW_ONLY drops the three write permissions, the other levels keep the flags.
+ * now: FULL_ACCESS gives all eleven, VIEW_ONLY drops the three write permissions, the other levels keep the flags.
  * Use it to show what a grant, a request or a consent snapshot covers and to seed the editor, so a FULL_ACCESS
  * row that still carries stale `false` flags is never shown or saved as narrower than it is.
  */
@@ -140,7 +141,7 @@ export function withDataFlag(flags: DataFlags, flag: DataFlag, value: boolean): 
   return next;
 }
 
-/** What is sent to the server for a level: the flags with the level rule applied, all ten of them. */
+/** What is sent to the server for a level: the flags with the level rule applied, all eleven of them. */
 export function dataFlagsToSend(level: AccessLevel, flags: DataFlags): DataFlags {
   return dataFlagsUnderLevel(level, flags);
 }

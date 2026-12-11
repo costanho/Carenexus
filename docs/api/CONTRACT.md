@@ -72,6 +72,17 @@ every request.
 Patient data is authorised by one call per service method (`AuthorizationService.requirePatientAccess(patient,
 permission)`): the patient, a related doctor (care team, appointments, consultations), a caregiver whose active and
 unexpired grant has the permission (FULL_ACCESS grants every flag, VIEW_ONLY blocks writes), or an administrator.
+Care plans (`CARE_PLANS`) need the grant flag `canViewCarePlans` or `canManageCarePlan`; since V71 `canViewRecords`
+no longer includes them, and grants that existed before V71 start with `canViewCarePlans = false`.
+A caregiver who creates a dependant (`POST /api/caregiver/dependents`) holds an unverified guardian claim
+(`guardianVerificationStatus = PENDING_VERIFICATION`, V72): until an administrator verifies it, the grant authorises
+only `PROFILE` (health fields stay hidden), whatever its access level and flags. Administrators decide claims at
+`/api/admin/guardian-claims` (ADMIN only): `GET ?status=&page=&size=` (oldest first), `GET /{accessId}`,
+`POST /{accessId}/verify` (optional `{reason}` kept as a note) and `POST /{accessId}/reject` (`{reason}` required,
+shown to the caregiver; revokes the grant). Repeating a decision returns the claim unchanged; the opposite decision
+is 409. Both are audited (`GUARDIAN_VERIFY` / `GUARDIAN_REJECT`), recorded in the consent ledger (`GUARDIAN_VERIFIED`
+/ `GUARDIAN_REJECTED`) and notified to the caregiver. Grants a patient gives have no claim (`null`); dependants
+created before V72 were marked `VERIFIED`.
 Unconfirmed AI detections are never returned to patients or caregivers. Denials are audited.
 
 ## 3. Errors
@@ -274,7 +285,7 @@ Listeners are idempotent (dedupe keys and unique indexes with `ON CONFLICT DO NO
 | `HealthMetricRecordedEvent(metricId, patientSystemId, recordedBySystemId, type, abnormal, severity, source)` | health tracking (one per stored row; a blood-pressure reading is two rows) |
 | `SymptomLoggedEvent(symptomId, patientSystemId, loggedBySystemId, severity)` | health tracking |
 | `CaregiverAccessChangedEvent`, `CaregiverApprovalPendingEvent`, `CaregiverMessagingRegainedEvent` | caregiver access (messaging and call consent) |
-| `CaregiverGrantRecordedEvent(accessId, patientSystemId, caregiverSystemId, actorSystemId, kind, guardianAttested)` | caregiver access and its expiry sweeper (kinds GRANTED, PERMISSIONS_CHANGED, COMMUNICATION_APPROVED, EXTENDED, NARROWED, REVOKED, EXPIRED) |
+| `CaregiverGrantRecordedEvent(accessId, patientSystemId, caregiverSystemId, actorSystemId, kind, guardianAttested)` | caregiver access and its expiry sweeper (kinds GRANTED, PERMISSIONS_CHANGED, COMMUNICATION_APPROVED, EXTENDED, NARROWED, REVOKED, EXPIRED; V72 adds GUARDIAN_VERIFIED and GUARDIAN_REJECTED from the admin guardian queue) |
 | `ReferralCreatedEvent(referralId, patientSystemId, referringDoctorSystemId, specialistSystemId, priority)` | referrals |
 | `ReferralStatusChangedEvent(referralId, patientSystemId, referringDoctorSystemId, specialistSystemId, previousStatus, status)` | referrals |
 | `CarePlanChangedEvent(planId, patientSystemId, doctorSystemId, actorSystemId, kind, status, reviewDate)` | care plans (CREATED, UPDATED, REVIEWED, STATUS_CHANGED) |
@@ -384,6 +395,7 @@ audited (`NOTIFICATION`); the unread-count poll is not.
 | `ACCOUNT_SECURITY` | `profile-settings&tab=security` | `profile&tab=security` | `profile-settings&tab=security` | `account` |
 | `CORRECTIONS` | `medical-records&tab=corrections` | `medical-records&tab=corrections` | `documents-results&tab=corrections` | `corrections` |
 | `ADMIN_CLINICIAN_QUEUE` | - | - | - | `clinician-queue` |
+| `ADMIN_GUARDIAN_QUEUE` | - | - | - | `guardian-claims` |
 | `ADMIN_ACCOUNT_REQUESTS` | - | - | - | `account-requests` |
 | `ADMIN_BILLING` | - | - | - | `billing` |
 
@@ -405,7 +417,7 @@ section opens the role's home (`dashboard`). Sections marked hidden are routable
 | patient | `dashboard`, `book-appointment`, `my-appointments` (alias `join-consultation`), `consultation-history`, `prescriptions` (tabs `schedule`, `reminders`), `health-tracking`, `care-plans`, `health-alerts`, `medical-records` (tab `corrections`), `lab-results`, `imaging-results`, `documents`, `referrals`, `care-team`, `my-proxies` (tab `requests`), `messages`, `notifications`, `billing`, `profile-settings` (tab `security`), `settings`, `help-support` |
 | doctor | `dashboard`, `schedule`, `availability`, `consultations`, `appointments`, `patients` (tab `vitals`), `medical-records` (tab `corrections`), `documents`, `prescriptions`, `labs`, `imaging`, `care-plans`, `referrals`, `ai-alerts`, `billing`, `messages`, `notifications`, `profile` (tab `security`), `settings`, `help-support` |
 | proxy | `dashboard`, `appointments`, `medications` (tabs `schedule`, `reminders`), `care-plans`, `messages`, `notifications`, `documents-results` (tabs `consultations`, `labs`, `imaging`, `records`, `documents`, `referrals`, `corrections`), `health-summary`, `health-alerts`, `billing`, `profile-settings` (tab `security`), `notification-settings`, `help-support`; hidden: `add-dependent`, `patient-profile`, `access-requests` |
-| admin | `dashboard`, `users`, `clinician-queue`, `account-requests`, `corrections`, `billing`, `messages` (support inbox), `notifications`, `help-support`, `audit-log`, `legal`, `facilities`, `system-settings`, `account`; hidden: `user-detail`; `outbox` is listed only where the development outbox endpoint answers |
+| admin | `dashboard`, `users`, `clinician-queue`, `account-requests`, `guardian-claims`, `corrections`, `billing`, `messages` (support inbox), `notifications`, `help-support`, `audit-log`, `legal`, `facilities`, `system-settings`, `account`; hidden: `user-detail`; `outbox` is listed only where the development outbox endpoint answers |
 
 Doctor list sections (`consultations`, `appointments`, `prescriptions`, `labs`, `imaging`, `medical-records`,
 `documents`, `referrals`, `care-plans`, `billing`) honour `patient=` as a filter and show a removable chip.

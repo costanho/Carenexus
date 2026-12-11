@@ -212,6 +212,7 @@ export const ADMIN_SECTIONS: Section[] = [
   { key: 'users',            nav: 'Users',                  marker: 'Every CareNexus account. Search, review an account, or deactivate and reactivate it.', title: 'Users' },
   { key: 'clinician-queue',  nav: 'Clinician verification', marker: /^Check each clinician's licence before they can sign in\./, title: 'Clinician verification' },
   { key: 'account-requests', nav: 'Account requests',       marker: /^Data exports, account closures and deletion requests\./, title: 'Account requests' },
+  { key: 'guardian-claims',  nav: 'Guardian verification',  marker: /^Caregivers who added a dependant and say they are the parent or legal guardian\./, title: 'Guardian verification' },
   { key: 'corrections',      nav: 'Correction requests',    marker: /^Requests from patients and caregivers to correct a clinical record\./, title: 'Correction requests' },
   { key: 'billing',          nav: 'Billing',                marker: "Invoices, payments, insurance claims and the clinic's default fees", title: 'Billing' },
   { key: 'messages',         nav: 'Messages',               marker: 'Conversations people opened from Help & Support.',     title: 'Support messages' },

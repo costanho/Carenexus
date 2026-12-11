@@ -21,7 +21,7 @@ import {
   narrowingLevels, PERMISSION_OPTIONS, planNarrowing,
 } from '@/lib/caregiver/access';
 import { fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
-import { effectivePermission, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
+import { effectivePermission, guardianClaimNotice, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
 import {
   healthChanges, healthDefaults, healthProfileSchema, personalChanges, personalDefaults, personalDetailsSchema,
 } from '@/lib/caregiver/profile';
@@ -276,6 +276,25 @@ function ErrorBanner({ message }: { message: string }) {
   );
 }
 
+/** V72: the caregiver's guardian claim is waiting for an administrator, or was rejected. */
+function GuardianBanner({ tone, title, text }: { tone: 'warning' | 'danger'; title: string; text: string }) {
+  const { s } = useScale();
+  const color = tone === 'danger' ? RED : ORANGE;
+  return (
+    <View
+      style={[styles.guardianBanner, tone === 'danger' ? styles.guardianDanger : styles.guardianWarning,
+        { borderRadius: s(10), padding: s(12), gap: s(7), marginBottom: s(12) }]}
+      accessibilityRole="summary"
+    >
+      <Ionicons name="shield-half-outline" size={s(16)} color={color} importantForAccessibility="no" />
+      <View style={{ flex: 1, gap: s(3) }}>
+        <Text style={[styles.guardianTitle, { fontSize: s(13), color }]}>{title}</Text>
+        <Text style={[styles.guardianText, { fontSize: s(12) }]}>{text}</Text>
+      </View>
+    </View>
+  );
+}
+
 function InfoRow({ label, value }: { label: string; value: string }) {
   const { s } = useScale();
   return (
@@ -479,6 +498,7 @@ export default function PatientProxyMobileProfile({
 
   const name       = patient ? `${patient.firstName} ${patient.lastName}`.trim() : dependent.patientName ?? 'Unknown Patient';
   const firstName  = (patient?.firstName ?? dependent.patientName?.split(' ')[0] ?? '').trim() || 'the patient';
+  const guardian   = guardianClaimNotice(dependent, firstName);
   const dob        = patient ? patient.dateOfBirth : dependent.patientDateOfBirth;
   const gender     = patient ? patient.gender : dependent.patientGender;
   const email      = patient?.email ?? dependent.patientEmail;
@@ -545,6 +565,7 @@ export default function PatientProxyMobileProfile({
           </TouchableOpacity>
         </View>
       ) : null}
+      {guardian ? <GuardianBanner {...guardian} /> : null}
       {saveError ? <ErrorBanner message={saveError} /> : null}
       {saveStatus ? <Text accessibilityLiveRegion="polite" style={styles.saveStatus}>{saveStatus}</Text> : null}
 
@@ -882,6 +903,11 @@ const styles = StyleSheet.create({
   saveStatus:    { color: GREEN, marginBottom: 12 },
   errBanner:     { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FECACA' },
   errBannerText: { color: RED, flex: 1 },
+  guardianBanner:  { flexDirection: 'row', alignItems: 'flex-start', borderWidth: 1 },
+  guardianWarning: { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' },
+  guardianDanger:  { backgroundColor: '#FEE2E2', borderColor: '#FECACA' },
+  guardianTitle:   { fontWeight: '700' },
+  guardianText:    { color: '#374151', lineHeight: 17 },
 
   card:       { backgroundColor: WHITE, borderWidth: 1, borderColor: BORDER },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
