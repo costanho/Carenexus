@@ -98,10 +98,15 @@ export function clinicDateLabel(days: number): string {
 
 /** Patient > My Appointments: reveals (pages through "Show N more") the card for `reason`. */
 export async function revealPatientAppointment(page: Page, reason: string): Promise<Locator> {
-  const text = page.getByText(reason, { exact: true });
+  // Scoped to the list: the "Upcoming appointment" side panel can show the same reason when it is the next visit.
+  const list = page.getByRole('main', { name: 'My Appointments', exact: true });
+  const text = list.getByText(reason, { exact: true });
   for (let i = 0; i < 30 && !(await text.isVisible()); i++) {
-    await page.getByText(/^Show \d+ more appointments?$/).click();
+    await page.getByRole('button', { name: /^Show (\d+ )?more appointments?$/ }).click();
   }
   await expect(text).toBeVisible();
-  return cardOf(page, reason, page.getByRole('button', { name: /Show details|Show less/ }));
+  return list.locator('div')
+    .filter({ has: page.getByText(reason, { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: /Show details|Show less/ }) })
+    .last();
 }

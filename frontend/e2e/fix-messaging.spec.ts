@@ -131,7 +131,8 @@ test.describe('messaging fixes', () => {
     await page.getByRole('button', { name: 'Retry sending message' }).click();
     await expect(page.getByText('Not sent', { exact: true })).toHaveCount(0);
     await expect(page.getByText(text, { exact: true })).toHaveCount(1);
-    expect(ids).toHaveLength(2);
+    // The bubble turns to "Sending…" before the request leaves, so wait for the route handler to see it.
+    await expect.poll(() => ids.length, 'Retry sends the message again').toBe(2);
     expect(ids[1], 'Retry reuses the clientMessageId').toBe(ids[0]);
     await expect.poll(async () => (await messagesWithBody(api.thomas, threadA, text)).length).toBe(1);
     await page.unroute(sends);
