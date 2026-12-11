@@ -54,8 +54,9 @@ const BLOOD_TYPE_OPTIONS: { value: BloodType; label: string }[] =
   (['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as BloodType[]).map(v => ({ value: v, label: v }));
 
 const DATA_FLAG_NAMES: readonly DataFlag[] = [
-  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewImaging',
-  'canViewConsultations', 'canViewBilling', 'canScheduleAppointments', 'canManageCarePlan', 'canManageBilling',
+  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewCarePlans',
+  'canViewImaging', 'canViewConsultations', 'canViewBilling', 'canScheduleAppointments', 'canManageCarePlan',
+  'canManageBilling',
 ];
 
 // ─── Choice ───────────────────────────────────────────────────────────────────

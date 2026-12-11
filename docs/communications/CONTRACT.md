@@ -453,7 +453,7 @@ Caller role PATIENT (caller = patient from JWT). DELETE also allows ADMIN (any g
 ```json
 { "caregiverEmail": "sarah.dube@carenexus.com", "relationship": "daughter", "accessLevel": "CUSTOM",
   "expiresAt": "2027-01-31", "canViewRecords": true, "canViewAppointments": true, "canViewMedications": false,
-  "canViewLabResults": false, "canViewImaging": false, "canViewConsultations": false,
+  "canViewLabResults": false, "canViewCarePlans": false, "canViewImaging": false, "canViewConsultations": false,
   "canScheduleAppointments": false, "canManageCarePlan": false, "canMessageCareTeam": true, "canJoinCalls": true }
 ```
 `caregiverEmail` required (case-insensitive, must be an active user with role CAREGIVER and a caregivers row), `relationship` required (1-80), `accessLevel` optional (default `VIEW_ONLY`; one of FULL_ACCESS, VIEW_ONLY, EDIT_ONLY, CUSTOM; FULL_ACCESS sets all view/manage flags but not the communication flags), `expiresAt` optional (same parser as today, must be in the future: 400 "Access expiry must be in the future"), flags optional default false.

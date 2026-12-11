@@ -72,6 +72,8 @@ every request.
 Patient data is authorised by one call per service method (`AuthorizationService.requirePatientAccess(patient,
 permission)`): the patient, a related doctor (care team, appointments, consultations), a caregiver whose active and
 unexpired grant has the permission (FULL_ACCESS grants every flag, VIEW_ONLY blocks writes), or an administrator.
+Care plans (`CARE_PLANS`) need the grant flag `canViewCarePlans` or `canManageCarePlan`; since V71 `canViewRecords`
+no longer includes them, and grants that existed before V71 start with `canViewCarePlans = false`.
 Unconfirmed AI detections are never returned to patients or caregivers. Denials are audited.
 
 ## 3. Errors

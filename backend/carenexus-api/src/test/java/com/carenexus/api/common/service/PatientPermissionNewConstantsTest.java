@@ -89,11 +89,21 @@ public class PatientPermissionNewConstantsTest {
     }
 
     @Test
-    void canViewRecords_grantsTheReadPermissions() {
-        assertEquals(EnumSet.of(PatientPermission.CARE_PLANS, PatientPermission.HEALTH_METRICS,
+    void canViewRecords_grantsTheReadPermissions_butNotCarePlans() {
+        assertEquals(EnumSet.of(PatientPermission.HEALTH_METRICS,
                         PatientPermission.REFERRALS, PatientPermission.DOCUMENTS, PatientPermission.AI_ALERTS,
                         PatientPermission.CARE_TEAM),
                 grantedNew(grant("CUSTOM", a -> a.setCanViewRecords(true))));
+        assertFalse(PatientPermission.CARE_PLANS.isGrantedBy(grant("VIEW_ONLY", a -> a.setCanViewRecords(true))));
+    }
+
+    @Test
+    void canViewCarePlans_grantsOnlyCarePlanViewing() {
+        assertEquals(EnumSet.of(PatientPermission.CARE_PLANS, PatientPermission.CARE_TEAM),
+                grantedNew(grant("CUSTOM", a -> a.setCanViewCarePlans(true))));
+        assertTrue(PatientPermission.CARE_PLANS.isGrantedBy(grant("VIEW_ONLY", a -> a.setCanViewCarePlans(true))));
+        assertFalse(PatientPermission.RECORDS.isGrantedBy(grant("CUSTOM", a -> a.setCanViewCarePlans(true))));
+        assertFalse(PatientPermission.MANAGE_CARE_PLAN.isGrantedBy(grant("CUSTOM", a -> a.setCanViewCarePlans(true))));
     }
 
     @Test

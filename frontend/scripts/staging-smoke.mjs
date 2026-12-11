@@ -322,7 +322,7 @@ async function apiCaregiver() {
 
   const flags = {
     canViewRecords: true, canViewAppointments: true, canViewMedications: true, canViewLabResults: true, canViewImaging: true,
-    canViewConsultations: true, canViewBilling: false, canScheduleAppointments: false, canManageCarePlan: false, canManageBilling: false,
+    canViewCarePlans: false, canViewConsultations: true, canViewBilling: false, canScheduleAppointments: false, canManageCarePlan: false, canManageBilling: false,
   };
   r = await call('POST', '/api/patients/me/caregiver-access', {
     token: patient.token, body: { caregiverEmail: carer.email, relationship: 'friend', accessLevel: 'VIEW_ONLY', ...flags },
@@ -336,6 +336,8 @@ async function apiCaregiver() {
   check('caregiver sees the patient\'s appointment', r.status === 200 && (!state.appointmentId || (r.json?.content ?? []).some((a) => a.appointmentId === state.appointmentId)), detail(r));
   r = await call('GET', `/api/medical-records?patientSystemId=${patient.systemId}&page=0&size=20`, { token: carer.token });
   check('caregiver reads the patient\'s records', r.status === 200, detail(r));
+  r = await call('GET', `/api/care-plans/patient/${patient.systemId}?page=0&size=1`, { token: carer.token });
+  check('records access does not include care plans', r.status === 403, `${r.status}`);
   if (state.slotStart) {
     r = await call('POST', '/api/appointments', {
       token: carer.token,
