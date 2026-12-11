@@ -322,7 +322,9 @@ test.describe('patient fixes', () => {
     const time = (await first.getAttribute('aria-label')) ?? (await first.innerText());
     await first.click();
     await pressed(times.getByRole('button', { name: time, exact: true }));
-    await expect(page.getByText(`${time} CAT`, { exact: true }), 'the summary shows the chosen time').toBeVisible();
+    // Inside the form: the "Upcoming appointment" side panel shows the same text when the next visit is at that time.
+    const main = page.getByRole('main', { name: 'Book Appointment', exact: true });
+    await expect(main.getByText(`${time} CAT`, { exact: true }), 'the summary shows the chosen time').toBeVisible();
   });
 
   test('every patient section title is a heading', async ({ browser }) => {
