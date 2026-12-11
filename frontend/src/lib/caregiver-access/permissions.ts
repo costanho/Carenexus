@@ -122,7 +122,7 @@ export function applyLevelPreset(level: AccessLevel, current: DataFlags): DataFl
       return {
         ...current,
         canScheduleAppointments: current.canScheduleAppointments || current.canViewAppointments,
-        canManageCarePlan:       current.canManageCarePlan || current.canViewRecords,
+        canManageCarePlan:       current.canManageCarePlan || current.canViewCarePlans,
         canManageBilling:        current.canManageBilling || current.canViewBilling,
       };
     default:
@@ -133,11 +133,14 @@ export function applyLevelPreset(level: AccessLevel, current: DataFlags): DataFl
 /**
  * The flags after one switch is changed. Paying bills needs the bills to be visible, so switching "Manage
  * billing" on also switches "View billing" on, and switching "View billing" off also switches "Manage billing" off.
+ * Care plans pair the same way (V71): managing the care plan shows it, so the view switch follows the manage one.
  */
 export function withDataFlag(flags: DataFlags, flag: DataFlag, value: boolean): DataFlags {
   const next = { ...flags, [flag]: value };
   if (flag === 'canManageBilling' && value) next.canViewBilling = true;
   if (flag === 'canViewBilling' && !value) next.canManageBilling = false;
+  if (flag === 'canManageCarePlan' && value) next.canViewCarePlans = true;
+  if (flag === 'canViewCarePlans' && !value) next.canManageCarePlan = false;
   return next;
 }
 
