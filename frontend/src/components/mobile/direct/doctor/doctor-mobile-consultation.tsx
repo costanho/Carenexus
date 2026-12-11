@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
@@ -259,7 +260,7 @@ function ConsultCard({ c, s }: { c: DoctorConsultation; s: (n: number) => number
 
 export default function DoctorMobileConsultation() {
   const { s, sh } = useScale();
-  const { consultations, loading, error, refetch } = useDoctorConsultations();
+  const { consultations, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorConsultations();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
   const stats = useMemo(() => ({
@@ -326,9 +327,6 @@ export default function DoctorMobileConsultation() {
           </View>
         ) : (
           <>
-            {!!error && (
-              <Text style={[styles.inlineError, { fontSize: s(12), marginBottom: s(8) }]} accessibilityRole="alert">{error}</Text>
-            )}
 
             {/* Stats */}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: s(16) }} contentContainerStyle={{ gap: s(10) }}>
@@ -371,7 +369,7 @@ export default function DoctorMobileConsultation() {
             {filtered.length === 0 ? (
               <View style={[styles.center, { paddingVertical: s(48), gap: s(8) }]}>
                 <Ionicons name="document-text-outline" size={s(52)} color={BORDER} />
-                <Text style={[styles.emptyTitle, { fontSize: s(16) }]}>No consultations found</Text>
+                <Text style={[styles.emptyTitle, { fontSize: s(16) }]}>{hasMore ? 'No matching consultations in loaded results' : 'No consultations found'}</Text>
                 <Text style={[styles.errorText, { fontSize: s(13) }]}>Try adjusting your filters</Text>
               </View>
             ) : (
@@ -379,6 +377,13 @@ export default function DoctorMobileConsultation() {
             )}
           </>
         )}
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={consultations.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </View>
   );

@@ -1,3 +1,13 @@
+# Local development stack: Postgres + LiveKit (dev mode) + API (Spring profile 'docker', which also loads the demo
+# seed data) + the web app (static export behind nginx).
+# Not a production deployment: the 'docker' profile is a developer profile (demo accounts, development secrets,
+# local providers) and the API refuses to start when it is combined with CARENEXUS_ENVIRONMENT=staging|production.
+# Before the first `docker compose up`:
+#   cp .env.example .env
+# (.env is git-ignored). Real environments must generate their own secrets.
+#
+#   docker compose up -d --build                     # everything; web on http://localhost:8081
+#   docker compose up -d --build postgres-db livekit carenexus-api   # backend only (CI, `npx expo start --web`)
 services:
   postgres-db:
     image: postgres:16
@@ -5,7 +15,7 @@ services:
     environment:
       POSTGRES_DB: carenexus_db
       POSTGRES_USER: carenexus
-      POSTGRES_PASSWORD: local_dev_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_password}
     ports:
       - "5432:5432"
     volumes:
@@ -16,81 +26,189 @@ services:
       retries: 10
       interval: 5s
 
+  livekit:
+    image: livekit/livekit-server:v1.13.9
+    container_name: carenexus-livekit
+    # DEV ONLY: --dev uses the public dev key pair devkey/secret.
+    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "127.0.0.1"]
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          use_external_ip: false
+        room:
+          auto_create: true
+        webhook:
+          api_key: devkey
+          urls:
+            - http://carenexus-api:9000/api/integrations/livekit/webhook
+            - http://host.docker.internal:9000/api/integrations/livekit/webhook
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
   carenexus-api:
     build:
       context: ./backend/carenexus-api
       dockerfile: Dockerfile
     container_name: carenexus-api
+    # Every variable in .env reaches the API, so the optional settings documented in .env.example work in this
+    # stack too. The `environment` entries below win over .env (the profile and the datasource stay fixed).
+    env_file:
+      - path: .env
+        required: false
     environment:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-db:5432/carenexus_db
       SPRING_DATASOURCE_USERNAME: carenexus
-      SPRING_DATASOURCE_PASSWORD: local_dev_password
-      JWT_SECRET: your-super-secret-key-that-is-at-least-32-characters-long-change-in-production
-      JWT_EXPIRATION: 900000
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_password}
+      # No default on purpose: compose refuses to start without it. Copy .env.example to .env.
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is not set - copy .env.example to .env}
+      JWT_EXPIRATION: ${JWT_EXPIRATION:-900000}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8081,http://localhost:19006}
+      # Links in emails and notifications point at the web app (carenexus-web below, or `npx expo start --web`).
+      CARENEXUS_WEB_BASE_URL: ${CARENEXUS_WEB_BASE_URL:-http://localhost:8081}
+      # LiveKit dev defaults come from the 'docker' profile; override only when needed.
+      LIVEKIT_URL: ${LIVEKIT_URL:-http://livekit:7880}
+      LIVEKIT_CLIENT_URL: ${LIVEKIT_CLIENT_URL:-ws://localhost:7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      # Swagger UI and /v3/api-docs stay off unless explicitly enabled on a trusted machine.
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+      # How often lapsed caregiver grants are swept (ends their conversation memberships).
+      MESSAGING_ACCESS_EXPIRY_SWEEP_MS: ${MESSAGING_ACCESS_EXPIRY_SWEEP_MS:-60000}
+      # Rate limits are on by default. The browser end-to-end suites sign in and open conversations far more often
+      # than the per-IP and per-user buckets allow, so their runs set RATE_LIMIT_ENABLED=false in .env.
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      # Help & Support contact and clinic name (fallbacks of the administrator's system settings; empty = not shown
+      # / the code default "CareNexus").
+      CLINIC_NAME: ${CLINIC_NAME:-}
+      SUPPORT_CONTACT_EMAIL: ${SUPPORT_CONTACT_EMAIL:-}
+      SUPPORT_CONTACT_PHONE: ${SUPPORT_CONTACT_PHONE:-}
+      # Enable only when testing a provisioned private imaging service.
+      AI_SERVICE_ENABLED: ${AI_SERVICE_ENABLED:-false}
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-backend:8000}
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:-}
     ports:
       - "9000:9000"
     depends_on:
       postgres-db:
         condition: service_healthy
+      livekit:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/actuator/health"]
+      # The alpine runtime image has busybox wget, not curl
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/actuator/health"]
       timeout: 10s
       retries: 5
       interval: 10s
+      start_period: 40s
+
+  carenexus-web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Inlined into the bundle at build time: rebuild (`--build`) after changing them.
+        EXPO_PUBLIC_API_URL: ${EXPO_PUBLIC_API_URL:-http://localhost:9000}
+        EXPO_PUBLIC_SUPPORT_EMAIL: ${EXPO_PUBLIC_SUPPORT_EMAIL:-}
+    container_name: carenexus-web
+    environment:
+      # Origins the browser may connect to: the API and LiveKit as the browser sees them.
+      CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-http://localhost:9000 ws://localhost:7880}
+    # Port 8081 is also the Expo dev server's and the e2e static server's port: stop this service before
+    # `npx expo start --web` or `npm run e2e`, or run those on another port.
+    ports:
+      - "8081:8081"
+
+  # Optional local research stack. Supply AI_INTERNAL_KEY, AI_POSTGRES_PASSWORD and AI_WEIGHTS_DIR
+  # (the directory containing the trained checkpoint) before enabling --profile imaging.
+  # Imaging has its own PostgreSQL database and storage. Only the main API can proxy browser requests.
+  ai-postgres:
+    profiles: [imaging]
+    image: postgres:16
+    environment:
+      POSTGRES_DB: imaging
+      POSTGRES_USER: imaging
+      POSTGRES_PASSWORD: ${AI_POSTGRES_PASSWORD:-}
+    volumes:
+      - ai-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "imaging", "-d", "imaging"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   ollama:
+    profiles: [imaging]
     image: ollama/ollama:latest
-    container_name: carenexus-ollama
-    restart: unless-stopped
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama-models:/root/.ollama
     environment:
       OLLAMA_HOST: "0.0.0.0:11434"
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_MAX_LOADED_MODELS: "1"
-      OLLAMA_KEEP_ALIVE: "5m"
+      OLLAMA_KEEP_ALIVE: 5m
       OLLAMA_FLASH_ATTN: "1"
     mem_limit: 6g
-    command: serve
+    volumes:
+      - ollama-models:/root/.ollama
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      test: ["CMD", "ollama", "list"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
 
   ai-backend:
-    build:
-      context: ./backend/ai-image-recognition
-      dockerfile: Dockerfile
-    container_name: carenexus-ai-backend
-    restart: unless-stopped
+    profiles: [imaging]
+    build: ./backend/ai-image-recognition
     depends_on:
-      postgres-db:
+      ai-postgres:
         condition: service_healthy
       ollama:
-        condition: service_started
+        condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://carenexus:local_dev_password@postgres-db:5432/carenexus_db
-      OLLAMA_HOST: http://carenexus-ollama:11434
-      AI_INTERNAL_KEY: carenexus-internal-ai-key-change-in-production
-      ENVIRONMENT: development
-      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:9000
-    ports:
-      - "8000:8000"
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:-}
+      DATABASE_URL: postgresql://imaging@ai-postgres:5432/imaging
+      PGPASSWORD: ${AI_POSTGRES_PASSWORD:-}
+      OLLAMA_HOST: http://ollama:11434
+      VISION_WEIGHTS_PATH: /weights/best_model_5_diseases.pth
+      ENVIRONMENT: research
     volumes:
       - xray-data:/data
+      - type: bind
+        source: ${AI_WEIGHTS_DIR:-./backend/ai-image-recognition/weights}
+        target: /weights
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        : "$${AI_INTERNAL_KEY:?Set AI_INTERNAL_KEY for the imaging profile}"
+        test -s "$${VISION_WEIGHTS_PATH}"
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, os, sys
+          from urllib.request import Request, urlopen
+          request = Request("http://localhost:8000/ready", headers={"X-Internal-Key": os.environ["AI_INTERNAL_KEY"]})
+          with urlopen(request, timeout=5) as response:
+              sys.exit(0 if json.load(response).get("available") is True else 1)
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 20s
 
 volumes:
   postgres-data:
+  ai-postgres-data:
   ollama-models:
   xray-data:

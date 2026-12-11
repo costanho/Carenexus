@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
@@ -5,6 +6,7 @@ import {
   TouchableOpacity, View, useWindowDimensions,
 } from 'react-native';
 import {
+  abnormalSubTestCount,
   type DoctorLabResult, type LabFlag, type LabStatus, type LabTestType,
   useDoctorLabResults,
 } from '@/hooks/use-doctor-lab-results';
@@ -61,9 +63,13 @@ function statusConfig(st: LabStatus | string) {
 
 function flagColor(f: LabFlag) {
   switch (f) {
-    case 'LOW':  return { label: 'Low',    text: AMBER, bg: '#FEF3C7', icon: 'arrow-down-outline' as IoniconsName };
-    case 'HIGH': return { label: 'High',   text: RED,   bg: '#FEE2E2', icon: 'arrow-up-outline'   as IoniconsName };
-    default:     return { label: 'Normal', text: GREEN, bg: '#D1FAE5', icon: 'checkmark-outline'  as IoniconsName };
+    case null:       return null;
+    case 'NORMAL':   return { label: 'Normal',   text: GREEN, bg: '#D1FAE5', icon: 'checkmark-outline'    as IoniconsName };
+    case 'LOW':      return { label: 'Low',      text: AMBER, bg: '#FEF3C7', icon: 'arrow-down-outline'   as IoniconsName };
+    case 'HIGH':     return { label: 'High',     text: RED,   bg: '#FEE2E2', icon: 'arrow-up-outline'     as IoniconsName };
+    case 'CRITICAL': return { label: 'Critical', text: RED,   bg: '#FEE2E2', icon: 'alert-circle-outline' as IoniconsName };
+    case 'ABNORMAL': return { label: 'Abnormal', text: AMBER, bg: '#FEF3C7', icon: 'warning-outline'      as IoniconsName };
+    default:         return { label: readable(f), text: GRAY, bg: '#F3F4F6', icon: 'help-circle-outline' as IoniconsName };
   }
 }
 
@@ -104,7 +110,7 @@ const TYPE_FILTERS: { key: TypeFilter; label: string }[] = [
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function DoctorMobileLabResults() {
-  const { results, loading, error, refetch } = useDoctorLabResults();
+  const { results, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorLabResults();
   const { width, height } = useWindowDimensions();
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -128,10 +134,7 @@ export default function DoctorMobileLabResults() {
     review:    results.filter(r => r.status === 'REQUIRES_REVIEW').length,
     critical:  results.filter(r => r.is_critical).length,
     blood:     results.filter(r => r.test_type === 'BLOOD').length,
-    abnormal:  results.filter(r => {
-      if (!r.result_data) return false;
-      return Object.values(r.result_data).some(s => s.flag !== 'NORMAL');
-    }).length,
+    abnormal:  results.filter(r => abnormalSubTestCount(r) > 0).length,
   }), [results]);
 
   const filtered = useMemo(() => (
@@ -301,10 +304,6 @@ export default function DoctorMobileLabResults() {
           })}
         </ScrollView>
 
-        {!!error && (
-          <Text style={{ fontSize: s(12), color: RED, marginHorizontal: s(16), marginBottom: sh(6) }} accessibilityRole="alert">{error}</Text>
-        )}
-
         {/* Result count */}
         <Text style={{ fontSize: s(12), color: GRAY, fontWeight: '500', marginHorizontal: s(16), marginBottom: sh(8) }}>
           {filtered.length} result{filtered.length !== 1 ? 's' : ''}
@@ -314,7 +313,7 @@ export default function DoctorMobileLabResults() {
         {filtered.length === 0 ? (
           <View style={{ alignItems: 'center', gap: sh(10), paddingVertical: sh(64) }}>
             <Ionicons name="flask-outline" size={s(52)} color={BORDER} />
-            <Text style={{ fontSize: s(16), fontWeight: '600', color: TEXT }}>No results found</Text>
+            <Text style={{ fontSize: s(16), fontWeight: '600', color: TEXT }}>{hasMore ? 'No matching results in loaded results' : 'No results found'}</Text>
             <Text style={{ fontSize: s(13), color: GRAY }}>Try adjusting your filters</Text>
           </View>
         ) : (
@@ -326,7 +325,7 @@ export default function DoctorMobileLabResults() {
               const doctor     = tidyDoctorName(result.doctor_name);
               const dac        = avatarColor(doctor);
               const subTests   = result.result_data ? Object.entries(result.result_data) : [];
-              const abnormal   = subTests.filter(([, sub]) => sub.flag !== 'NORMAL');
+              const abnormal   = abnormalSubTestCount(result);
               const isExpanded = expandedIds.has(result.result_id);
               const hasDetails = subTests.length > 0 || result.result_value;
 
@@ -381,10 +380,10 @@ export default function DoctorMobileLabResults() {
                         <Ionicons name={sc.icon} size={s(10)} color={sc.color} />
                         <Text style={{ fontSize: s(10), fontWeight: '700', color: sc.color }}>{sc.label}</Text>
                       </View>
-                      {abnormal.length > 0 && (
+                      {abnormal > 0 && (
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(4), paddingHorizontal: s(8), paddingVertical: sh(3), borderRadius: s(20), backgroundColor: '#FEE2E2' }}>
                           <Ionicons name="warning-outline" size={s(10)} color={RED} />
-                          <Text style={{ fontSize: s(10), fontWeight: '700', color: RED }}>{abnormal.length} abnormal</Text>
+                          <Text style={{ fontSize: s(10), fontWeight: '700', color: RED }}>{abnormal} abnormal</Text>
                         </View>
                       )}
                     </View>
@@ -469,10 +468,12 @@ export default function DoctorMobileLabResults() {
                                 <Text style={{ fontSize: s(12), fontWeight: '600', color: TEXT }}>{labelify(key)}</Text>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(8), flexWrap: 'wrap' }}>
                                   <Text style={{ fontSize: s(12), color: TEXT }}>{sub.value} {sub.unit}</Text>
-                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(3), paddingHorizontal: s(6), paddingVertical: sh(2), borderRadius: s(8), backgroundColor: fc.bg }}>
-                                    <Ionicons name={fc.icon} size={s(9)} color={fc.text} />
-                                    <Text style={{ fontSize: s(9), fontWeight: '700', color: fc.text }}>{fc.label}</Text>
-                                  </View>
+                                  {fc && (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(3), paddingHorizontal: s(6), paddingVertical: sh(2), borderRadius: s(8), backgroundColor: fc.bg }}>
+                                      <Ionicons name={fc.icon} size={s(9)} color={fc.text} />
+                                      <Text style={{ fontSize: s(9), fontWeight: '700', color: fc.text }}>{fc.label}</Text>
+                                    </View>
+                                  )}
                                 </View>
                                 <Text style={{ fontSize: s(10), color: LGRAY, fontStyle: 'italic' }}>{sub.reference}</Text>
                                 {!!sub.interpretation && (
@@ -506,6 +507,13 @@ export default function DoctorMobileLabResults() {
             })}
           </View>
         )}
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={results.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </View>
   );

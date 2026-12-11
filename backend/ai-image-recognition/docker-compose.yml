@@ -64,7 +64,7 @@ services:
     environment:
       DATABASE_URL: postgresql://user_postgress:mypassword@carenexus-postgres_db:5432/carenexus_posgress_db
       OLLAMA_HOST: http://carenexus-ollama:11434
-      AI_INTERNAL_KEY: carenexus-internal-ai-key-change-in-production
+      AI_INTERNAL_KEY: ${AI_INTERNAL_KEY:?Set the shared internal imaging service key}
       ENVIRONMENT: development
     ports:
       - "8000:8000"

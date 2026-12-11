@@ -9,12 +9,18 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { goBackOr } from '../../shared/navigation';
 import {
-  apiErrorMessage, cancelAppointment, isFutureSlot, isUpcomingAppointment,
-  rescheduleAppointment, useAppointments, type Appointment,
+  apiErrorMessage, appointmentCallJoin, applyAppointmentUpdate, cancelAppointment, useAppointments, type Appointment,
 } from '@/hooks/use-appointments';
+import { useAction } from '@/hooks/use-action';
+import { useBookingRules, useDoctorSlots } from '@/hooks/use-doctor-slots';
 import { doctorInitial, tidyDoctorName } from '@/hooks/use-doctors';
+import { moveAppointment } from '@/lib/appointments/api';
+import { bookingFailureKind, dayClosedReason, isActiveStatus } from '@/lib/appointments/rules';
+import { clinicNowLocal, clinicToday, formatClinicDate, formatClinicTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 import { confirmAction, showMessage } from '@/lib/ui/dialogs';
-import { CalendarPicker, TimePicker } from './patient-mobile-appointment';
+import { AppointmentSlots, availableClinicSlots } from '../../shared/appointment-slots';
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
+import { CalendarPicker } from './patient-mobile-appointment';
 import { MessageDoctorButton } from '../../messages/messaging-actions';
 
 const TEAL   = '#0F766E';
@@ -43,16 +49,19 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; 
 /** A SCHEDULED/RESCHEDULED appointment whose time has passed and that the clinic has not closed yet. */
 const AWAITING_UPDATE = { label: 'Awaiting update', color: GRAY, bg: '#F3F4F6', icon: 'hourglass-outline' as IoniconsName };
 
-function statusFor(appt: Appointment) {
-  const open = appt.status === 'SCHEDULED' || appt.status === 'RESCHEDULED';
-  if (open && !isUpcomingAppointment(appt)) return AWAITING_UPDATE;
+function isUpcoming(appt: Appointment, timeZone: string) {
+  return isActiveStatus(appt.status) && isAfterClinicNow(appt.scheduled_at, timeZone);
+}
+
+function statusFor(appt: Appointment, timeZone: string) {
+  if (isActiveStatus(appt.status) && !isUpcoming(appt, timeZone)) return AWAITING_UPDATE;
   return STATUS_CONFIG[appt.status] ?? STATUS_CONFIG.SCHEDULED;
 }
 
-function matchesFilter(appt: Appointment, filter: FilterKey): boolean {
+function matchesFilter(appt: Appointment, filter: FilterKey, timeZone: string): boolean {
   if (filter === 'ALL') return true;
   // Upcoming = still ahead of us, whether booked or moved (same rule as the Upcoming stat and the dashboard).
-  if (filter === 'UPCOMING') return isUpcomingAppointment(appt);
+  if (filter === 'UPCOMING') return isUpcoming(appt, timeZone);
   return appt.status === filter;
 }
 
@@ -73,48 +82,79 @@ const FILTERS: { key: FilterKey; label: string }[] = [
   { key: 'NO_SHOW',     label: 'No Show'     },
 ];
 
-function formatDate(iso: string) {
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-}
-function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-}
-
 function ReschedulePanel({
   appt, s, onDone, onClose,
 }: { appt: Appointment; s: (n: number) => number; onDone: () => void; onClose: () => void }) {
-  const [date, setDate]     = useState('');
-  const [time, setTime]     = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError]   = useState('');
-  const slotInPast = !!date && !!time && !isFutureSlot(date, time);
+  const [date, setDate] = useState('');
+  const [start, setStart] = useState('');
+  const [error, setError] = useState('');
+  const { rules, loaded, error: rulesError, refetch: retryRules } = useBookingRules();
+  const rulesReady = loaded && !rulesError;
+  const today = clinicToday(new Date(), rules.timeZone);
+  const dateError = date ? dayClosedReason(date, rules, today) : null;
+  const slots = useDoctorSlots({
+    doctorSystemId: appt.doctor_system_id,
+    date: rulesReady && !dateError ? date : null,
+    durationMinutes: appt.duration_minutes,
+    excludeAppointmentId: appt.appointment_id,
+  });
+  const move = useAction((scheduledAt: string) => moveAppointment(appt.appointment_id, scheduledAt), {
+    errorMessage: 'Failed to reschedule appointment. Please try again.',
+  });
+  const saving = move.pending;
 
   async function handleSave() {
     setError('');
-    if (!date || !time) { setError('Please choose a new date and time.'); return; }
-    if (!isFutureSlot(date, time)) { setError('Please choose a date and time in the future.'); return; }
-    setSaving(true);
-    try {
-      await rescheduleAppointment(appt.appointment_id, date, time);
+    if (!availableClinicSlots(slots, appt.scheduled_at).some(slot => slot.start === start)) {
+      setError('Choose a currently available time.');
+      return;
+    }
+    const result = await move.run(start);
+    if (result.ok) {
+      applyAppointmentUpdate(result.data);
       onDone();
-    } catch (e: any) {
-      setError(apiErrorMessage(e, 'Failed to reschedule appointment. Please try again.'));
-    } finally {
-      setSaving(false);
+    } else if (result.error) {
+      setError(result.error.message);
+      if (bookingFailureKind(result.error) === 'SLOT_UNAVAILABLE') {
+        setStart('');
+        slots.refetch();
+      }
     }
   }
 
   return (
     <View style={[styles.reschedulePanel, { borderRadius: s(12), padding: s(12), gap: s(12), marginBottom: s(8) }]}>
       <Text style={[styles.rescheduleTitle, { fontSize: s(13) }]} accessibilityRole="header">Choose a new date and time</Text>
-      <CalendarPicker value={date} onChange={setDate} s={s} />
-      <TimePicker value={time} onChange={setTime} s={s} />
-      {(!!error || slotInPast) && (
+      {rulesError && (
+        <TouchableOpacity onPress={retryRules} accessibilityRole="button" accessibilityLabel="Retry booking rules">
+          <Text accessibilityRole="alert" style={styles.inlineErrorText}>{rulesError} Retry</Text>
+        </TouchableOpacity>
+      )}
+      <CalendarPicker
+        key={rules.timeZone}
+        value={date}
+        onChange={next => {
+          if (next !== date) setStart('');
+          setDate(next);
+          setError('');
+        }}
+        rules={rules}
+        disabled={!rulesReady || saving}
+        s={s}
+      />
+      <AppointmentSlots
+        state={slots}
+        timeZone={rules.timeZone}
+        value={start}
+        onChange={next => { setStart(next); setError(''); }}
+        currentStart={appt.scheduled_at}
+        disabled={saving}
+      />
+      {(error || dateError) && (
         <View style={[styles.inlineError, { borderRadius: s(8), padding: s(10), gap: s(6) }]} accessibilityRole="alert" accessibilityLiveRegion="polite">
           <Ionicons name="alert-circle-outline" size={s(14)} color={RED} />
           <Text style={[styles.inlineErrorText, { fontSize: s(12) }]}>
-            {error || 'This time has already passed. Please choose a later time.'}
+            {error || dateError}
           </Text>
         </View>
       )}
@@ -129,12 +169,12 @@ function ReschedulePanel({
           <Text style={[styles.rescheduleCancelText, { fontSize: s(12) }]}>Keep current time</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.rescheduleSaveBtn, { borderRadius: s(10), paddingVertical: s(10) }, saving && { opacity: 0.6 }]}
+          style={[styles.rescheduleSaveBtn, { borderRadius: s(10), paddingVertical: s(10) }, (!rulesReady || saving) && { opacity: 0.6 }]}
           onPress={handleSave}
-          disabled={saving}
+          disabled={!rulesReady || saving}
           activeOpacity={0.85}
           accessibilityRole="button"
-          accessibilityState={{ disabled: saving }}
+          accessibilityState={{ disabled: !rulesReady || saving }}
         >
           <Text style={[styles.rescheduleSaveText, { fontSize: s(12) }]}>{saving ? 'Saving…' : 'Confirm new time'}</Text>
         </TouchableOpacity>
@@ -144,26 +184,31 @@ function ReschedulePanel({
 }
 
 function AppointmentCard({
-  appt, s, onRefetch, notice, onRescheduled,
+  appt, s, onRefetch, notice, onRescheduled, timeZone,
 }: {
   appt: Appointment; s: (n: number) => number; onRefetch: () => void;
+  timeZone: string;
   /** Set by the list after this appointment was moved, so the notice survives the card re-mounting. */
   notice: string;
   onRescheduled: (appointmentId: number) => void;
 }) {
+  const router = useRouter();
   const [expanded, setExpanded]         = useState(false);
   const [cancelling, setCancelling]     = useState(false);
   const [rescheduling, setRescheduling] = useState(false);
-  const status    = statusFor(appt);
+  const status    = statusFor(appt, timeZone);
+  const video     = appointmentCallJoin(appt);
   const doctor    = tidyDoctorName(appt.doctor_name);
   const type      = TYPE_CONFIG[appt.type]     ?? TYPE_CONFIG.IN_PERSON;
   // Only appointments that are still ahead of us can be changed.
-  const canChange = isUpcomingAppointment(appt);
+  const canChange = isUpcoming(appt, timeZone);
+  const dateLabel = formatClinicDate(appt.scheduled_at, 'Date unavailable', timeZone);
+  const timeLabel = formatClinicTime(appt.scheduled_at, 'Time unavailable', timeZone);
 
   async function handleCancel() {
     const ok = await confirmAction(
       'Cancel appointment',
-      `Cancel your appointment with ${doctor} on ${formatDate(appt.scheduled_at)} at ${formatTime(appt.scheduled_at)}?`,
+      `Cancel your appointment with ${doctor} on ${dateLabel} at ${timeLabel}?`,
       'Cancel appointment',
       true,
     );
@@ -233,11 +278,11 @@ function AppointmentCard({
         <View style={[styles.metaGrid, { gap: s(8), marginBottom: s(10) }]}>
           <View style={[styles.metaChip, { borderRadius: s(8), paddingHorizontal: s(10), paddingVertical: s(6), gap: s(5) }]}>
             <Ionicons name="calendar-outline" size={s(13)} color={TEAL} />
-            <Text style={[styles.metaText, { fontSize: s(11) }]}>{formatDate(appt.scheduled_at)}</Text>
+            <Text style={[styles.metaText, { fontSize: s(11) }]}>{dateLabel}</Text>
           </View>
           <View style={[styles.metaChip, { borderRadius: s(8), paddingHorizontal: s(10), paddingVertical: s(6), gap: s(5) }]}>
             <Ionicons name="time-outline" size={s(13)} color={TEAL} />
-            <Text style={[styles.metaText, { fontSize: s(11) }]}>{formatTime(appt.scheduled_at)} · {appt.duration_minutes} min</Text>
+            <Text style={[styles.metaText, { fontSize: s(11) }]}>{timeLabel} · {appt.duration_minutes} min</Text>
           </View>
           {appt.facility_name && (
             <View style={[styles.metaChip, { borderRadius: s(8), paddingHorizontal: s(10), paddingVertical: s(6), gap: s(5) }]}>
@@ -266,11 +311,17 @@ function AppointmentCard({
                 <Text style={[styles.notesText, { fontSize: s(12) }]}>{appt.notes}</Text>
               </View>
             )}
-            {appt.type === 'VIDEO' && (appt.status === 'SCHEDULED' || appt.status === 'RESCHEDULED') && (
-              <View style={[styles.videoBtn, { borderRadius: s(10), padding: s(10), gap: s(8) }]}>
+            {video?.route ? (
+              <TouchableOpacity
+                style={[styles.videoBtn, { borderRadius: s(10), padding: s(10), gap: s(8) }]}
+                onPress={() => router.push({ pathname: '/dashboard/call/[appointmentId]', params: { appointmentId: String(appt.appointment_id) } })}
+                accessibilityRole="button"
+              >
                 <Ionicons name="videocam-outline" size={s(15)} color={INDIGO} />
-                <Text style={[styles.videoBtnText, { fontSize: s(12), flex: 1 }]}>Join video consultations from the CareNexus web app.</Text>
-              </View>
+                <Text style={[styles.videoBtnText, { fontSize: s(12), flex: 1 }]}>{video.label}</Text>
+              </TouchableOpacity>
+            ) : video?.informational && (
+              <Text style={[styles.videoBtnText, { fontSize: s(12) }]}>{video.label}</Text>
             )}
           </View>
         )}
@@ -346,7 +397,8 @@ export function PatientMobileAppointmentStatus({
   const router  = useRouter();
   const insets  = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const { appointments, loading, error, refetch } = useAppointments();
+  const { appointments, loading, error, refetch, hasMore: hasMoreRows, loadMore, loadingMore } = useAppointments();
+  const { rules: { timeZone } } = useBookingRules();
   const [filter, setFilter]           = useState<FilterKey>('ALL');
   const [visibleCount, setVisibleCount] = useState(5);
   const [rescheduledId, setRescheduledId] = useState<number | null>(null);
@@ -356,16 +408,21 @@ export function PatientMobileAppointmentStatus({
   const sh = (n: number) => Math.round(n * (height / 844));
 
   useEffect(() => { setVisibleCount(5); }, [filter]);
+  useEffect(() => {
+    if (rescheduledId === null) return;
+    const timer = setTimeout(() => setRescheduledId(null), 7000);
+    return () => clearTimeout(timer);
+  }, [rescheduledId]);
 
-  const now = Date.now();
-  const sorted    = [...appointments.filter(a => matchesFilter(a, filter))]
+  const now = clinicNowLocal(new Date(), timeZone);
+  const sorted    = appointments.filter(a => matchesFilter(a, filter, timeZone))
     .sort((a, b) => {
-      const ta = new Date(a.scheduled_at).getTime();
-      const tb = new Date(b.scheduled_at).getTime();
-      const aFuture = ta >= now;
-      const bFuture = tb >= now;
-      if (aFuture && bFuture) return ta - tb;   // both upcoming: soonest first
-      if (!aFuture && !bFuture) return tb - ta;  // both past: most recent first
+      const ta = toClinicLocal(a.scheduled_at, timeZone) ?? '';
+      const tb = toClinicLocal(b.scheduled_at, timeZone) ?? '';
+      const aFuture = ta > now;
+      const bFuture = tb > now;
+      if (aFuture && bFuture) return ta.localeCompare(tb);   // both upcoming: soonest first
+      if (!aFuture && !bFuture) return tb.localeCompare(ta);  // both past: most recent first
       return aFuture ? -1 : 1;                   // upcoming before past
     });
   const filtered  = sorted;
@@ -385,7 +442,7 @@ export function PatientMobileAppointmentStatus({
     setRescheduledId(appointmentId);
     refetch();
   }
-  const upcoming  = appointments.filter(isUpcomingAppointment).length;
+  const upcoming  = appointments.filter(a => isUpcoming(a, timeZone)).length;
   const completed = appointments.filter(a => a.status === 'COMPLETED').length;
   const cancelled = appointments.filter(a => a.status === 'CANCELLED' || a.status === 'NO_SHOW').length;
 
@@ -457,7 +514,7 @@ export function PatientMobileAppointmentStatus({
       >
         {FILTERS.map(f => {
           const on    = filter === f.key;
-          const count = appointments.filter(a => matchesFilter(a, f.key)).length;
+          const count = appointments.filter(a => matchesFilter(a, f.key, timeZone)).length;
           return (
             <TouchableOpacity
               key={f.key}
@@ -523,7 +580,7 @@ export function PatientMobileAppointmentStatus({
           <View style={styles.centerState}>
             <Ionicons name="calendar-outline" size={s(48)} color={BORDER} />
             <Text style={[styles.centerText, { fontSize: s(14) }]}>
-              {filter === 'ALL'
+              {hasMoreRows ? 'No matching appointments in loaded results.' : filter === 'ALL'
                 ? 'No appointments found.'
                 : `No ${FILTERS.find(f => f.key === filter)?.label.toLowerCase()} appointments.`}
             </Text>
@@ -535,6 +592,7 @@ export function PatientMobileAppointmentStatus({
                 key={appt.appointment_id}
                 appt={appt}
                 s={s}
+                timeZone={timeZone}
                 onRefetch={refetch}
                 notice={appt.appointment_id === rescheduledId ? RESCHEDULED_NOTICE : ''}
                 onRescheduled={handleRescheduled}
@@ -555,6 +613,16 @@ export function PatientMobileAppointmentStatus({
             )}
           </>
         )}
+        <ClinicalListProgress
+          hasMore={!hasMore && hasMoreRows}
+          loadingMore={loadingMore}
+          loadMore={() => {
+            setVisibleCount(count => count + 5);
+            loadMore();
+          }}
+          error={appointments.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
 
       {/* FAB — Book New Appointment */}

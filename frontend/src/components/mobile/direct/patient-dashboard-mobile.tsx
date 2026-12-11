@@ -172,8 +172,9 @@ export function PatientDashboardMobile() {
         <Suspense fallback={<LoadingFallback />}>
           <MobileNotificationsScreen
             theme={PATIENT_THEME}
+            role="patient"
             onOpenThread={openThread}
-            onOpenCaregiverAccess={openCaregiverAccess}
+            onOpenSection={handleNavigate}
           />
         </Suspense>
       );

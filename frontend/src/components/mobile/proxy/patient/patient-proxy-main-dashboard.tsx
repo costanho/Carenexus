@@ -13,6 +13,7 @@ import { tidyDoctorName, useDoctors } from '@/hooks/use-doctors';
 import { ageFromDateOnly } from '@/lib/ui/date-only';
 import { EmptyState, ErrorState } from '@/components/web/proxy/patient/proxy-states';
 import { MobileMessageCareTeamButton } from '../../messages/messaging-actions';
+import { ProxyWebAction } from './proxy-web-action';
 
 const WHITE  = '#FFFFFF';
 const TEXT   = '#111827';
@@ -354,6 +355,7 @@ export function PatientProxyMainDashboardMobile({ onNavigate, onSelectPatient }:
             {!depsLoading && !depsError && dependents.length === 0 ? 'Add a Loved One' : 'Add Another Loved One'}
           </Text>
         </TouchableOpacity>
+        <ProxyWebAction destination="requests" label="Request caregiver access on the web" />
       </Card>
 
       {/* Upcoming appointments — from caregiver activity */}

@@ -280,9 +280,9 @@ def train_model(data_dir, diseases, epochs=50, batch_size=32, learning_rate=0.00
             'learning_rate': learning_rate
         },
         'metrics': {
-            'best_val_loss': best_val_loss,
-            'best_val_acc': max(history['val_acc']),
-            'best_val_f1': max(history['val_f1'])
+            'best_val_loss': float(best_val_loss),
+            'best_val_acc': float(max(history['val_acc'])),
+            'best_val_f1': float(max(history['val_f1']))
         }
     }, model_path)
 
@@ -323,21 +323,11 @@ def update_vision_service(diseases, model_dir):
         content
     )
 
-    # Update WEIGHTS_PATH
+    # The service reads the checkpoint location from the environment when provided.
     model_name = f"best_model_{len(diseases)}_diseases.pth"
-    new_weights_path = f'WEIGHTS_PATH = Path("/app/app/models/{model_name}")'
-
     content = re.sub(
-        r'WEIGHTS_PATH = Path\("[^"]+"\)',
-        new_weights_path,
-        content
-    )
-
-    # Update classifier output size
-    new_classifier = f"_MODEL.classifier = _TORCH.nn.Linear(1024, {len(diseases)})"
-    content = re.sub(
-        r'_MODEL\.classifier = _TORCH\.nn\.Linear\(1024, \d+\)',
-        new_classifier,
+        r'/app/app/models/best_model_\d+_diseases\.pth',
+        f"/app/app/models/{model_name}",
         content
     )
 

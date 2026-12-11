@@ -1,0 +1,52 @@
+rule_files:
+  - prometheus-alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: Staging alerts fire on first sample and clear after recovery
+    interval: 1m
+    input_series:
+      - series: 'up{job="carenexus-api",instance="api.example.com"}'
+        values: '1+0x3 0+0x4 1+0x12'
+      - series: 'carenexus_jobs_runs_total{job="carenexus-api",exported_job="outbound",outcome="failure"}'
+        values: '_ _ 1+0x17'
+      - series: 'carenexus_outbound_messages_total{job="carenexus-api",channel="EMAIL",outcome="failed"}'
+        values: '_ _ _ 1+0x16'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CareNexusJobFailed
+        exp_alerts:
+          - exp_labels:
+              exported_job: outbound
+              severity: warning
+            exp_annotations:
+              summary: CareNexus job outbound recorded a failure
+              description: Inspect the worker and provider errors, then confirm subsequent successful runs.
+      - eval_time: 3m
+        alertname: CareNexusDeliveryFailed
+        exp_alerts:
+          - exp_labels:
+              channel: EMAIL
+              severity: warning
+            exp_annotations:
+              summary: CareNexus recorded terminal EMAIL delivery failures
+              description: Check provider status and the aggregate outbox queue before retrying any operation.
+      - eval_time: 6m
+        alertname: CareNexusMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: CareNexusMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: CareNexus has no successful API metrics target
+              description: Check HTTPS reachability and the dedicated scrape credential, then compare the health probes.
+      - eval_time: 9m
+        alertname: CareNexusMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CareNexusJobFailed
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: CareNexusDeliveryFailed
+        exp_alerts: []

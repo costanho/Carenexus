@@ -1,15 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { api } from '@/lib/auth/auth.interceptor';
-import { useCaregiverDependents, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { type LabResultDto, listDependentLabResults } from '@/hooks/use-dependent-records';
 import { formatDateOnly } from '@/lib/ui/date-only';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import {
-  ALL, BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, RED, TEXT, WHITE,
-  canView, capitalize, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
-  ScreenHeader, StatRow, useDoctorNames, usePerDependentRecords, usePickedDependent, useScale,
+  BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, RED, TEXT, WHITE,
+  capitalize, CaregiverRecordProgress, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
+  ScreenHeader, StatRow, useDoctorNames, useScale,
 } from './patient-proxy-mobile-shared';
+import { useScopedCaregiverRecords } from './use-scoped-caregiver-records';
 
 interface SubTest {
   value:          string | null;
@@ -23,6 +23,7 @@ interface LabResult {
   resultId:        number;
   patientSystemId: string;
   doctorSystemId:  string | null;
+  doctorName:      string | null;
   testName:        string;
   testType:        string | null;
   resultValue:     string | null;
@@ -54,42 +55,39 @@ function parseSubTests(raw: unknown): [string, SubTest][] | null {
   return rows.length ? rows : null;
 }
 
-function mapLabResult(r: any, patientSystemId: string): LabResult {
+function mapLabResult(r: LabResultDto): LabResult {
   return {
-    resultId:        r?.resultId ?? 0,
-    patientSystemId: r?.patientSystemId ?? patientSystemId,
-    doctorSystemId:  str(r?.doctorSystemId),
-    testName:        str(r?.testName) ?? 'Lab test',
-    testType:        str(r?.testType),
-    resultValue:     str(r?.resultValue),
-    unit:            str(r?.unit),
-    referenceRange:  str(r?.referenceRange),
-    subTests:        parseSubTests(r?.resultData),
-    status:          str(r?.status) ?? 'PENDING',
+    resultId:        r.resultId ?? 0,
+    patientSystemId: r.patientSystemId,
+    doctorSystemId:  str(r.doctorSystemId),
+    doctorName:      str(r.doctorName),
+    testName:        str(r.testName) ?? 'Lab test',
+    testType:        str(r.testType),
+    resultValue:     str(r.resultValue),
+    unit:            str(r.unit),
+    referenceRange:  str(r.referenceRange),
+    subTests:        parseSubTests(r.resultData),
+    status:          str(r.status) ?? 'UNKNOWN',
     // A doctor can sign a result off with status CRITICAL without setting the flag; both mean critical
-    isCritical:      !!r?.isCritical || r?.status === 'CRITICAL',
-    testDate:        str(r?.testDate),
-    reviewedAt:      str(r?.reviewedAt),
+    isCritical:      !!r.isCritical || r.status === 'CRITICAL',
+    testDate:        str(r.testDate),
+    reviewedAt:      str(r.reviewedAt),
   };
 }
 
-// Module scope so usePerDependentRecords gets a stable loader
-function loadLabResults(dep: CaregiverDependent): Promise<LabResult[]> {
-  return api.get<any[]>(`/api/lab-results/patient/${dep.patientSystemId}`)
-    .then(r => (Array.isArray(r.data) ? r.data : []).map(x => mapLabResult(x, dep.patientSystemId)));
-}
-
 function flagColors(f: string | null) {
-  if (f === 'HIGH' || f === 'CRITICAL') return { bg: '#FEE2E2', text: RED };
-  if (f === 'LOW')                      return { bg: '#FEF3C7', text: ORANGE };
-  return { bg: '#D1FAE5', text: GREEN };
+  if (f === 'CRITICAL' || f === 'ABNORMAL') return { bg: '#FEE2E2', text: RED };
+  if (f === 'HIGH' || f === 'LOW') return { bg: '#FEF3C7', text: ORANGE };
+  if (f === 'NORMAL') return { bg: '#D1FAE5', text: GREEN };
+  return { bg: '#F3F4F6', text: GRAY };
 }
 function tone(r: LabResult) {
   if (r.isCritical)                    return { color: RED,    bg: '#FEE2E2', label: 'Critical' };
   if (r.status === 'REQUIRES_REVIEW')  return { color: ORANGE, bg: '#FEF3C7', label: 'Needs review' };
   if (r.status === 'PENDING')          return { color: GRAY,   bg: '#F3F4F6', label: 'Pending' };
   if (r.status === 'CANCELLED')        return { color: GRAY,   bg: '#F3F4F6', label: 'Cancelled' };
-  return { color: GREEN, bg: '#D1FAE5', label: capitalize(r.status) };
+  if (r.status === 'COMPLETED') return { color: GREEN, bg: '#D1FAE5', label: 'Completed' };
+  return { color: GRAY, bg: '#F3F4F6', label: capitalize(r.status) };
 }
 
 type Filter = 'all' | 'REQUIRES_REVIEW' | 'COMPLETED';
@@ -187,36 +185,34 @@ function LabCard({ result, person, showPerson, doctor }: { result: LabResult; pe
   );
 }
 
-/** Documents & results: lab results for each loved one who shares them (GET /api/lab-results/patient/{id}). */
+/** Documents & results: lab results for each loved one who shares them. */
 export default function PatientProxyMobileDocuments({ initialPatientId, onBack }: {
   initialPatientId?: string;
   onBack: () => void;
 }) {
   const { s } = useScale();
-  const { dependents, loading: depsLoading, error: depsError, refetch: refetchDeps } = useCaregiverDependents();
-  const { items, loading, error, denied, refetch } =
-    usePerDependentRecords(dependents, 'canViewLabResults', loadLabResults, 'Some lab results could not be loaded.');
-  const doctorName = useDoctorNames();
-  const { value: who, setValue: setWho, selected } = usePickedDependent(dependents, initialPatientId, 'all');
   const [filter, setFilter] = useState<Filter>('all');
-
-  const isShared = (d: CaregiverDependent) => canView(d, 'canViewLabResults') && !denied.includes(d.patientSystemId);
-  const notShared  = dependents.filter(d => !isShared(d));
-  const noneShared = dependents.length > 0 && notShared.length === dependents.length;
-
-  const scoped = useMemo(() => (who === ALL ? items : items.filter(r => r.patientSystemId === who)), [items, who]);
-  const visible = useMemo(() => {
-    const list = filter === 'all' ? [...scoped] : scoped.filter(r => r.status === filter);
-    // Newest test first ("YYYY-MM-DD" sorts as text)
-    return list.sort((a, b) => (b.testDate ?? '').localeCompare(a.testDate ?? ''));
-  }, [scoped, filter]);
-  const nameFor = (id: string) => depName(dependents.find(d => d.patientSystemId === id));
+  const {
+    dependents, depsLoading, depsError, refetchDeps, who, setWho, selected, unavailable, records,
+    notShared, hasFirstPageError, countsIncomplete,
+  } = useScopedCaregiverRecords(
+    initialPatientId, 'canViewLabResults',
+    (patient, page, size) => listDependentLabResults(patient, { status: filter === 'all' ? undefined : filter }, page, size),
+    [filter], { keyOf: row => row.resultId, errorMessage: 'Could not load lab results.' },
+  );
+  const doctorName = useDoctorNames();
+  const visible = records.groups.flatMap(group => group.items
+    .filter(row => row.patientSystemId === group.patientSystemId)
+    .map(mapLabResult))
+    .sort((a, b) => (b.testDate ?? '').localeCompare(a.testDate ?? '') || b.resultId - a.resultId);
+  const nameFor = (id: string) => depName(dependents.find(dependent => dependent.patientSystemId === id));
 
   function renderBody() {
-    if (depsLoading && dependents.length === 0) return <LoadingState label="Loading loved ones" />;
-    if (depsError && dependents.length === 0)   return <ErrorState message={depsError} onRetry={refetchDeps} />;
+    if (depsLoading) return <LoadingState label="Loading loved ones" />;
+    if (depsError) return <ErrorState message={depsError} onRetry={refetchDeps} />;
+    if (unavailable) return <NotSharedState title="This loved one is unavailable" sub="Choose another loved one or select All." />;
     if (dependents.length === 0) return <EmptyState icon="people-outline" title="No loved ones linked yet" />;
-    if (selected && !isShared(selected)) {
+    if (selected && notShared.length > 0) {
       return (
         <NotSharedState
           title={`${depFirstName(selected)}'s lab results are not shared with you`}
@@ -224,48 +220,41 @@ export default function PatientProxyMobileDocuments({ initialPatientId, onBack }
         />
       );
     }
-    if (!selected && noneShared) {
+    if (notShared.length === records.groups.length) {
       return <NotSharedState title="Lab results are not shared with you" sub="Ask your loved ones to update the permissions on your caregiver access." />;
     }
-    const busy = loading && items.length === 0;
+    const busy = records.loading && visible.length === 0;
+    const total = records.loading ? '…' : hasFirstPageError ? '—' : String(records.total);
     return (
       <>
         <StatRow items={[
-          { label: 'Total',    value: busy ? '…' : String(scoped.length),                                                                   bg: PURPLE_BG, color: PURPLE },
-          { label: 'Critical', value: busy ? '…' : String(scoped.filter(r => r.isCritical).length),                                         bg: '#FEE2E2', color: RED },
-          { label: 'Pending',  value: busy ? '…' : String(scoped.filter(r => r.status === 'REQUIRES_REVIEW' || r.status === 'PENDING').length), bg: '#FEF3C7', color: ORANGE },
+          { label: 'Total', value: total, bg: PURPLE_BG, color: PURPLE },
+          ...(filter === 'all' ? [
+            { label: countsIncomplete ? 'Critical loaded' : 'Critical', value: String(visible.filter(r => r.isCritical).length), bg: '#FEE2E2', color: RED },
+            { label: countsIncomplete ? 'Pending loaded' : 'Pending', value: String(visible.filter(r =>
+              r.status === 'REQUIRES_REVIEW' || r.status === 'PENDING').length), bg: '#FEF3C7', color: ORANGE },
+          ] : []),
         ]} />
         <FilterTabs label="Lab result filter" options={FILTERS} value={filter} onChange={setFilter} />
 
         {!selected && notShared.length > 0 && (
-          <NotSharedBanner text={`Lab results for ${joinNames(notShared.map(depName))} are not shared with you.`} />
+          <NotSharedBanner text={`Lab results for ${joinNames(notShared.map(group => depName(group.dependent)))} are not shared with you.`} />
         )}
 
-        {busy ? (
-          <LoadingState label="Loading lab results" />
-        ) : error && items.length === 0 ? (
-          <ErrorState message={error} onRetry={refetch} />
-        ) : (
-          <>
-            {error ? <ErrorState compact message={error} onRetry={refetch} /> : null}
-            {visible.length === 0 ? (
-              <EmptyState
-                icon="flask-outline"
-                title={filter === 'REQUIRES_REVIEW' ? 'No results waiting for review' : filter === 'COMPLETED' ? 'No reviewed results' : 'No lab results yet'}
-              />
-            ) : (
-              visible.map(r => (
-                <LabCard
-                  key={`${r.patientSystemId}-${r.resultId}`}
-                  result={r}
-                  person={nameFor(r.patientSystemId)}
-                  showPerson={!selected}
-                  doctor={doctorName(r.doctorSystemId)}
-                />
-              ))
-            )}
-          </>
+        {busy && <LoadingState label="Loading lab results" />}
+        {!busy && visible.length === 0 && !hasFirstPageError && (
+          <EmptyState icon="flask-outline" title={filter === 'REQUIRES_REVIEW' ? 'No results waiting for review' : filter === 'COMPLETED' ? 'No reviewed results' : 'No lab results yet'} />
         )}
+        {visible.map(r => (
+          <LabCard
+            key={`${r.patientSystemId}-${r.resultId}`}
+            result={r}
+            person={nameFor(r.patientSystemId)}
+            showPerson={!selected}
+            doctor={r.doctorName ?? doctorName(r.doctorSystemId)}
+          />
+        ))}
+        <CaregiverRecordProgress records={records} showNames={!selected && dependents.length > 1} />
       </>
     );
   }

@@ -1,17 +1,16 @@
 import logging
 import os
 
-import requests
+from importlib.util import find_spec
 from datetime import datetime
-from fastapi import FastAPI
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import files, analyse
-from app.api.routes.analyse import shortcut_router
-from app.api import patients, cases, rag, analysis, model_management
+from app.core.security import verify_internal_key
+from app.services import vision
 
-from app.core.database import init_db, SessionLocal
-from app.core.ollama_init import initialize_ollama
+# Readiness must still be available on installations missing the case mappings.
+HAS_CASE_MODELS = find_spec("app.models") is not None and find_spec("app.models.models") is not None
 
 logger = logging.getLogger(__name__)
 
@@ -55,47 +54,52 @@ app.add_middleware(
 
 # ── Routers ───────────────────────────────────────────────────────────────────
 
-app.include_router(patients.router, tags=["Patients"])
-app.include_router(cases.router, tags=["Cases"])
-app.include_router(rag.router, tags=["RAG"])
-app.include_router(analysis.router, tags=["Analysis"])
-app.include_router(analyse.router, tags=["Streaming Analysis"])
-app.include_router(shortcut_router, tags=["Streaming Analysis"])
-app.include_router(files.router, tags=["Files"])
-app.include_router(model_management.router, tags=["Model Management"])
+def require_ready():
+    if not HAS_CASE_MODELS or not vision.model_loaded():
+        raise HTTPException(status_code=503, detail="Imaging analysis is unavailable")
 
 
-# ── Startup ───────────────────────────────────────────────────────────────────
+if HAS_CASE_MODELS:
+    from app.api.routes import files, analyse
+    from app.api import patients, cases, rag, analysis, model_management
+
+    private = APIRouter(dependencies=[Depends(verify_internal_key), Depends(require_ready)])
+    private.include_router(patients.router, tags=["Patients"])
+    private.include_router(cases.router, tags=["Cases"])
+    private.include_router(rag.router, tags=["RAG"])
+    private.include_router(analysis.router, tags=["Analysis"])
+    private.include_router(analyse.router, tags=["Streaming Analysis"])
+    private.include_router(analyse.shortcut_router, tags=["Streaming Analysis"])
+    private.include_router(files.router, tags=["Files"])
+    private.include_router(model_management.router, tags=["Model Management"])
+    app.include_router(private)
+
 
 @app.on_event("startup")
 def startup_event():
-    """Initialise database, Ollama, and preload the vision model."""
+    required = os.getenv("REQUIRE_MODEL_WEIGHTS", "false").lower() == "true"
+    if not HAS_CASE_MODELS:
+        logger.warning("Imaging unavailable: the case database mappings are missing")
+        if required:
+            raise RuntimeError("The imaging database mappings are required")
+        return
+    try:
+        vision.load_model()
+    except Exception:
+        logger.warning("Imaging unavailable: the trained vision checkpoint could not be loaded", exc_info=True)
+        if required:
+            raise
+        return
+
+    from app.core.database import init_db
+    from app.core.ollama_init import initialize_ollama
     init_db()
     initialize_ollama()
 
-    # Preload vision model — avoids cold-start latency on the first request
-    from app.services.vision import load_model, WEIGHTS_PATH
-    require_weights = os.getenv("REQUIRE_MODEL_WEIGHTS", "false").lower() == "true"
 
-    if not WEIGHTS_PATH.exists():
-        if require_weights:
-            raise RuntimeError(
-                f"Vision model weights not found at {WEIGHTS_PATH}. "
-                "Mount the model file or set REQUIRE_MODEL_WEIGHTS=false."
-            )
-        logger.warning(
-            "Vision model weights not found at %s — running with untrained model. "
-            "Set REQUIRE_MODEL_WEIGHTS=true to block startup until weights are present.",
-            WEIGHTS_PATH
-        )
-    else:
-        try:
-            load_model()
-            logger.info("Vision model preloaded successfully from %s", WEIGHTS_PATH)
-        except Exception as exc:
-            if require_weights:
-                raise
-            logger.error("Failed to preload vision model: %s", exc)
+@app.get("/ready", dependencies=[Depends(verify_internal_key)])
+def ready():
+    return {"available": HAS_CASE_MODELS and vision.model_loaded()}
 
 
 # ── Health & utility endpoints ────────────────────────────────────────────────
@@ -109,8 +113,17 @@ def read_root():
     }
 
 
-@app.get("/health")
+@app.get("/health", dependencies=[Depends(verify_internal_key)])
 def health_check():
+    if not HAS_CASE_MODELS or not vision.model_loaded():
+        return {
+            "status": "degraded",
+            "timestamp": datetime.utcnow().isoformat(),
+            "services": {"database": "not_checked", "imaging": "unavailable"},
+        }
+
+    import requests
+    from app.core.database import SessionLocal
     health_status = {
         "status": "ok",
         "timestamp": datetime.utcnow().isoformat(),
@@ -160,7 +173,7 @@ def health_check():
     return health_status
 
 
-@app.get("/docs/routes")
+@app.get("/docs/routes", dependencies=[Depends(verify_internal_key)])
 def get_routes_list():
     routes = [
         {
@@ -173,6 +186,13 @@ def get_routes_list():
         if hasattr(route, "methods")
     ]
     return {"routes": routes, "total": len(routes)}
+
+
+if not HAS_CASE_MODELS:
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+                   dependencies=[Depends(verify_internal_key)])
+    def unavailable(path: str):
+        raise HTTPException(status_code=503, detail="Imaging analysis is unavailable")
 
 
 if __name__ == "__main__":

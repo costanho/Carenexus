@@ -83,9 +83,12 @@ def override_get_db(db_session):
 
 
 @pytest.fixture
-def client(override_get_db):
+def client(override_get_db, monkeypatch):
+    from app.main import require_ready
+    monkeypatch.setenv("AI_INTERNAL_KEY", "internal-key-for-tests")
+    app.dependency_overrides[require_ready] = lambda: None
     app.dependency_overrides[get_db] = override_get_db
-    yield TestClient(app)
+    yield TestClient(app, headers={"X-Internal-Key": "internal-key-for-tests"})
     app.dependency_overrides.clear()
 
 

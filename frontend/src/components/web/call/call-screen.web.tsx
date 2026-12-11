@@ -5,13 +5,16 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View
 import { apiErrorMessage } from '@/hooks/use-appointments';
 import { useCallStatus } from '@/hooks/use-call-status';
 import { useCurrentUser } from '@/hooks/use-current-user';
+import { useResource } from '@/hooks/use-resource';
 import { ROLE_HOME, type Role } from '@/lib/auth/auth.types';
 import {
   confirmCallTime, endCall, getCallToken, leaveCall, requestToJoin, startCall,
 } from '@/lib/calls/api';
 import { formatClinicDateTime, formatClinicTime, formatClinicWallClock } from '@/lib/calls/format';
 import type { CallStatusResponse, CallTokenResponse } from '@/lib/calls/types';
+import { getClinicTimeZone } from '@/lib/settings/api';
 import { confirmAction } from '@/lib/ui/dialogs';
+import { accessibleName, ariaLevel } from '@/components/web/ui/a11y';
 import { CallAdmissionPanel } from './call-admission-panel';
 import { CallDeviceCheck, type DeviceChoices } from './call-device-check.web';
 import { CallRoom } from './call-room.web';
@@ -61,6 +64,7 @@ function windowState(s: CallStatusResponse): 'open' | 'before' | 'after' {
 export function CallScreen({ appointmentId }: { appointmentId: number }): React.JSX.Element {
   const router = useRouter();
   const { user } = useCurrentUser();
+  const timeZone = useResource(getClinicTimeZone, []).data ?? undefined;
   const { width } = useWindowDimensions();
   const wide = width >= 900;
 
@@ -348,7 +352,7 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
             accessibilityLabel="Back to dashboard"
             style={styles.backBtn}
           >
-            <Ionicons name="arrow-back" size={18} color={C.indigo} />
+            <Ionicons aria-hidden name="arrow-back" size={18} color={C.indigo} />
             <Text style={styles.backText}>Back to dashboard</Text>
           </TouchableOpacity>
         </View>
@@ -362,21 +366,21 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
         <View style={[styles.columns, wide && styles.columnsWide]}>
           <View style={[styles.col, wide && styles.colMain]}>
             <Card>
-              <Text style={styles.h1} accessibilityRole="header">Video consultation</Text>
+              <Text style={styles.h1} accessibilityRole="header" {...ariaLevel(1)}>Video consultation</Text>
               <InfoRow icon="medkit-outline" label="Doctor" value={status.doctorName ?? '—'} />
               <InfoRow icon="person-outline" label="Patient" value={status.patientName ?? '—'} />
               <InfoRow
                 icon="calendar-outline"
                 label="Time"
                 value={status.scheduledStartUtc
-                  ? formatClinicDateTime(status.scheduledStartUtc)
-                  : status.scheduledAtLocal ? `${formatClinicWallClock(status.scheduledAtLocal)} (to be confirmed)` : '—'}
+                  ? formatClinicDateTime(status.scheduledStartUtc, timeZone)
+                  : status.scheduledAtLocal ? `${formatClinicWallClock(status.scheduledAtLocal, timeZone)} (to be confirmed)` : '—'}
               />
               {status.joinWindowOpensAt && status.joinWindowClosesAt && (
                 <InfoRow
                   icon="time-outline"
                   label="Call open"
-                  value={`${formatClinicTime(status.joinWindowOpensAt)} to ${formatClinicTime(status.joinWindowClosesAt)}`}
+                  value={`${formatClinicTime(status.joinWindowOpensAt, timeZone)} to ${formatClinicTime(status.joinWindowClosesAt, timeZone)}`}
                 />
               )}
             </Card>
@@ -385,6 +389,7 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
               {note && <Notice tone="warning">{note}</Notice>}
               <PrimaryArea
                 status={status}
+                timeZone={timeZone}
                 window={w}
                 isDoctor={isDoctor}
                 isAdmin={isAdmin}
@@ -429,6 +434,7 @@ export function CallScreen({ appointmentId }: { appointmentId: number }): React.
 
 function PrimaryArea(props: {
   status:           CallStatusResponse;
+  timeZone?:        string;
   window:           'open' | 'before' | 'after';
   isDoctor:         boolean;
   isAdmin:          boolean;
@@ -445,7 +451,7 @@ function PrimaryArea(props: {
   onReschedule:     () => void;
 }) {
   const s = props.status;
-  const opensText = `This call opens at ${formatClinicTime(s.joinWindowOpensAt)}.`;
+  const opensText = `This call opens at ${formatClinicTime(s.joinWindowOpensAt, props.timeZone)}.`;
   const windowNotice = props.window === 'before'
     ? <Notice title={opensText}>You can check your camera and microphone now. This page updates on its own.</Notice>
     : <Notice tone="warning" title="This call has closed">The time for this video call has passed.</Notice>;
@@ -464,11 +470,11 @@ function PrimaryArea(props: {
     }
     return (
       <View style={styles.stack}>
-        <Text style={styles.h2} accessibilityRole="header">Confirm appointment time</Text>
+        <Text style={styles.h2} accessibilityRole="header" {...ariaLevel(2)}>Confirm appointment time</Text>
         <Text style={styles.body}>
           This appointment was booked before video calls were set up here. Confirm the time so the call can open.
         </Text>
-        <Text style={styles.strong}>{formatClinicWallClock(s.scheduledAtLocal) || 'Time unavailable'}</Text>
+        <Text style={styles.strong}>{formatClinicWallClock(s.scheduledAtLocal, props.timeZone) || 'Time unavailable'}</Text>
         <View style={styles.rowWrap}>
           {s.canConfirmTime && s.scheduledAtLocal && (
             <CallButton label="Confirm this time" icon="checkmark-outline" onPress={props.onConfirmTime} busy={props.busy === 'confirm'} />
@@ -604,10 +610,10 @@ function Choice(props: { selected: boolean; onPress: () => void; title: string; 
       accessibilityRole="radio"
       accessibilityState={{ checked: props.selected }}
       aria-checked={props.selected}
-      accessibilityLabel={props.title}
+      accessibilityLabel={accessibleName(props.title, props.sub)}
       style={[styles.choice, props.selected && styles.choiceOn]}
     >
-      <Ionicons name={props.selected ? 'radio-button-on' : 'radio-button-off'} size={18} color={props.selected ? C.indigo : C.faint} />
+      <Ionicons aria-hidden name={props.selected ? 'radio-button-on' : 'radio-button-off'} size={18} color={props.selected ? C.indigo : C.faint} />
       <View style={{ flex: 1 }}>
         <Text style={styles.strong}>{props.title}</Text>
         <Text style={styles.muted}>{props.sub}</Text>
@@ -619,7 +625,7 @@ function Choice(props: { selected: boolean; onPress: () => void; title: string; 
 function InfoRow(props: { icon: React.ComponentProps<typeof Ionicons>['name']; label: string; value: string }) {
   return (
     <View style={styles.infoRow}>
-      <Ionicons name={props.icon} size={16} color={C.faint} />
+      <Ionicons aria-hidden name={props.icon} size={16} color={C.faint} />
       <Text style={styles.infoLabel}>{props.label}</Text>
       <Text style={styles.infoValue}>{props.value}</Text>
     </View>

@@ -3,6 +3,7 @@ import asyncio
 import concurrent.futures
 from pathlib import Path
 from datetime import datetime
+from threading import Lock
 
 # Enable headless rendering for OpenCV
 os.environ['MPLBACKEND'] = 'Agg'
@@ -12,11 +13,12 @@ LABELS = [
     "No Finding", "Pneumonia", "Infiltration", "Effusion", "Tuberculosis"
 ]
 
-WEIGHTS_PATH = Path("/app/app/models/best_model_5_diseases.pth")
+WEIGHTS_PATH = Path(os.getenv("VISION_WEIGHTS_PATH", "/app/app/models/best_model_5_diseases.pth"))
 GRADCAM_DIR = Path("/data/gradcam")
 
 # Module-level lazy globals (populated by _load_dependencies)
 _MODEL = None
+_MODEL_LOCK = Lock()
 _TRANSFORM = None
 _TORCH = None
 _MODELS = None
@@ -58,35 +60,32 @@ def _load_dependencies():
         _NP = np
 
 
+def model_loaded() -> bool:
+    return _MODEL is not None
+
+
 def load_model():
-    """Load DenseNet121 model with pretrained weights."""
+    """Publish the classifier only after its complete trained checkpoint has loaded."""
     global _MODEL
 
-    _load_dependencies()
+    with _MODEL_LOCK:
+        if _MODEL is not None:
+            return _MODEL
+        if not WEIGHTS_PATH.is_file():
+            raise FileNotFoundError("Trained vision model weights are unavailable")
 
-    if _MODEL is None:
-        _MODEL = _MODELS.densenet121(pretrained=False)
-        _MODEL.classifier = _TORCH.nn.Linear(1024, 5)
-
-        if WEIGHTS_PATH.exists():
-            checkpoint = _TORCH.load(WEIGHTS_PATH, map_location="cpu", weights_only=False)
-            if isinstance(checkpoint, dict):
-                state_dict = (
-                    checkpoint.get("model_state_dict")
-                    or checkpoint.get("state_dict")
-                    or checkpoint
-                )
-            else:
-                state_dict = checkpoint
-            state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
-            _MODEL.load_state_dict(state_dict, strict=False)
-            print(f"[vision] Weights loaded from {WEIGHTS_PATH}")
-        else:
-            print(f"[vision] WARNING: weights not found at {WEIGHTS_PATH} — using untrained model")
-
-        _MODEL.eval()
-
-    return _MODEL
+        _load_dependencies()
+        checkpoint = _TORCH.load(WEIGHTS_PATH, map_location="cpu", weights_only=True)
+        # train_model.py stores the training label order alongside the state dict.
+        if not isinstance(checkpoint, dict) or checkpoint.get("diseases") != LABELS:
+            raise ValueError("Vision checkpoint label order does not match this classifier")
+        state = checkpoint["model_state_dict"]
+        model = _MODELS.densenet121(weights=None)
+        model.classifier = _TORCH.nn.Linear(model.classifier.in_features, len(LABELS))
+        model.load_state_dict({k.removeprefix("module."): v for k, v in state.items()}, strict=True)
+        model.eval()
+        _MODEL = model
+        return _MODEL
 
 
 def preprocess(image_path: str):
@@ -151,14 +150,13 @@ def _sync_predict(image_path: str) -> dict:
 
     Must be a module-level function (picklable by ProcessPoolExecutor).
     """
-    _load_dependencies()
     model = load_model()
 
     img_tensor = preprocess(image_path)
 
     with _TORCH.no_grad():
         output = model(img_tensor)
-        probs = _TORCH.sigmoid(output)[0]
+        probs = _TORCH.softmax(output, dim=1)[0]
 
     scores = sorted(zip(LABELS, probs.tolist()), key=lambda x: -x[1])
     top_label = scores[0][0]

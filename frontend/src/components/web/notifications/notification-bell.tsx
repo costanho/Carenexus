@@ -1,8 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useUnreadCounts } from '@/hooks/use-notifications';
-import type { AppNotification } from '@/lib/communications/types';
 import { DEFAULT_THEME, type MessagesTheme } from '../messages/ui';
 import { NotificationList } from './notification-list';
 
@@ -12,22 +11,32 @@ interface Props {
   onOpenThread: (threadId: number) => void;
   /** Patient only: open the caregiver access screen from an approval request. */
   onOpenCaregiverAccess?: () => void;
+  /**
+   * Follows the in-app link of every other notification (the dashboards pass `followActionUrl`). Returning
+   * false means the link was not followed (another dashboard's link, an unknown section): the panel stays open.
+   */
+  onNavigate?: (actionUrl: string | null | undefined) => boolean | void;
   /** Optional dark style (e.g. on a dark navbar). */
   iconColor?:   string;
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const VIEWPORT_MARGIN = 12;
 
 function focusablesIn(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE))
     .filter(el => el.getAttribute('aria-disabled') !== 'true' && el.getClientRects().length > 0);
 }
 
-/** Top-navbar bell: unread badge (polled every 30 s while active) and a dropdown list. */
-export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCaregiverAccess, iconColor = '#374151' }: Props) {
-  const { width } = useWindowDimensions();
+/**
+ * Top-navbar bell: unread badge (polled every 30 s while active) and a dropdown preview that renders and opens
+ * notifications exactly like the full-page list.
+ */
+export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCaregiverAccess, onNavigate, iconColor = '#374151' }: Props) {
+  const { width, height } = useWindowDimensions();
   const { unreadCount } = useUnreadCounts();
   const [open, setOpen] = useState(false);
+  const [panelMaxHeight, setPanelMaxHeight] = useState<number>();
   const narrow = width < 520;
   const bellRef  = useRef<any>(null);
   const panelRef = useRef<any>(null);
@@ -38,6 +47,13 @@ export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCa
     refocusBell.current = returnFocus;
     setOpen(false);
   }
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current as HTMLElement | null;
+    if (!open || Platform.OS !== 'web' || !panel) return;
+    // Navbar heights vary by role. Measure the positioned panel so the list stays within the window.
+    setPanelMaxHeight(Math.max(0, height - panel.getBoundingClientRect().top - VIEWPORT_MARGIN));
+  }, [open, width, height]);
 
   // Web: focus moves into the panel on open and stays there (Tab wraps); Escape closes it and
   // focus goes back to the bell.
@@ -60,26 +76,23 @@ export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCa
       }
       if (e.key !== 'Tab' || !panel) return;
       const items = focusablesIn(panel);
-      const active = document.activeElement as HTMLElement | null;
-      if (items.length === 0) {
-        e.preventDefault();
-        panel.focus();
-        return;
-      }
-      const first = items[0];
-      const last  = items[items.length - 1];
-      const inside = !!active && panel.contains(active) && active !== panel;
-      if (e.shiftKey && (!inside || active === first)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (!inside || active === last)) {
-        e.preventDefault();
-        first.focus();
-      }
+      const current = items.findIndex(item => item === document.activeElement);
+      const last = items.length - 1;
+      const next = e.shiftKey
+        ? (current <= 0 ? last : current - 1)
+        : (current === last ? 0 : current + 1);
+      // Keep every control reachable in Safari's default Tab mode, which can skip buttons.
+      e.preventDefault();
+      (items[next] ?? panel).focus();
     };
-    // Anything else that takes focus while the panel is open (e.g. a click outside) is sent back.
     const onFocusIn = (e: FocusEvent) => {
-      if (panel && e.target instanceof Node && !panel.contains(e.target)) panel.focus();
+      if (!panel || !(e.target instanceof HTMLElement)) return;
+      if (!panel.contains(e.target)) {
+        panel.focus();
+      } else if (e.target !== panel) {
+        // Browser focus scrolling can leave a row partly hidden in the preview.
+        e.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('focusin', onFocusIn);
@@ -89,8 +102,24 @@ export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCa
     };
   }, [open]);
 
-  function activated(item: AppNotification) {
-    close(!(item.type === 'MESSAGE' && item.threadId != null));
+  // The panel closes when a notification opens something. An informational one (no link) is only marked
+  // read, so the panel stays open and the person can carry on reading.
+  function openThread(threadId: number) {
+    close(false); // Messages takes focus for the conversation
+    onOpenThread(threadId);
+  }
+
+  function openCaregiverAccess() {
+    close(true);
+    onOpenCaregiverAccess?.();
+  }
+
+  function navigate(actionUrl: string | null | undefined): boolean | void {
+    const followed = onNavigate?.(actionUrl);
+    // The new section takes focus when it mounts; the bell has it until then, and keeps it when the link
+    // points at the section that is already open.
+    if (followed !== false) close(true);
+    return followed;
   }
 
   const label = unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications';
@@ -107,9 +136,9 @@ export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCa
         accessibilityState={{ expanded: open }}
         aria-expanded={open}
       >
-        <Ionicons name={unreadCount > 0 ? 'notifications' : 'notifications-outline'} size={21} color={iconColor} importantForAccessibility="no" />
+        <Ionicons aria-hidden name={unreadCount > 0 ? 'notifications' : 'notifications-outline'} size={21} color={iconColor} importantForAccessibility="no" />
         {unreadCount > 0 && (
-          <View style={styles.badge} importantForAccessibility="no-hide-descendants">
+          <View aria-hidden style={styles.badge} importantForAccessibility="no-hide-descendants">
             <Text style={styles.badgeText}>{unreadCount > 99 ? '99+' : unreadCount}</Text>
           </View>
         )}
@@ -129,7 +158,7 @@ export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCa
           />
           <View
             ref={panelRef}
-            style={[styles.panel, narrow ? styles.panelNarrow : styles.panelWide]}
+            style={[styles.panel, narrow ? styles.panelNarrow : styles.panelWide, { maxHeight: panelMaxHeight }]}
             role="dialog"
             aria-modal
             aria-label="Notifications"
@@ -139,9 +168,9 @@ export function NotificationBell({ theme = DEFAULT_THEME, onOpenThread, onOpenCa
             <NotificationList
               compact
               theme={theme}
-              onActivated={activated}
-              onOpenThread={onOpenThread}
-              onOpenCaregiverAccess={onOpenCaregiverAccess}
+              onOpenThread={openThread}
+              onOpenCaregiverAccess={onOpenCaregiverAccess ? openCaregiverAccess : undefined}
+              onNavigate={onNavigate ? navigate : undefined}
               onClose={() => close(true)}
             />
           </View>

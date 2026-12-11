@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -59,7 +60,7 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 
 function PrescriptionCard({ item, s }: { item: Prescription; s: (n: number) => number }) {
   const [expanded, setExpanded] = useState(false);
-  const statusCfg = STATUS_CONFIG[item.status] ?? STATUS_CONFIG.ACTIVE;
+  const statusCfg = STATUS_CONFIG[item.effective_status] ?? { label: 'Unknown', color: GRAY, bg: '#F3F4F6', icon: 'help-circle-outline' as IoniconsName };
   const routeCfg  = ROUTE_CONFIG[item.route]   ?? ROUTE_CONFIG.ORAL;
 
   return (
@@ -165,17 +166,17 @@ export function PatientMobilePrescription({ onBack }: { onBack?: () => void }) {
   const router  = useRouter();
   const insets  = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const { prescriptions, loading, error, refetch } = usePrescriptions();
+  const { prescriptions, loading, error, refetch, hasMore, loadingMore, loadMore } = usePrescriptions();
   const [filter, setFilter] = useState<FilterKey>('ALL');
 
   const s  = (n: number) => Math.round(n * (width  / 390));
   const sh = (n: number) => Math.round(n * (height / 844));
 
-  const filtered  = filter === 'ALL' ? prescriptions : prescriptions.filter(p => p.status === filter);
+  const filtered  = filter === 'ALL' ? prescriptions : prescriptions.filter(p => p.effective_status === filter);
   const total     = prescriptions.length;
-  const active    = prescriptions.filter(p => p.status === 'ACTIVE').length;
+  const active    = prescriptions.filter(p => p.effective_status === 'ACTIVE').length;
   const topical   = prescriptions.filter(p => p.route === 'TOPICAL').length;
-  const completed = prescriptions.filter(p => p.status === 'COMPLETED').length;
+  const completed = prescriptions.filter(p => p.effective_status === 'COMPLETED').length;
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -235,7 +236,7 @@ export function PatientMobilePrescription({ onBack }: { onBack?: () => void }) {
       >
         {FILTERS.map(f => {
           const on    = filter === f.key;
-          const count = f.key === 'ALL' ? total : prescriptions.filter(p => p.status === f.key).length;
+          const count = f.key === 'ALL' ? total : prescriptions.filter(p => p.effective_status === f.key).length;
           return (
             <TouchableOpacity
               key={f.key}
@@ -288,7 +289,7 @@ export function PatientMobilePrescription({ onBack }: { onBack?: () => void }) {
           <View style={styles.centerState}>
             <Ionicons name="medkit-outline" size={s(48)} color={BORDER} />
             <Text style={[styles.centerText, { fontSize: s(14) }]}>
-              {filter === 'ALL'
+              {hasMore ? 'No matching prescriptions in loaded results.' : filter === 'ALL'
                 ? 'No prescriptions found.'
                 : `No ${FILTERS.find(f => f.key === filter)?.label.toLowerCase()} prescriptions.`}
             </Text>
@@ -296,6 +297,13 @@ export function PatientMobilePrescription({ onBack }: { onBack?: () => void }) {
         ) : (
           filtered.map(item => <PrescriptionCard key={item.prescription_id} item={item} s={s} />)
         )}
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={prescriptions.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );

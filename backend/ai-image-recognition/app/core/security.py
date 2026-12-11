@@ -2,9 +2,8 @@ from fastapi import Depends, HTTPException, Header, status
 from pydantic import BaseModel
 from typing import Optional
 import os
+from secrets import compare_digest
 
-# Key shared between Spring Boot and AI service — never exposed to frontend
-AI_INTERNAL_KEY = os.getenv("AI_INTERNAL_KEY", "carenexus-internal-ai-key-change-in-production")
 
 
 class CallerContext(BaseModel):
@@ -19,7 +18,10 @@ def verify_internal_key(x_internal_key: Optional[str] = Header(None)) -> None:
     Reject any request that did not come from Spring Boot.
     Spring Boot must send: X-Internal-Key: <AI_INTERNAL_KEY>
     """
-    if x_internal_key != AI_INTERNAL_KEY:
+    key = os.getenv("AI_INTERNAL_KEY", "")
+    if not key.strip() or key == "carenexus-internal-ai-key-change-in-production":
+        raise HTTPException(status_code=503, detail="Internal service authentication is not configured")
+    if not x_internal_key or not compare_digest(x_internal_key.encode(), key.encode()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid internal service key",

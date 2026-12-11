@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image, ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { MobileAccountDataLink } from '@/components/mobile/account/mobile-account-data-link';
 import { ageFromDateOnly, formatDateOnly } from '@/lib/ui/date-only';
 import { usePatientProfile, type PatientProfile } from '@/hooks/use-patient-profile';
 import { CaregiverAccessLink } from '../../messages/messaging-actions';
@@ -90,6 +91,7 @@ export function PatientMobileProfile() {
         >
           <Text style={[styles.retryBtnText, { fontSize: s(14) }]}>Try again</Text>
         </TouchableOpacity>
+        <MobileAccountDataLink role="patient" />
       </View>
     );
   }
@@ -184,6 +186,7 @@ export function PatientMobileProfile() {
 
       {/* Sections */}
       <View style={[styles.scrollContent, { padding: s(16) }]}>
+        <MobileAccountDataLink role="patient" />
         <CaregiverAccessLink />
 
         {/* Personal Information */}

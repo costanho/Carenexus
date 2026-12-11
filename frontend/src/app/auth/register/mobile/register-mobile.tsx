@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useRouter, useIsFocused } from 'expo-router';
-import { useState } from 'react';
-import { Controller, useForm } from 'react-hook-form';
+import { type Href, Link, useIsFocused, useRouter } from 'expo-router';
+import { useMemo, useRef, useState } from 'react';
+import { Controller, type Resolver, useForm } from 'react-hook-form';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -10,21 +10,32 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  type TextInputProps,
   TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { ResendVerificationEmail } from '@/components/mobile/account/resend-verification-email';
 import { PhoneInput } from '@/components/shared/phone-input';
-import { parseApiError, register } from '@/lib/auth/auth.service';
-import { ROLE_HOME } from '@/lib/auth/auth.types';
-import { showMessage } from '@/lib/ui/dialogs';
-import { registerSchema } from '@/lib/validation/register/register.schema';
-import { COLORS, REGISTER_ROLES, type IoniconsName, type RegisterFormData, type Role } from '@/lib/validation/register/register.types';
+import { useResource } from '@/hooks/use-resource';
+import { applyFieldErrors } from '@/lib/api/form-errors';
+import { getCurrentLegal, register, registerFailure } from '@/lib/auth/auth.service';
+import {
+  isAuthSession, LEGAL_PRIVACY_ROUTE, LEGAL_TERMS_ROUTE, requiredAccountStep, ROLE_HOME,
+} from '@/lib/auth/auth.types';
+import { REGISTER_LIMITS, webRegisterSchemaFor } from '@/lib/validation/register/register.schema';
+import {
+  COLORS, REGISTER_ROLES, type IoniconsName, type Role, type WebRegisterFormData, type WebRegisterFormInput,
+} from '@/lib/validation/register/register.types';
 import { getPasswordStrength } from '@/lib/validation/register/register.validators';
 
 const { WHITE, TEXT, GRAY, BORDER, BG, RED } = COLORS;
+const LOGIN_ROUTE = '/auth/login/mobile/login-mobile';
+const CLINICIAN_FIELDS = ['licenseNo', 'specialization', 'licensingBody', 'licenseCountry'] as const;
+const SERVER_FIELDS = ['firstName', 'lastName', 'email', 'phone', 'password', ...CLINICIAN_FIELDS] as const;
+const LEGAL_LOAD_ERROR = 'We could not load the current Terms of Service and Privacy Policy.';
 
 type Scale = (n: number) => number;
 
@@ -33,14 +44,17 @@ type Scale = (n: number) => number;
 function Field({
   s, label, icon, placeholder, value, onChangeText,
   keyboardType = 'default', secureTextEntry = false,
-  rightEl, error, textContentType, autoComplete,
+  rightEl, error, textContentType, autoComplete, autoCapitalize, maxLength,
 }: {
   s: Scale;
   label: string; icon: IoniconsName; placeholder: string;
   value: string; onChangeText: (v: string) => void;
-  keyboardType?: any; secureTextEntry?: boolean;
+  keyboardType?: TextInputProps['keyboardType']; secureTextEntry?: boolean;
   rightEl?: React.ReactNode; error?: string;
-  textContentType?: any; autoComplete?: any;
+  textContentType?: TextInputProps['textContentType'];
+  autoComplete?: TextInputProps['autoComplete'];
+  autoCapitalize?: TextInputProps['autoCapitalize'];
+  maxLength?: number;
 }) {
   return (
     <View style={{ marginBottom: s(12) }}>
@@ -59,8 +73,9 @@ function Field({
           onChangeText={onChangeText}
           keyboardType={keyboardType}
           secureTextEntry={secureTextEntry}
-          autoCapitalize={secureTextEntry || keyboardType === 'email-address' ? 'none' : 'words'}
+          autoCapitalize={autoCapitalize ?? (secureTextEntry || keyboardType === 'email-address' ? 'none' : 'words')}
           autoCorrect={false}
+          maxLength={maxLength}
           textContentType={textContentType}
           autoComplete={autoComplete}
         />
@@ -90,24 +105,33 @@ export default function RegisterMobile() {
   const [showConf, setShowConf] = useState(false);
   const [authError, setAuthError] = useState('');
   const [loading, setLoading]     = useState(false);
+  const [createdEmail, setCreatedEmail] = useState('');
+  const busy = useRef(false);
 
   const active = REGISTER_ROLES.find(r => r.key === role)!;
+  const legal = useResource(getCurrentLegal, [], { errorMessage: LEGAL_LOAD_ERROR });
+  const resolver = useMemo(
+    () => zodResolver(webRegisterSchemaFor(role)) as Resolver<WebRegisterFormInput, unknown, WebRegisterFormData>,
+    [role],
+  );
 
-  const { control, handleSubmit, watch, formState: { errors } } = useForm<RegisterFormData>({
-    resolver:      zodResolver(registerSchema),
-    defaultValues: {
-      firstName: '', lastName: '', email: '',
-      phone: '', password: '', confirmPassword: '',
-      agreed: undefined as any,
-    },
-  });
+  const { control, handleSubmit, watch, reset, resetField, setError, clearErrors, formState: { errors } } =
+    useForm<WebRegisterFormInput, unknown, WebRegisterFormData>({
+      resolver,
+      defaultValues: {
+        firstName: '', lastName: '', email: '',
+        phone: '', password: '', confirmPassword: '',
+        licenseNo: '', specialization: '', licensingBody: '', licenseCountry: '',
+      },
+    });
 
   const passwordValue = watch('password');
   const agreedValue   = watch('agreed');
   const strength      = getPasswordStrength(passwordValue);
 
-  async function onSubmit(data: RegisterFormData) {
-    if (loading) return;
+  async function onSubmit(data: WebRegisterFormData) {
+    if (busy.current || !legal.data) return;
+    busy.current = true;
     setAuthError('');
     setLoading(true);
     try {
@@ -118,18 +142,33 @@ export default function RegisterMobile() {
         phone:     data.phone,
         password:  data.password,
         role,
+        licenseNo:      data.licenseNo,
+        specialization: data.specialization,
+        licensingBody:  data.licensingBody,
+        licenseCountry: data.licenseCountry,
+        acceptedTermsVersion:   legal.data.terms.version,
+        acceptedPrivacyVersion: legal.data.privacy.version,
       });
-      if (res.tokens && res.user && ROLE_HOME[res.user.role]) {
-        // Signed in straight away
-        router.replace(ROLE_HOME[res.user.role] as any);
+      if (isAuthSession(res)) {
+        router.replace((requiredAccountStep(res.flags) ?? ROLE_HOME[res.user.role]) as Href);
         return;
       }
-      // No session issued (e.g. clinician accounts pending verification): show the server's message.
-      showMessage('Account created', res.message ?? 'Your account has been created. Please sign in.');
-      router.replace('/auth/login/mobile/login-mobile');
+      reset();
+      setCreatedEmail(res.user?.email ?? data.email);
     } catch (err) {
-      setAuthError(parseApiError(err, 'Registration failed. Please try again.'));
+      const failure = registerFailure(err);
+      if (failure.legalChanged) {
+        resetField('agreed');
+        legal.setData(null);
+        legal.refetch();
+        setAuthError('The Terms of Service or Privacy Policy changed. Review the current version and accept it to continue.');
+      } else if (failure.duplicateField) {
+        setError(failure.duplicateField, { type: 'server', message: failure.message });
+      } else {
+        setAuthError(applyFieldErrors(failure, setError, SERVER_FIELDS) ?? '');
+      }
     } finally {
+      busy.current = false;
       setLoading(false);
     }
   }
@@ -159,7 +198,7 @@ export default function RegisterMobile() {
           </Text>
         </View>
         <Text style={[styles.headerTitle, { fontSize: s(22) }]} accessibilityRole="header">Create account</Text>
-        <Text style={[styles.headerSub, { fontSize: s(12) }]}>Join CareNexus — it only takes a minute.</Text>
+        <Text style={[styles.headerSub, { fontSize: s(12) }]}>Join CareNexus</Text>
       </View>
 
       <ScrollView
@@ -172,6 +211,18 @@ export default function RegisterMobile() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        {createdEmail ? (
+          <View style={styles.created}>
+            <Text accessibilityRole="header" style={styles.createdHeading}>Check your inbox</Text>
+            <Text style={styles.createdText}>
+              Your account has been created. Check {createdEmail} for a link to verify your email address.
+              {role === 'doctor' && ' Your clinician account also needs approval before you can sign in.'}
+            </Text>
+            <ResendVerificationEmail email={createdEmail} accent={active.color} />
+            <Link replace href={LOGIN_ROUTE} style={[styles.signinLink, { color: active.color }]}>Back to sign in</Link>
+          </View>
+        ) : (
+        <>
         {/* Role selector */}
         <Text style={[styles.label, { fontSize: s(12), marginBottom: s(8) }]}>I am a</Text>
         <View style={[styles.roleRow, { gap: s(8), marginBottom: s(16) }]} accessibilityRole="radiogroup" accessibilityLabel="I am a">
@@ -185,11 +236,16 @@ export default function RegisterMobile() {
                   { gap: s(4), borderRadius: s(10), paddingVertical: s(10) },
                   on && { borderColor: r.color, backgroundColor: r.bg },
                 ]}
-                onPress={() => setRole(r.key)}
+                onPress={() => {
+                  setRole(r.key);
+                  setAuthError('');
+                  if (r.key !== 'doctor') clearErrors([...CLINICIAN_FIELDS]);
+                }}
+                disabled={loading}
                 activeOpacity={0.8}
                 accessibilityRole="radio"
                 accessibilityLabel={r.label}
-                accessibilityState={{ selected: on, checked: on }}
+                accessibilityState={{ selected: on, checked: on, disabled: loading }}
               >
                 <Ionicons name={r.icon} size={s(20)} color={on ? r.color : GRAY} />
                 <Text style={[styles.roleLabel, { fontSize: s(10) }, on && { color: r.color, fontWeight: '700' }]}>
@@ -244,6 +300,39 @@ export default function RegisterMobile() {
           />
         </View>
 
+        {role === 'doctor' && (
+          <>
+            <Controller control={control} name="licenseNo"
+              render={({ field: { onChange, value } }) => (
+                <Field s={s} label="Licence number" icon="card-outline" placeholder="As shown on your licence"
+                  value={value} onChangeText={onChange} autoCapitalize="characters"
+                  maxLength={REGISTER_LIMITS.licenseNo} error={errors.licenseNo?.message} />
+              )}
+            />
+            <Controller control={control} name="specialization"
+              render={({ field: { onChange, value } }) => (
+                <Field s={s} label="Specialization" icon="medkit-outline" placeholder="Enter your specialty"
+                  value={value} onChangeText={onChange}
+                  maxLength={REGISTER_LIMITS.specialization} error={errors.specialization?.message} />
+              )}
+            />
+            <Controller control={control} name="licensingBody"
+              render={({ field: { onChange, value } }) => (
+                <Field s={s} label="Licensing body (optional)" icon="business-outline" placeholder="Name of the issuing council"
+                  value={value} onChangeText={onChange}
+                  maxLength={REGISTER_LIMITS.licensingBody} error={errors.licensingBody?.message} />
+              )}
+            />
+            <Controller control={control} name="licenseCountry"
+              render={({ field: { onChange, value } }) => (
+                <Field s={s} label="Licence country code (optional)" icon="globe-outline" placeholder="Two letters, such as ZW"
+                  value={value} onChangeText={onChange} autoCapitalize="characters"
+                  maxLength={2} error={errors.licenseCountry?.message} />
+              )}
+            />
+          </>
+        )}
+
         {/* Password */}
         <Controller control={control} name="password"
           render={({ field: { onChange, value } }) => (
@@ -279,28 +368,37 @@ export default function RegisterMobile() {
           )}
         />
 
-        {/* Terms */}
+        <View style={styles.legalLinks}>
+          <Link href={LEGAL_TERMS_ROUTE as Href} style={[styles.termsLink, { color: active.color }]}>Terms of Service</Link>
+          <Link href={LEGAL_PRIVACY_ROUTE as Href} style={[styles.termsLink, { color: active.color }]}>Privacy Policy</Link>
+        </View>
+        {legal.loading && <Text accessibilityLiveRegion="polite" style={styles.createdText}>Loading the current terms…</Text>}
+        {legal.error && (
+          <View style={styles.legalLinks}>
+            <Text accessibilityRole="alert" style={styles.fieldErrorText}>{LEGAL_LOAD_ERROR}</Text>
+            <TouchableOpacity accessibilityRole="button" onPress={legal.refetch}>
+              <Text style={[styles.termsLink, { color: active.color }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <Controller control={control} name="agreed"
           render={({ field: { onChange } }) => (
             <TouchableOpacity
               style={[styles.termsRow, { gap: s(10), marginBottom: s(6), marginTop: s(4) }]}
-              onPress={() => onChange(agreedValue ? (undefined as any) : true)}
+              onPress={() => onChange(!agreedValue)}
               activeOpacity={0.8}
+              disabled={!legal.data || loading}
               accessibilityRole="checkbox"
               accessibilityLabel="I agree to the Terms of Service and Privacy Policy"
-              accessibilityState={{ checked: !!agreedValue }}
+              accessibilityState={{ checked: !!agreedValue, disabled: !legal.data || loading }}
             >
               <View style={[styles.checkbox, {
                 width: s(20), height: s(20), borderRadius: s(5),
               }, agreedValue ? { backgroundColor: active.color, borderColor: active.color } : undefined]}>
                 {agreedValue && <Ionicons name="checkmark" size={s(12)} color={WHITE} />}
               </View>
-              <Text style={[styles.termsText, { fontSize: s(12) }]}>
-                I agree to the{' '}
-                <Text style={[styles.termsLink, { color: active.color }]}>Terms of Service</Text>
-                {' '}and{' '}
-                <Text style={[styles.termsLink, { color: active.color }]}>Privacy Policy</Text>
-              </Text>
+              <Text style={[styles.termsText, { fontSize: s(12) }]}>I agree to the Terms of Service and Privacy Policy</Text>
             </TouchableOpacity>
           )}
         />
@@ -329,14 +427,14 @@ export default function RegisterMobile() {
             backgroundColor: active.color,
             borderRadius: s(12), paddingVertical: s(15),
             gap: s(8), marginTop: s(4),
-            opacity: loading ? 0.7 : 1,
+            opacity: loading || !legal.data ? 0.7 : 1,
           }]}
           onPress={handleSubmit(onSubmit)}
           activeOpacity={0.85}
-          disabled={loading}
+          disabled={loading || !legal.data}
           accessibilityRole="button"
           accessibilityLabel="Create account"
-          accessibilityState={{ disabled: loading, busy: loading }}
+          accessibilityState={{ disabled: loading || !legal.data, busy: loading }}
         >
           <Ionicons name="person-add-outline" size={s(18)} color={WHITE} />
           <Text style={[styles.submitText, { fontSize: s(15) }]}>
@@ -347,10 +445,12 @@ export default function RegisterMobile() {
         {/* Sign in */}
         <View style={[styles.signinRow, { marginTop: s(16) }]}>
           <Text style={[styles.signinText, { fontSize: s(12) }]}>Already have an account? </Text>
-          <TouchableOpacity activeOpacity={0.7} onPress={() => router.push('/auth/login/mobile/login-mobile')} accessibilityRole="link" accessibilityLabel="Sign in">
+          <TouchableOpacity activeOpacity={0.7} onPress={() => router.push(LOGIN_ROUTE)} accessibilityRole="link" accessibilityLabel="Sign in">
             <Text style={[styles.signinLink, { fontSize: s(12), color: active.color }]}>Sign in</Text>
           </TouchableOpacity>
         </View>
+        </>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -390,7 +490,12 @@ const styles = StyleSheet.create({
   termsRow:  { flexDirection: 'row', alignItems: 'flex-start' },
   checkbox:  { borderWidth: 1.5, borderColor: BORDER, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
   termsText: { flex: 1, color: GRAY, lineHeight: 18 },
-  termsLink: { fontWeight: '600' },
+  termsLink: { fontWeight: '600', textDecorationLine: 'underline' },
+  legalLinks: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginVertical: 8 },
+
+  created: { gap: 12, paddingVertical: 16 },
+  createdHeading: { color: TEXT, fontSize: 24, fontWeight: '700' },
+  createdText: { color: '#334155', fontSize: 14, lineHeight: 21 },
 
   submitBtn:  { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   submitText: { fontWeight: '700', color: WHITE },

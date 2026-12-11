@@ -3,12 +3,14 @@ package com.carenexus.api.core.service;
 import com.carenexus.api.common.config.AiServiceConfig;
 import com.carenexus.api.common.config.UserContext;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -26,6 +28,7 @@ import java.util.Map;
  * Spring Boot is the only entry point; this class handles auth headers.
  */
 @Service
+@ConditionalOnProperty(name = "ai.service.enabled", havingValue = "true")
 @RequiredArgsConstructor
 public class AiServiceClient {
 
@@ -34,6 +37,16 @@ public class AiServiceClient {
 
     @Qualifier("aiRestTemplate")
     private final RestTemplate restTemplate;
+
+    public boolean ready() {
+        try {
+            Map<?, ?> status = restTemplate.exchange(config.aiServiceUrl + "/ready", HttpMethod.GET,
+                    new HttpEntity<>(internalHeaders()), Map.class).getBody();
+            return status != null && Boolean.TRUE.equals(status.get("available"));
+        } catch (RestClientException unavailable) {
+            return false;
+        }
+    }
 
     // ── Case operations ──────────────────────────────────────────────────────
 
@@ -56,8 +69,8 @@ public class AiServiceClient {
     }
 
     public ResponseEntity<Object[]> listCases(String patientSystemId) {
-        String url = config.aiServiceUrl + "/cases/" + (patientSystemId != null ? "?patient_system_id=" + patientSystemId : "");
-        return restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(internalHeaders()), Object[].class);
+        String url = config.aiServiceUrl + "/cases/?patient_system_id={patient}";
+        return restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(internalHeaders()), Object[].class, patientSystemId);
     }
 
     public ResponseEntity<Map> updateCase(int caseId, Map<String, Object> body) {
@@ -106,11 +119,18 @@ public class AiServiceClient {
      * Server-Sent Events in real time using HttpURLConnection (not RestTemplate,
      * which buffers the full response before returning).
      */
-    public void streamAnalysis(int caseId, byte[] fileBytes, String filename, String mimeType,
+    public void streamAnalysis(int caseId, byte[] fileBytes, String filename,
                                OutputStream responseStream, String callerSystemId, String callerRole) throws IOException {
         String boundary = "----CareNexusBoundary" + System.currentTimeMillis();
-        if (filename == null) filename = "xray.png";
-        if (mimeType == null) mimeType = "image/png";
+        String extension = filename == null ? "" : filename.substring(filename.lastIndexOf('.') + 1)
+                .toLowerCase(java.util.Locale.ROOT);
+        String mimeType = switch (extension) {
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "png" -> "image/png";
+            case "dcm", "dicom" -> "application/dicom";
+            default -> throw new IOException("Unsupported image format");
+        };
+        filename = "image." + extension;
 
         // Build multipart body eagerly — Java 11 HttpClient sends it in one shot (no buffering deadlock)
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -147,8 +167,8 @@ public class AiServiceClient {
         }
 
         if (response.statusCode() != 200) {
-            String err = new String(response.body().readAllBytes());
-            throw new IOException("AI service returned " + response.statusCode() + ": " + err);
+            response.body().close();
+            throw new IOException("Imaging service returned HTTP " + response.statusCode());
         }
 
         // Stream SSE events byte-by-byte — no buffering

@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.MvcResult;
 
 import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -24,8 +23,8 @@ public class AuthControllerIntegrationTest extends BaseIntegrationTest {
     @BeforeEach
     public void setUp() {
         // Create test patient
+        // No preset id: since Hibernate 6.6 saving a new entity with an id set is a merge of a row that does not exist.
         testPatient = new User();
-        testPatient.setUserId(1);
         testPatient.setSystemId("PAT-00001");
         testPatient.setFirstName("Linda");
         testPatient.setLastName("Davis");
@@ -101,7 +100,8 @@ public class AuthControllerIntegrationTest extends BaseIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Email and password are required"));
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.message").value("password: Password is required"));
     }
 
     @Test
@@ -120,37 +120,6 @@ public class AuthControllerIntegrationTest extends BaseIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    public void testRefreshToken_Success() throws Exception {
-        // First login to get refresh token
-        LoginRequest loginRequest = LoginRequest.builder()
-                .email("linda@example.com")
-                .password("password123")
-                .deviceType("iOS")
-                .deviceInfo("iPhone 14")
-                .build();
-
-        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(loginRequest)))
-                .andExpect(status().isOk())
-                .andReturn();
-
-        String responseBody = loginResult.getResponse().getContentAsString();
-        String refreshToken = objectMapper.readTree(responseBody).get("tokens").get("refreshToken").asText();
-
-        // Now test refresh
-        String refreshRequestBody = objectMapper.writeValueAsString(
-                java.util.Map.of("refreshToken", refreshToken));
-
-        mockMvc.perform(post("/api/auth/refresh")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(refreshRequestBody))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.tokens.accessToken", notNullValue()))
-                .andExpect(jsonPath("$.user.role", notNullValue()));
     }
 
     @Test

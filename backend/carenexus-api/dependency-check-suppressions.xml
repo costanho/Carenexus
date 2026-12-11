@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Accepted residual findings for the OWASP dependency-check scan (profile "dependency-check" in pom.xml).
+  Every entry needs a matching row in docs/security/DEPENDENCIES.md, section 4 "Accepted residual advisories",
+  and an `until` date: after it the suppression lapses and the scan fails again, forcing a review.
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+	<suppress until="2027-01-10Z">
+		<notes><![CDATA[
+		DOMPurify 3.4.17 inside the Swagger UI webjar (swagger-ui-bundle.js, swagger-ui-es-bundle.js), found by
+		RetireJS. Unscored, so the gate counts it as 10.0. No fixed Swagger UI webjar exists yet: 5.36.0, the newest
+		on 2026-12-10, still bundles DOMPurify 3.4.17. Swagger UI is served only when SWAGGER_ENABLED=true, which only
+		the local developer profile sets; staging and production leave it off, so the vulnerable script is never
+		served there. Raise swagger-ui.version in pom.xml as soon as a webjar with a fixed DOMPurify ships.
+		]]></notes>
+		<packageUrl regex="true">^pkg:javascript/DOMPurify@3\.4\.17$</packageUrl>
+		<cve>CVE-2026-144292</cve>
+		<vulnerabilityName>CVE-2026-144292</vulnerabilityName>
+	</suppress>
+</suppressions>

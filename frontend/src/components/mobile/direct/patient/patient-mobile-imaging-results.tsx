@@ -1,3 +1,4 @@
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -215,7 +216,7 @@ export function PatientMobileImagingResults({ onBack }: { onBack?: () => void })
   const router  = useRouter();
   const insets  = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const { results, loading, error, refetch } = useImagingResults();
+  const { results, loading, error, refetch, hasMore, loadingMore, loadMore } = useImagingResults();
   const [filter, setFilter] = useState<FilterKey>('ALL');
 
   const s  = (n: number) => Math.round(n * (width  / 390));
@@ -338,7 +339,7 @@ export function PatientMobileImagingResults({ onBack }: { onBack?: () => void })
           <View style={styles.centerState}>
             <Ionicons name="image-outline" size={s(48)} color={BORDER} />
             <Text style={[styles.centerText, { fontSize: s(14) }]}>
-              {filter === 'ALL'
+              {hasMore ? 'No matching imaging results in loaded results.' : filter === 'ALL'
                 ? 'No imaging results found.'
                 : `No ${FILTERS.find(f => f.key === filter)?.label} results.`}
             </Text>
@@ -346,6 +347,13 @@ export function PatientMobileImagingResults({ onBack }: { onBack?: () => void })
         ) : (
           filtered.map(item => <ImagingCard key={item.imaging_id} item={item} s={s} />)
         )}
+        <ClinicalListProgress
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadMore={loadMore}
+          error={results.length > 0 ? error : null}
+          refetch={refetch}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );

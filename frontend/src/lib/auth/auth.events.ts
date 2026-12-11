@@ -19,6 +19,19 @@ export function emitSessionExpired(): void {
   listener?.();
 }
 
+let legalAcceptanceListener: Listener | null = null;
+
+export function onLegalAcceptanceRequired(fn: Listener): () => void {
+  legalAcceptanceListener = fn;
+  return () => {
+    if (legalAcceptanceListener === fn) legalAcceptanceListener = null;
+  };
+}
+
+export function emitLegalAcceptanceRequired(): void {
+  legalAcceptanceListener?.();
+}
+
 const signedOut = new Set<Listener>();
 
 export function onSignedOut(fn: Listener): () => void {

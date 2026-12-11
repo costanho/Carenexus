@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image, ActivityIndicator, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { MobileAccountDataLink } from '@/components/mobile/account/mobile-account-data-link';
 import { useDoctorProfile } from '@/hooks/use-doctor-profile';
 import { tidyDoctorName } from '@/hooks/use-doctors';
 
@@ -104,6 +105,7 @@ export default function DoctorMobileProfile() {
         >
           <Text style={{ color: WHITE, fontWeight: '600', fontSize: s(14) }}>Retry</Text>
         </TouchableOpacity>
+        <MobileAccountDataLink role="doctor" accent={BLUE} />
       </View>
     );
   }
@@ -244,6 +246,10 @@ export default function DoctorMobileProfile() {
             </View>
           ))}
         </ScrollView>
+
+        <View style={{ paddingHorizontal: s(16), paddingTop: sh(12) }}>
+          <MobileAccountDataLink role="doctor" accent={BLUE} />
+        </View>
 
         {/* About */}
         {!!profile.bio && (

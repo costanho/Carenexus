@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import {
   KeyboardAvoidingView, Platform, ScrollView, StyleSheet,
@@ -10,11 +10,19 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { goBackOr } from '../../shared/navigation';
+import { AppointmentSlots, availableClinicSlots } from '../../shared/appointment-slots';
 import { z } from 'zod';
 import { useCurrentUser } from '@/hooks/use-current-user';
+import { useAction } from '@/hooks/use-action';
+import { useBookingRules, useDoctorSlots } from '@/hooks/use-doctor-slots';
 import { doctorInitial, tidyDoctorName, useDoctors } from '@/hooks/use-doctors';
-import { apiErrorMessage, invalidateAppointments, isFutureSlot, toScheduledAt } from '@/hooks/use-appointments';
-import { api } from '@/lib/auth/auth.interceptor';
+import { invalidateAppointments } from '@/hooks/use-appointments';
+import { useIdempotencyKey } from '@/lib/api/idempotency';
+import { createAppointment } from '@/lib/appointments/api';
+import { bookingFailureKind, bookingWindow, dayClosedReason, durationOptions, formatLongDate } from '@/lib/appointments/rules';
+import type { BookingRules, CreateAppointmentBody } from '@/lib/appointments/types';
+import { clinicToday } from '@/lib/time/clinic';
+import { APPOINTMENT_LIMITS, PHONE_PATTERN } from '@/lib/validation/appointment';
 
 const TEAL   = '#0F766E';
 const INDIGO = '#4F46E5';
@@ -29,8 +37,6 @@ const GREEN  = '#047857';
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const DAY_LABELS  = ['Su','Mo','Tu','We','Th','Fr','Sa'];
-const HOURS       = [1,2,3,4,5,6,7,8,9,10,11,12];
-const MINUTES     = [0,15,30,45];
 
 type IoniconsName = React.ComponentProps<typeof Ionicons>['name'];
 type ApptType = 'IN_PERSON' | 'VIDEO' | 'PHONE';
@@ -41,18 +47,17 @@ const appointmentSchema = z.object({
   scheduled_time:   z.string().min(1, 'Please select a time'),
   duration_minutes: z.string().min(1, 'Please select a duration'),
   type:             z.enum(['IN_PERSON', 'VIDEO', 'PHONE']),
-  reason_for_visit: z.string().min(5, 'Please describe the reason (min 5 characters)'),
-  notes:            z.string().optional(),
+  reason_for_visit: z.string().trim().min(5, 'Please describe the reason (min 5 characters)').max(APPOINTMENT_LIMITS.reasonMaxLength),
+  notes:            z.string().max(APPOINTMENT_LIMITS.notesMaxLength),
+  contact_phone:    z.string().trim(),
+}).superRefine((data, context) => {
+  const phone = data.contact_phone;
+  if (data.type === 'PHONE' && phone && (phone.length > APPOINTMENT_LIMITS.contactPhoneMaxLength || !PHONE_PATTERN.test(phone))) {
+    context.addIssue({ code: 'custom', path: ['contact_phone'], message: 'Enter a valid phone number' });
+  }
 });
 
 type AppointmentFormData = z.infer<typeof appointmentSchema>;
-
-const DURATIONS = [
-  { value: '15', label: '15 min' },
-  { value: '30', label: '30 min' },
-  { value: '45', label: '45 min' },
-  { value: '60', label: '60 min' },
-];
 
 const APPT_TYPES: { value: ApptType; label: string; icon: IoniconsName; color: string; bg: string }[] = [
   { value: 'IN_PERSON', label: 'In Person',  icon: 'business-outline', color: TEAL,   bg: '#E6F4F1' },
@@ -63,65 +68,48 @@ const APPT_TYPES: { value: ApptType; label: string; icon: IoniconsName; color: s
 // ─── CalendarPicker ──────────────────────────────────────────────────────────
 
 export function CalendarPicker({
-  value, onChange, s,
-}: { value: string; onChange: (v: string) => void; s: (n: number) => number }) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const todayRef = today.getTime();
+  value, onChange, s, rules, disabled,
+}: {
+  value: string;
+  onChange: (date: string) => void;
+  s: (n: number) => number;
+  rules: BookingRules;
+  disabled?: boolean;
+}) {
+  const today = clinicToday(new Date(), rules.timeZone);
+  const { lastDay } = bookingWindow(rules, today);
+  const initial = value || today;
+  const [viewYear, setViewYear] = useState(() => Number(initial.slice(0, 4)));
+  const [viewMonth, setViewMonth] = useState(() => Number(initial.slice(5, 7)) - 1);
 
-  const [viewYear,  setViewYear]  = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
-
-  const isPrevDisabled =
-    viewYear < today.getFullYear() ||
-    (viewYear === today.getFullYear() && viewMonth <= today.getMonth());
-
-  function prevMonth() {
-    if (isPrevDisabled) return;
-    if (viewMonth === 0) { setViewYear(y => y - 1); setViewMonth(11); }
-    else setViewMonth(m => m - 1);
-  }
-  function nextMonth() {
-    if (viewMonth === 11) { setViewYear(y => y + 1); setViewMonth(0); }
-    else setViewMonth(m => m + 1);
+  function dateFor(day: number) {
+    return `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
-  const firstDay = new Date(viewYear, viewMonth, 1).getDay();
-  const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+  const month = dateFor(1).slice(0, 7);
+  const isPrevDisabled = disabled || month <= today.slice(0, 7);
+  const isNextDisabled = disabled || month >= lastDay.slice(0, 7);
+
+  function moveMonth(step: number) {
+    const next = new Date(Date.UTC(viewYear, viewMonth + step, 1));
+    setViewYear(next.getUTCFullYear());
+    setViewMonth(next.getUTCMonth());
+  }
+
+  const firstDay = new Date(Date.UTC(viewYear, viewMonth, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
   const cells: (number | null)[] = [
     ...Array(firstDay).fill(null),
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
   ];
   while (cells.length % 7 !== 0) cells.push(null);
 
-  function selectDay(day: number) {
-    const mm = String(viewMonth + 1).padStart(2, '0');
-    const dd = String(day).padStart(2, '0');
-    onChange(`${viewYear}-${mm}-${dd}`);
-  }
-
-  function isSelected(day: number) {
-    const mm = String(viewMonth + 1).padStart(2, '0');
-    const dd = String(day).padStart(2, '0');
-    return value === `${viewYear}-${mm}-${dd}`;
-  }
-  function isToday(day: number) {
-    return (
-      viewYear  === today.getFullYear() &&
-      viewMonth === today.getMonth() &&
-      day       === today.getDate()
-    );
-  }
-  function isPast(day: number) {
-    return new Date(viewYear, viewMonth, day).getTime() < todayRef;
-  }
-
   return (
     <View style={{ gap: s(10) }}>
       {/* Month navigation */}
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <TouchableOpacity
-          onPress={prevMonth}
+          onPress={() => moveMonth(-1)}
           disabled={isPrevDisabled}
           activeOpacity={0.7}
           accessibilityRole="button"
@@ -139,11 +127,13 @@ export function CalendarPicker({
           {MONTH_NAMES[viewMonth]} {viewYear}
         </Text>
         <TouchableOpacity
-          onPress={nextMonth}
+          onPress={() => moveMonth(1)}
+          disabled={isNextDisabled}
+          accessibilityState={{ disabled: isNextDisabled }}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel="Next month"
-          style={[styles.calNavBtn, { width: s(32), height: s(32), borderRadius: s(8) }]}
+          style={[styles.calNavBtn, { width: s(32), height: s(32), borderRadius: s(8) }, isNextDisabled && { opacity: 0.3 }]}
         >
           <Ionicons name="chevron-forward" size={s(16)} color={TEXT} />
         </TouchableOpacity>
@@ -164,18 +154,19 @@ export function CalendarPicker({
           <View key={row} style={{ flexDirection: 'row' }}>
             {cells.slice(row * 7, row * 7 + 7).map((day, col) => {
               if (!day) return <View key={col} style={{ flex: 1 }} />;
-              const past     = isPast(day);
-              const selected = isSelected(day);
-              const todayDay = isToday(day);
+              const date = dateFor(day);
+              const unavailable = !!disabled || dayClosedReason(date, rules, today) !== null;
+              const selected = date === value;
+              const todayDay = date === today;
               return (
                 <View key={col} style={{ flex: 1, alignItems: 'center' }}>
                   <TouchableOpacity
-                    onPress={() => selectDay(day)}
-                    disabled={past}
+                    onPress={() => onChange(date)}
+                    disabled={unavailable}
                     activeOpacity={0.75}
                     accessibilityRole="button"
-                    accessibilityLabel={new Date(viewYear, viewMonth, day).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-                    accessibilityState={{ disabled: past, selected }}
+                    accessibilityLabel={formatLongDate(date)}
+                    accessibilityState={{ disabled: unavailable, selected }}
                     style={[
                       styles.calDayCircle,
                       { width: s(32), height: s(32), borderRadius: s(16) },
@@ -187,7 +178,7 @@ export function CalendarPicker({
                       style={[
                         styles.calDayText,
                         { fontSize: s(12) },
-                        past     && { color: '#D1D5DB' },
+                        unavailable && { color: '#D1D5DB' },
                         todayDay && !selected && { color: TEAL, fontWeight: '700' },
                         selected && { color: WHITE, fontWeight: '700' },
                       ]}
@@ -215,148 +206,6 @@ export function CalendarPicker({
   );
 }
 
-// ─── TimePicker ──────────────────────────────────────────────────────────────
-
-export function TimePicker({
-  value, onChange, s,
-}: { value: string; onChange: (v: string) => void; s: (n: number) => number }) {
-  const [hour,   setHour]   = useState(9);
-  const [minute, setMinute] = useState(0);
-  const [ampm,   setAmpm]   = useState<'AM'|'PM'>('AM');
-  const synced = useRef(false);
-
-  function parse24(v: string) {
-    const [hStr, mStr] = v.split(':');
-    let h = parseInt(hStr, 10);
-    const m = parseInt(mStr, 10) || 0;
-    const ap: 'AM'|'PM' = h < 12 ? 'AM' : 'PM';
-    if (h === 0) h = 12;
-    else if (h > 12) h -= 12;
-    return { h, m, ap };
-  }
-
-  useEffect(() => {
-    if (value && !synced.current) {
-      const { h, m, ap } = parse24(value);
-      setHour(h); setMinute(m); setAmpm(ap);
-      synced.current = true;
-    }
-  }, [value]);
-
-  function emit(h: number, m: number, ap: 'AM'|'PM') {
-    let h24 = h;
-    if (ap === 'AM' && h === 12) h24 = 0;
-    else if (ap === 'PM' && h !== 12) h24 = h + 12;
-    const hh = String(h24).padStart(2, '0');
-    const mm = String(m).padStart(2, '0');
-    onChange(`${hh}:${mm}`);
-  }
-
-  function pickHour(h: number) { setHour(h); emit(h, minute, ampm); }
-  function pickMinute(m: number) { setMinute(m); emit(hour, m, ampm); }
-  function pickAmpm(ap: 'AM'|'PM') { setAmpm(ap); emit(hour, minute, ap); }
-
-  // Nothing is highlighted until a time is actually chosen: the defaults (9, AM, :00) are not a selection,
-  // and showing them as selected made "Please select a time" look wrong.
-  const chosen = !!value;
-  const displayHour   = String(hour).padStart(2, '0');
-  const displayMinute = String(minute).padStart(2, '0');
-
-  return (
-    <View style={{ gap: s(12) }}>
-      {/* AM / PM */}
-      <View>
-        <Text style={[styles.timeSubLabel, { fontSize: s(11), marginBottom: s(6) }]}>AM / PM</Text>
-        <View style={{ flexDirection: 'row', gap: s(8) }} accessibilityRole="radiogroup" accessibilityLabel="AM or PM">
-          {(['AM', 'PM'] as const).map(ap => (
-            <TouchableOpacity
-              key={ap}
-              onPress={() => pickAmpm(ap)}
-              activeOpacity={0.8}
-              accessibilityRole="radio"
-              accessibilityLabel={ap}
-              accessibilityState={{ checked: chosen && ampm === ap }}
-              style={[
-                styles.ampmBtn,
-                { flex: 1, borderRadius: s(10), paddingVertical: s(12) },
-                chosen && ampm === ap && styles.ampmBtnActive,
-              ]}
-            >
-              <Text style={[styles.ampmText, { fontSize: s(14) }, chosen && ampm === ap && styles.ampmTextActive]}>
-                {ap}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
-
-      {/* Hour */}
-      <View>
-        <Text style={[styles.timeSubLabel, { fontSize: s(11), marginBottom: s(6) }]}>Hour</Text>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: s(8) }} accessibilityRole="radiogroup" accessibilityLabel="Hour">
-          {HOURS.map(h => (
-            <TouchableOpacity
-              key={h}
-              onPress={() => pickHour(h)}
-              activeOpacity={0.75}
-              accessibilityRole="radio"
-              accessibilityLabel={`${h} o'clock`}
-              accessibilityState={{ checked: chosen && hour === h }}
-              style={[
-                styles.hourBtn,
-                { width: s(44), height: s(44), borderRadius: s(22) },
-                chosen && hour === h && styles.hourBtnActive,
-              ]}
-            >
-              <Text style={[styles.hourText, { fontSize: s(13) }, chosen && hour === h && styles.hourTextActive]}>
-                {h}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
-
-      {/* Minute */}
-      <View>
-        <Text style={[styles.timeSubLabel, { fontSize: s(11), marginBottom: s(6) }]}>Minute</Text>
-        <View style={{ flexDirection: 'row', gap: s(8) }} accessibilityRole="radiogroup" accessibilityLabel="Minute">
-          {MINUTES.map(m => (
-            <TouchableOpacity
-              key={m}
-              onPress={() => pickMinute(m)}
-              activeOpacity={0.75}
-              accessibilityRole="radio"
-              accessibilityLabel={`${String(m).padStart(2, '0')} minutes`}
-              accessibilityState={{ checked: chosen && minute === m }}
-              style={[
-                styles.minuteBtn,
-                { flex: 1, borderRadius: s(8), paddingVertical: s(10) },
-                chosen && minute === m && styles.minuteBtnActive,
-              ]}
-            >
-              <Text style={[styles.minuteText, { fontSize: s(12) }, chosen && minute === m && styles.minuteTextActive]}>
-                :{String(m).padStart(2, '0')}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
-
-      {/* Preview */}
-      {value ? (
-        <View style={[styles.timePreview, { borderRadius: s(8), padding: s(8), gap: s(6) }]}>
-          <Ionicons name="time" size={s(13)} color={TEAL} />
-          <Text style={[styles.timePreviewText, { fontSize: s(12) }]}>
-            {displayHour}:{displayMinute} {ampm}
-          </Text>
-        </View>
-      ) : (
-        <Text style={[styles.calHint, { fontSize: s(11) }]}>Select time above</Text>
-      )}
-    </View>
-  );
-}
-
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
@@ -370,26 +219,47 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
   const s  = (n: number) => Math.round(n * (width  / 390));
   const sh = (n: number) => Math.round(n * (height / 844));
 
-  const [loading, setLoading]             = useState(false);
   const [success, setSuccess]             = useState(false);
   const [authError, setAuthError]         = useState('');
   const [doctorSearch, setDoctorSearch]   = useState('');
   const [doctorsExpanded, setDoctorsExpanded] = useState(false);
 
-  const { control, handleSubmit, watch, formState: { errors } } = useForm<AppointmentFormData>({
+  const { control, handleSubmit, watch, setValue, setError, formState: { errors } } = useForm<AppointmentFormData>({
     resolver: zodResolver(appointmentSchema),
     defaultValues: {
       doctor_id: '', scheduled_date: '', scheduled_time: '',
       duration_minutes: '30', type: 'IN_PERSON',
-      reason_for_visit: '', notes: '',
+      reason_for_visit: '', notes: '', contact_phone: '',
     },
   });
 
   const watchedDoctor = watch('doctor_id');
   const watchedDate   = watch('scheduled_date');
-  const watchedTime   = watch('scheduled_time');
+  const watchedType   = watch('type');
   const selectedDoctor = doctors.find(d => d.doctor_system_id === watchedDoctor);
-  const slotInPast = !!watchedDate && !!watchedTime && !isFutureSlot(watchedDate, watchedTime);
+  const rulesState = useBookingRules();
+  const { rules } = rulesState;
+  const rulesReady = rulesState.loaded && !rulesState.error;
+  const today = clinicToday(new Date(), rules.timeZone);
+  const durations = durationOptions(rules);
+  const chosenDuration = Number(watch('duration_minutes'));
+  const duration = durations.includes(chosenDuration) ? chosenDuration : durations[0];
+  const dateError = watchedDate ? dayClosedReason(watchedDate, rules, today) : null;
+  const slots = useDoctorSlots({
+    doctorSystemId: watchedDoctor,
+    date: rulesReady && !dateError ? watchedDate : null,
+    durationMinutes: duration,
+  });
+  const videoAvailable = rulesReady && rules.videoCallsAvailable === true;
+  const bookingKey = useIdempotencyKey();
+  const lastBody = useRef('');
+  const booking = useAction((body: CreateAppointmentBody) => {
+    const fingerprint = JSON.stringify(body);
+    if (lastBody.current !== fingerprint) bookingKey.renew();
+    lastBody.current = fingerprint;
+    return createAppointment(body, bookingKey.current());
+  }, { errorMessage: 'Failed to book appointment. Please try again.' });
+  const loading = booking.pending;
 
   const activeDoctors = doctors.filter(d => d.is_active === 1);
   const filteredDoctors = doctorSearch.trim()
@@ -406,30 +276,50 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
       setAuthError('We could not load your account. Please go back and try again.');
       return;
     }
-    if (!isFutureSlot(data.scheduled_date, data.scheduled_time)) {
-      setAuthError('Please choose a date and time in the future.');
+    if (!rulesReady) {
+      setAuthError('Wait for clinic booking rules to load before booking.');
       return;
     }
-    setLoading(true);
-    try {
-      // VIDEO appointments: the backend generates the video link, so none is sent from here.
-      await api.post('/api/appointments', {
-        patientSystemId:  user.system_id,
-        doctorSystemId:   data.doctor_id,
-        facilityId:       null,
-        scheduledAt:      toScheduledAt(data.scheduled_date, data.scheduled_time),
-        durationMinutes:  parseInt(data.duration_minutes),
-        type:             data.type,
-        reasonForVisit:   data.reason_for_visit,
-        notes:            data.notes ?? null,
-      });
+    if (data.type === 'VIDEO' && !videoAvailable) {
+      setAuthError('Video appointments are unavailable. Choose another appointment type.');
+      return;
+    }
+    if (!availableClinicSlots(slots).some(slot => slot.start === data.scheduled_time)) {
+      setError('scheduled_time', { message: 'Choose a currently available time.' });
+      return;
+    }
+    const result = await booking.run({
+      patientSystemId: user.system_id,
+      doctorSystemId: data.doctor_id,
+      facilityId: null,
+      scheduledAt: data.scheduled_time,
+      durationMinutes: duration,
+      type: data.type,
+      reasonForVisit: data.reason_for_visit,
+      notes: data.notes.trim() || null,
+      contactPhone: data.type === 'PHONE' ? data.contact_phone || null : null,
+    });
+    if (result.ok) {
+      bookingKey.renew();
       setSuccess(true);
       // Refresh the shared list so the dashboard and My Appointments show the new booking straight away.
       invalidateAppointments().catch(() => { /* each screen refetches on its own failure path */ });
-    } catch (e: any) {
-      setAuthError(apiErrorMessage(e, 'Failed to book appointment. Please try again.'));
-    } finally {
-      setLoading(false);
+      return;
+    }
+    if (!result.error) return;
+    const kind = bookingFailureKind(result.error);
+    if (kind === 'SLOT_UNAVAILABLE') {
+      setValue('scheduled_time', '');
+      setError('scheduled_time', { message: result.error.message });
+      slots.refetch();
+    } else if (kind === 'VIDEO_UNAVAILABLE') {
+      setValue('type', 'IN_PERSON');
+      rulesState.refetch();
+      setAuthError(result.error.message);
+    } else if (kind === 'CONTACT_PHONE_REQUIRED') {
+      setError('contact_phone', { message: result.error.message });
+    } else {
+      setAuthError(result.error.message);
     }
   }
 
@@ -494,13 +384,23 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        {rulesState.error ? (
+          <View style={[styles.errorBanner, { borderRadius: s(8), padding: s(10), gap: s(8) }]} accessibilityRole="alert">
+            <Text style={[styles.errorText, { flex: 1 }]}>{rulesState.error}</Text>
+            <TouchableOpacity onPress={rulesState.refetch} accessibilityRole="button" accessibilityLabel="Retry booking rules">
+              <Text style={styles.retryText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : rulesState.loading ? (
+          <Text style={{ color: GRAY }} accessibilityLiveRegion="polite">Loading booking rules…</Text>
+        ) : null}
         {/* Appointment type */}
         <View>
           <Text style={[styles.sectionTitle, { fontSize: s(12), marginBottom: s(10) }]}>Appointment Type</Text>
           <Controller control={control} name="type"
             render={({ field: { onChange, value } }) => (
               <View style={[styles.typeRow, { gap: s(8) }]}>
-                {APPT_TYPES.map(t => {
+                {APPT_TYPES.filter(t => t.value !== 'VIDEO' || videoAvailable).map(t => {
                   const on = value === t.value;
                   return (
                     <TouchableOpacity
@@ -511,6 +411,7 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
                         on && { borderColor: t.color, backgroundColor: t.bg },
                       ]}
                       onPress={() => onChange(t.value)}
+                      disabled={loading}
                       activeOpacity={0.8}
                       accessibilityRole="button"
                       accessibilityLabel={`${t.label} appointment`}
@@ -529,6 +430,9 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
               </View>
             )}
           />
+          {watchedType === 'VIDEO' && videoAvailable && (
+            <Text style={{ color: GRAY, marginTop: s(8) }}>Join video appointments from the CareNexus website.</Text>
+          )}
         </View>
 
         {/* Doctor */}
@@ -588,7 +492,11 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
                             { borderRadius: s(12), padding: s(12), gap: s(10) },
                             on && styles.doctorCardActive,
                           ]}
-                          onPress={() => onChange(id)}
+                          onPress={() => {
+                            if (id !== value) setValue('scheduled_time', '');
+                            onChange(id);
+                          }}
+                          disabled={loading}
                           activeOpacity={0.8}
                           accessibilityRole="radio"
                           accessibilityLabel={`${tidyDoctorName(d.full_name)}${d.specialization ? `, ${d.specialization}` : ''}`}
@@ -641,27 +549,41 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
             </View>
             <Controller control={control} name="scheduled_date"
               render={({ field: { onChange, value } }) => (
-                <CalendarPicker value={value} onChange={onChange} s={s} />
+                <CalendarPicker
+                  key={rules.timeZone}
+                  value={value}
+                  onChange={date => {
+                    if (date !== value) setValue('scheduled_time', '');
+                    onChange(date);
+                  }}
+                  rules={rules}
+                  disabled={!rulesReady || loading}
+                  s={s}
+                />
               )}
             />
             {!!errors.scheduled_date && <FieldError message={errors.scheduled_date.message} s={s} />}
+            {dateError && <FieldError message={dateError} s={s} />}
           </View>
 
           {/* Time */}
           <View style={[styles.pickerCard, { borderRadius: s(12), padding: s(14) }]}>
             <View style={[styles.pickerCardHeader, { marginBottom: s(12), gap: s(8) }]}>
               <Ionicons name="time-outline" size={s(15)} color={TEAL} />
-              <Text style={[styles.pickerCardTitle, { fontSize: s(13) }]}>Select Time</Text>
+              <Text style={[styles.pickerCardTitle, { fontSize: s(13) }]}>Available Times</Text>
             </View>
             <Controller control={control} name="scheduled_time"
               render={({ field: { onChange, value } }) => (
-                <TimePicker value={value} onChange={onChange} s={s} />
+                <AppointmentSlots
+                  state={slots}
+                  value={value}
+                  onChange={onChange}
+                  timeZone={rules.timeZone}
+                  disabled={loading}
+                />
               )}
             />
             {!!errors.scheduled_time && <FieldError message={errors.scheduled_time.message} s={s} />}
-            {!errors.scheduled_time && slotInPast && (
-              <FieldError message="This time has already passed. Please choose a later time." s={s} />
-            )}
           </View>
         </View>
 
@@ -669,25 +591,29 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
         <View>
           <Text style={[styles.sectionTitle, { fontSize: s(12), marginBottom: s(10) }]}>Duration</Text>
           <Controller control={control} name="duration_minutes"
-            render={({ field: { onChange, value } }) => (
+            render={({ field: { onChange } }) => (
               <View style={[styles.twoCol, { gap: s(8) }]}>
-                {DURATIONS.map(d => {
-                  const on = value === d.value;
+                {durations.map(minutes => {
+                  const on = duration === minutes;
                   return (
                     <TouchableOpacity
-                      key={d.value}
+                      key={minutes}
                       style={[
                         styles.durationBtn,
                         { flex: 1, borderRadius: s(10), paddingVertical: s(10) },
                         on && styles.durationBtnActive,
                       ]}
-                      onPress={() => onChange(d.value)}
+                      onPress={() => {
+                        if (!on) setValue('scheduled_time', '');
+                        onChange(String(minutes));
+                      }}
+                      disabled={loading || !rulesReady}
                       activeOpacity={0.8}
                       accessibilityRole="radio"
-                      accessibilityLabel={d.label}
+                      accessibilityLabel={`${minutes} minutes`}
                       accessibilityState={{ checked: on }}
                     >
-                      <Text style={[styles.durationLabel, { fontSize: s(12) }, on && styles.durationLabelActive]}>{d.label}</Text>
+                      <Text style={[styles.durationLabel, { fontSize: s(12) }, on && styles.durationLabelActive]}>{minutes} min</Text>
                     </TouchableOpacity>
                   );
                 })}
@@ -695,6 +621,27 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
             )}
           />
         </View>
+
+        {watchedType === 'PHONE' && (
+          <View style={{ gap: s(8) }}>
+            <Text style={[styles.sectionTitle, { fontSize: s(12) }]}>Contact phone</Text>
+            <Controller control={control} name="contact_phone"
+              render={({ field: { onChange, value } }) => (
+                <TextInput
+                  style={[styles.inputRow, { borderRadius: s(10), padding: s(12), fontSize: s(14) }]}
+                  value={value}
+                  onChangeText={onChange}
+                  accessibilityLabel="Contact phone"
+                  placeholder="Use number on file"
+                  keyboardType="phone-pad"
+                  maxLength={APPOINTMENT_LIMITS.contactPhoneMaxLength}
+                  editable={!loading}
+                />
+              )}
+            />
+            <FieldError message={errors.contact_phone?.message} s={s} />
+          </View>
+        )}
 
         {/* Reason */}
         <View>
@@ -751,13 +698,13 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
         <TouchableOpacity
           style={[styles.submitBtn, {
             borderRadius: s(12), paddingVertical: s(15), gap: s(8),
-            opacity: loading ? 0.7 : 1,
+            opacity: loading || !rulesReady ? 0.7 : 1,
           }]}
           onPress={handleSubmit(onSubmit)}
           activeOpacity={0.85}
-          disabled={loading}
+          disabled={loading || !rulesReady}
           accessibilityRole="button"
-          accessibilityState={{ disabled: loading }}
+          accessibilityState={{ disabled: loading || !rulesReady }}
         >
           <Ionicons name="calendar-outline" size={s(18)} color={WHITE} />
           <Text style={[styles.submitText, { fontSize: s(15) }]}>
@@ -829,23 +776,6 @@ const styles = StyleSheet.create({
   calSelectedText:{ color: TEAL, fontWeight: '600' },
   calHint:        { color: GRAY2, textAlign: 'center' },
 
-  // Time
-  timeSubLabel:     { fontWeight: '600', color: GRAY },
-  ampmBtn:          { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: BORDER, backgroundColor: WHITE },
-  ampmBtnActive:    { borderColor: TEAL, backgroundColor: '#E6F4F1' },
-  ampmText:         { fontWeight: '700', color: GRAY },
-  ampmTextActive:   { color: TEAL },
-  hourBtn:          { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: BORDER, backgroundColor: WHITE },
-  hourBtnActive:    { borderColor: TEAL, backgroundColor: TEAL },
-  hourText:         { fontWeight: '600', color: TEXT },
-  hourTextActive:   { color: WHITE, fontWeight: '700' },
-  minuteBtn:        { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: BORDER, backgroundColor: WHITE },
-  minuteBtnActive:  { borderColor: TEAL, backgroundColor: '#E6F4F1' },
-  minuteText:       { fontWeight: '600', color: GRAY },
-  minuteTextActive: { color: TEAL, fontWeight: '700' },
-  timePreview:      { flexDirection: 'row', alignItems: 'center', backgroundColor: '#E6F4F1' },
-  timePreviewText:  { color: TEAL, fontWeight: '600' },
-
   durationBtn:         { alignItems: 'center', borderWidth: 1.5, borderColor: BORDER, backgroundColor: WHITE },
   durationBtnActive:   { borderColor: TEAL, backgroundColor: '#E6F4F1' },
   durationLabel:       { fontWeight: '600', color: GRAY },
@@ -859,6 +789,7 @@ const styles = StyleSheet.create({
 
   errorBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FEF2F2' },
   errorText:   { color: RED },
+  retryText:   { color: RED, fontWeight: '700' },
 
   submitBtn:  { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: TEAL },
   submitText: { fontWeight: '700', color: WHITE },
