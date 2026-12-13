@@ -7,12 +7,12 @@ import {
   type CaregiverAppointment,
 } from '@/hooks/use-caregiver-dependents';
 import { isAfterClinicNow } from '@/hooks/use-appointments';
-import { hasCaregiverPermission } from '@/lib/caregiver/permissions';
+import { hasCaregiverPermission, isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import { ProxyWebAction } from './proxy-web-action';
 import {
   ALL, BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, PURPLE_LIGHT, RED, TEXT, WHITE,
-  canView, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
+  canView, depFirstName, depName, DependentPicker, FilterTabs, guardianPendingText, joinNames, NotSharedBanner, NotSharedState,
   ScreenHeader, StatRow, useDoctorNames, usePickedDependent, useScale, type IoniconsName,
 } from './patient-proxy-mobile-shared';
 
@@ -181,6 +181,9 @@ export default function PatientProxyMobileAppointments({ initialPatientId, onBac
     if (depsError && dependents.length === 0)   return <ErrorState message={depsError} onRetry={refetchDeps} />;
     if (dependents.length === 0) {
       return <EmptyState icon="people-outline" title="No loved ones linked yet" sub="Add a loved one from the dashboard to see their appointments here." />;
+    }
+    if (selected && isGuardianVerificationOutstanding(selected)) {
+      return <NotSharedState title="Waiting for guardian verification" sub={guardianPendingText(depFirstName(selected))} />;
     }
     if (selected && !canView(selected, 'canViewAppointments')) {
       return (

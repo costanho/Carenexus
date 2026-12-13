@@ -16,7 +16,13 @@
 -- are marked VERIFIED with no deciding administrator (decided_by NULL = migration). Patient-authorised grants stay NULL.
 --
 -- The consent ledger gains two event kinds: GUARDIAN_VERIFIED and GUARDIAN_REJECTED.
+--
+-- dependent_access.version (optimistic locking, JPA @Version): a decision, an edit or a revocation written from a
+-- stale copy of the row fails instead of silently overwriting a newer state (for example a verification overwriting
+-- a rejection). Existing rows start at 0.
 -- ============================================================
+
+ALTER TABLE dependent_access ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
 
 ALTER TABLE dependent_access ADD COLUMN IF NOT EXISTS guardian_verification_status  VARCHAR(30);
 ALTER TABLE dependent_access ADD COLUMN IF NOT EXISTS guardian_decided_at           TIMESTAMPTZ;

@@ -82,8 +82,13 @@ only `PROFILE` (health fields stay hidden), whatever its access level and flags.
 `POST /{accessId}/verify` (optional `{reason}` kept as a note) and `POST /{accessId}/reject` (`{reason}` required,
 shown to the caregiver; revokes the grant). Repeating a decision returns the claim unchanged; the opposite decision
 is 409. Both are audited (`GUARDIAN_VERIFY` / `GUARDIAN_REJECT`), recorded in the consent ledger (`GUARDIAN_VERIFIED`
-/ `GUARDIAN_REJECTED`) and notified to the caregiver. Grants a patient gives have no claim (`null`); dependants
-created before V72 were marked `VERIFIED`.
+/ `GUARDIAN_REJECTED`) and notified to the caregiver (category SYSTEM, not mutable). Grants a patient gives have no claim
+(`null`); dependants created before V72 were marked `VERIFIED`. While a claim is pending or rejected the dependant's
+own account cannot sign in or refresh (403 `ACCOUNT_PENDING_VERIFICATION` / `ACCOUNT_REJECTED`), the caregiver cannot
+send the sign-in invitation (409), and a patient-side grant cannot lift the claim (a pending claim stays pending; a
+rejected caregiver cannot be granted again, 409). The admin queue (`status=PENDING_VERIFICATION`) lists only claims
+whose grant is still active. Reminders (`GET /api/reminders/patient/{id}`) need `REMINDERS`: any active caregiver
+grant, but not one whose claim is unverified. `dependent_access.version` (V72) makes stale writes fail.
 Unconfirmed AI detections are never returned to patients or caregivers. Denials are audited.
 
 ## 3. Errors

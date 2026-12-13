@@ -11,7 +11,7 @@ import { useAdminGuardianClaim, useAdminGuardianClaims } from '@/hooks/use-admin
 import { useSectionNav } from '@/hooks/use-section-nav';
 import {
   claimCaregiverName, claimPatientName, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL,
-  GUARDIAN_CLAIM_STATUSES, guardianClaimState, isGuardianClaimStatus, rejectGuardianClaim, rejectGuardianClaimSchema,
+  GUARDIAN_CLAIM_STATUSES, guardianClaimState, isClaimDecidable, isGuardianClaimStatus, rejectGuardianClaim, rejectGuardianClaimSchema,
   verifyGuardianClaim, type AdminGuardianClaim, type GuardianClaimStatus, type RejectGuardianClaimValues,
 } from '@/lib/admin/guardian-claims';
 import { formatInstant } from '@/lib/admin/ops-types';
@@ -52,7 +52,7 @@ function ClaimRow({ claim, onOpen }: { claim: AdminGuardianClaim; onOpen: () => 
   const state = guardianClaimState(claim);
   const caregiver = claimCaregiverName(claim);
   const patient = claimPatientName(claim);
-  const pending = claim.status === 'PENDING_VERIFICATION';
+  const pending = isClaimDecidable(claim);
   return (
     <Card style={styles.row}>
       <View style={styles.rowHead}>
@@ -160,7 +160,7 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
     body = <ErrorView message={detail.error ?? 'The guardian claim could not be loaded.'} onRetry={detail.refetch} />;
   } else {
     const state = guardianClaimState(claim);
-    const pending = claim.status === 'PENDING_VERIFICATION';
+    const pending = isClaimDecidable(claim);
     body = (
       <>
         {notice ? <Banner tone="success" text={notice} onDismiss={() => setNotice(null)} /> : null}

@@ -61,7 +61,9 @@ public class GuardianClaimAdminService {
         var pageable = PageParams.of(page, size, Sort.unsorted());
         Page<Object[]> rows = normalized == null
                 ? repository.findAllClaims(pageable)
-                : repository.findByStatus(normalized, pageable);
+                : DependentAccess.GUARDIAN_PENDING.equals(normalized)
+                        ? repository.findWaiting(pageable)
+                        : repository.findByStatus(normalized, pageable);
         return PageResponse.of(rows, GuardianClaimAdminService::toResponse);
     }
 
@@ -105,11 +107,12 @@ public class GuardianClaimAdminService {
         }
     }
 
-    /** 404 unless the id is a grant with a guardian claim (any status). */
+    /**
+     * 404 unless the id is a grant with a guardian claim (any status). Reads the status as a value only: loading the
+     * entity here would make the decision's row lock return this (possibly stale) copy.
+     */
     private void requireClaim(Integer accessId) {
-        DependentAccess grant = repository.findById(accessId)
-                .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND_MESSAGE));
-        if (grant.getGuardianVerificationStatus() == null) {
+        if (repository.findClaimStatus(accessId).isEmpty()) {
             throw new ResourceNotFoundException(NOT_FOUND_MESSAGE);
         }
     }

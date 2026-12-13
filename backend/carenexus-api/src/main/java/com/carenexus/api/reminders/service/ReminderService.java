@@ -97,7 +97,9 @@ public class ReminderService {
      */
     @Transactional(readOnly = true)
     public PageResponse<ReminderResponse> listForPatient(String patientSystemId, Boolean active, int page, int size) {
-        authorizationService.requirePatientAccess(patientSystemId, PatientPermission.PROFILE);
+        // REMINDERS, not PROFILE: reminder text is clinical, so a caregiver whose guardian claim is unverified (V72)
+        // is refused.
+        authorizationService.requirePatientAccess(patientSystemId, PatientPermission.REMINDERS);
         Page<Reminder> result = reminderRepository.findForPatient(patientSystemId, active,
                 PageParams.of(page, size, Sort.unsorted()));
         boolean mayManage = authorizationService.canAccessPatient(patientSystemId, PatientPermission.MANAGE_CARE_PLAN);

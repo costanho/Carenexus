@@ -12,10 +12,11 @@ import {
 } from '@/hooks/use-caregiver-dependents';
 import { ageFromDateOnly, formatDateOnly } from '@/lib/ui/date-only';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
+import { isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
 import {
   BG, BORDER, GRAY, GRAY2, GREEN, ORANGE, PURPLE, PURPLE_BG, PURPLE_LIGHT, RED, TEXT, WHITE,
-  avatarColor, canView, capitalize, depFirstName, depName, DependentPicker, initials,
-  ScreenHeader, SectionCard, useDoctorNames, usePickedDependent, useScale,
+  avatarColor, canView, capitalize, depFirstName, depName, DependentPicker, guardianPendingText, initials,
+  NotSharedBanner, ScreenHeader, SectionCard, useDoctorNames, usePickedDependent, useScale,
 } from './patient-proxy-mobile-shared';
 
 interface EmergencyContact {
@@ -174,6 +175,10 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
           ))}
         </View>
       </SectionCard>
+
+      {isGuardianVerificationOutstanding(dep) ? (
+        <NotSharedBanner text={`Waiting for guardian verification. ${guardianPendingText(first)}`} />
+      ) : null}
 
       {/* Conditions + allergies */}
       <SectionCard title="Chronic conditions">

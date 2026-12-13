@@ -376,6 +376,10 @@ public class CaregiverService {
         if (!caregiverSystemId.equals(access.getAuthorizedBySystemId())) {
             throw new AuthorizationException(NOT_CREATOR_MESSAGE, RESOURCE, accessId);
         }
+        if (access.isGuardianVerificationOutstanding()) {
+            // V72: the set-password link would give the caregiver the dependant's sign-in before the claim is checked.
+            throw new ConflictException(GUARDIAN_PENDING_INVITE_MESSAGE);
+        }
         User patient = userRepository.findBySystemId(access.getPatientSystemId())
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         if (patient.getPasswordHash() != null) {
@@ -456,6 +460,13 @@ public class CaregiverService {
                 && Boolean.TRUE.equals(existing.get().getIsActive())) {
             throw new ConflictException(ALREADY_GRANTED_MESSAGE);
         }
+        // V72: only an administrator lifts a guardian claim. A rejected caregiver cannot be granted again from the
+        // patient side (whoever holds the dependant's sign-in), and a pending claim stays pending.
+        String claim = existing.map(DependentAccess::getGuardianVerificationStatus).orElse(null);
+        if (DependentAccess.GUARDIAN_REJECTED.equals(claim)) {
+            throw new ConflictException(GUARDIAN_REJECTED_REGRANT_MESSAGE);
+        }
+        boolean claimPending = DependentAccess.GUARDIAN_PENDING.equals(claim);
 
         DependentAccess before = existing.map(CaregiverService::copyOf).orElse(null);
         DependentAccess access = existing.orElseGet(DependentAccess::new);
@@ -483,11 +494,14 @@ public class CaregiverService {
         clearMessagingApproval(access);
         clearCallsApproval(access);
         access.setGuardianAttestedAt(null);
-        // The patient authorises this grant: no guardian claim to verify
-        access.setGuardianVerificationStatus(null);
-        access.setGuardianDecidedAt(null);
-        access.setGuardianDecidedBySystemId(null);
-        access.setGuardianDecisionReason(null);
+        // The patient authorises this grant: no guardian claim to verify, unless an unverified claim is on the row
+        // (kept until an administrator decides it).
+        if (!claimPending) {
+            access.setGuardianVerificationStatus(null);
+            access.setGuardianDecidedAt(null);
+            access.setGuardianDecidedBySystemId(null);
+            access.setGuardianDecisionReason(null);
+        }
         applyCommunicationChanges(access, Boolean.TRUE.equals(request.getCanMessageCareTeam()),
                 Boolean.TRUE.equals(request.getCanJoinCalls()), patientSystemId);
         access.setExpiresAt(expiresAt);
@@ -568,6 +582,11 @@ public class CaregiverService {
 
     static final String NO_GUARDIAN_CLAIM_MESSAGE = "This access has no guardian claim to verify";
     static final String GUARDIAN_REJECTED_MESSAGE = "This guardian claim was already rejected";
+    static final String GUARDIAN_REJECTED_REGRANT_MESSAGE =
+            "CareNexus could not verify this caregiver as the patient's guardian, so they cannot be given access again "
+            + "here. Please contact support.";
+    static final String GUARDIAN_PENDING_INVITE_MESSAGE =
+            "You can invite them to sign in once CareNexus has verified that you are their parent or legal guardian.";
     static final String GUARDIAN_VERIFIED_MESSAGE =
             "This guardian claim was already verified. Revoke the access to remove it.";
     static final String GUARDIAN_REVOKED_MESSAGE = "This access has been revoked";
@@ -1271,7 +1290,7 @@ public class CaregiverService {
                 .guardianDecidedAt(access.getGuardianDecidedAt())
                 .guardianDecisionReason(access.getGuardianDecisionReason())
                 .managed(managed)
-                .canInvite(caregiverView && managed && active
+                .canInvite(caregiverView && managed && active && !access.isGuardianVerificationOutstanding()
                         && access.getCaregiverSystemId().equals(access.getAuthorizedBySystemId()));
 
         if (patientUser != null) {

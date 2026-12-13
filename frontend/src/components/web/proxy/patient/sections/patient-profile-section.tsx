@@ -4,6 +4,7 @@ import { EmptyView, ErrorView, LoadingView, ROLE_THEME, Screen } from '@/compone
 import { refreshDependents } from '@/components/web/sections/proxy-dependents';
 import { useCaregiverDependents } from '@/hooks/use-caregiver-dependents';
 import { useSectionNav } from '@/hooks/use-section-nav';
+import { hasCaregiverPermission } from '@/lib/caregiver/permissions';
 import type { SectionProps } from '@/lib/nav/sections';
 import PatientProxyWebProfile from '../patient-proxy-web-profile';
 
@@ -36,13 +37,14 @@ export default function ProxyPatientProfileSection(props: Partial<SectionProps>)
         onBack={() => navigate(HOME)}
         onNavigate={(key, sectionParams) => navigate(key, sectionParams)}
         onOpenThread={openThread}
-        careTeamSlot={(
+        // Not requested while the guardian claim waits for verification (V72): the server refuses it.
+        careTeamSlot={hasCaregiverPermission(dependent, 'CARE_TEAM') ? (
           <CareTeamPanel
             patientSystemId={dependent.patientSystemId}
             patientName={dependent.patientName}
             theme={theme}
           />
-        )}
+        ) : null}
       />
     );
   }

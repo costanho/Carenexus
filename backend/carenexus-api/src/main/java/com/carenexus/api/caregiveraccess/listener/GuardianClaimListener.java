@@ -32,8 +32,8 @@ public class GuardianClaimListener {
         if (event == null || event.accessId() == null || !CaregiverGrantRecordedEvent.GRANTED.equals(event.kind())) {
             return;
         }
-        boolean pending = repository.findById(event.accessId())
-                .map(grant -> DependentAccess.GUARDIAN_PENDING.equals(grant.getGuardianVerificationStatus()))
+        boolean pending = repository.findClaimStatus(event.accessId())
+                .map(DependentAccess.GUARDIAN_PENDING::equals)
                 .orElse(false);
         if (!pending) {
             return;

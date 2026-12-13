@@ -1,8 +1,13 @@
 package com.carenexus.api.releasegates;
 
+import com.carenexus.api.auth.model.User;
+import com.carenexus.api.auth.repository.UserRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +29,25 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
 
     private static final String DEPENDENTS = "/api/caregiver/dependents";
     private static final String CLAIMS = "/api/admin/guardian-claims";
+    private static final String PASSWORD = "Str0ngPassw0rd!";
+
+    @Autowired
+    private UserRepository userRepository;
+
+    /** A dependant created with sign-in details the caregiver chose (they know the password). */
+    private JsonNode createDependantWithSignIn(String firstName, String email) throws Exception {
+        Map<String, Object> body = managedDependant(firstName);
+        body.put("email", email);
+        body.put("password", PASSWORD);
+        MvcResult created = doPost(DEPENDENTS, caregiver, body);
+        assertEquals(201, created.getResponse().getStatus(), created.getResponse().getContentAsString());
+        return json(created);
+    }
+
+    private MvcResult login(String email) throws Exception {
+        return mockMvc.perform(MockMvcRequestBuilders.post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("email", email, "password", PASSWORD)))).andReturn();
+    }
 
     private static Map<String, Object> managedDependant(String firstName) {
         Map<String, Object> body = new HashMap<>();
@@ -74,6 +98,8 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(403, status(doGet("/api/care-plans/patient/" + dependant + "?page=0&size=1", caregiver)));
         assertEquals(403, status(doGet("/api/appointments?patientSystemId=" + dependant + "&page=0&size=5", caregiver)));
         assertEquals(200, status(doGet("/api/profile/emergency-contacts/patient/" + dependant, caregiver)));
+        // Reminder text is clinical (medications, follow-ups, lab reviews): refused while pending
+        assertEquals(403, status(doGet("/api/reminders/patient/" + dependant, caregiver)));
         JsonNode mine = json(doGet(DEPENDENTS, caregiver));
         assertTrue(mine.toString().contains(dependant), "the dependant is listed for the caregiver");
 
@@ -101,6 +127,7 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         assertEquals("VERIFIED", json(verified).path("status").asText());
         assertEquals(admin.getSystemId(), json(verified).path("decidedBySystemId").asText());
         assertEquals(200, status(doGet(records(dependant), caregiver)));
+        assertEquals(200, status(doGet("/api/reminders/patient/" + dependant, caregiver)));
         assertEquals("VERIFIED", jdbc.queryForObject(
                 "SELECT guardian_verification_status FROM dependent_access WHERE access_id = ?", String.class, accessId));
 
@@ -108,7 +135,8 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(1, count("SELECT COUNT(*) FROM audit_log WHERE action = 'GUARDIAN_VERIFY' AND system_id = '"
                 + admin.getSystemId() + "' AND target_system_id = '" + caregiver.getSystemId() + "'"));
         assertEquals(1, count("SELECT COUNT(*) FROM notifications WHERE system_id = '" + caregiver.getSystemId()
-                + "' AND title = 'Guardian authority verified'"));
+                + "' AND title = 'Guardian authority verified' AND category = 'SYSTEM'"),
+                "a decision cannot be muted in the caregiver's preferences");
 
         // Repeat: unchanged, no second notice; a verified claim cannot be rejected
         assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
@@ -167,5 +195,71 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(200, status(replay));
         assertEquals(json(first).path("accessId").asInt(), json(replay).path("accessId").asInt());
         assertEquals(1, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+    }
+
+    @Test
+    void dependantAccount_cannotSignIn_untilTheClaimIsVerified_andNeverAfterARejection() throws Exception {
+        // The caregiver chose the dependant's sign-in details, so the account stays closed while the claim is open:
+        // otherwise they could read everything as the patient, or revoke and re-grant themselves without a claim.
+        JsonNode pending = createDependantWithSignIn("Nyasha", "nyasha.moyo@example.com");
+        int accessId = pending.path("accessId").asInt();
+        MvcResult refused = login("nyasha.moyo@example.com");
+        assertEquals(403, status(refused), refused.getResponse().getContentAsString());
+        assertEquals("ACCOUNT_PENDING_VERIFICATION", json(refused).path("code").asText());
+        assertEquals(409, status(doPost(DEPENDENTS + "/" + accessId + "/invite", caregiver,
+                Map.of("email", "nyasha.moyo@example.com"))), "no invitation while pending");
+
+        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
+        MvcResult allowed = login("nyasha.moyo@example.com");
+        assertEquals(200, status(allowed), allowed.getResponse().getContentAsString());
+
+        // Rejected: the account stays closed, and the patient side cannot grant the caregiver again
+        JsonNode other = createDependantWithSignIn("Farai", "farai.moyo@example.com");
+        int otherId = other.path("accessId").asInt();
+        assertEquals(200, status(doPost(CLAIMS + "/" + otherId + "/reject", admin, Map.of("reason", "No proof"))));
+        MvcResult closed = login("farai.moyo@example.com");
+        assertEquals(403, status(closed), closed.getResponse().getContentAsString());
+        assertEquals("ACCOUNT_REJECTED", json(closed).path("code").asText());
+
+        User dependant = userRepository.findBySystemId(other.path("patientSystemId").asText()).orElseThrow();
+        Map<String, Object> regrant = new HashMap<>();
+        regrant.put("caregiverEmail", caregiver.getEmail());
+        regrant.put("relationship", "mother");
+        regrant.put("accessLevel", "FULL_ACCESS");
+        MvcResult again = doPost("/api/patients/me/caregiver-access", dependant, regrant);
+        assertEquals(409, status(again), again.getResponse().getContentAsString());
+        assertEquals("REJECTED", jdbc.queryForObject(
+                "SELECT guardian_verification_status FROM dependent_access WHERE access_id = ?", String.class, otherId));
+        assertEquals(403, status(doGet(records(dependant.getSystemId()), caregiver)));
+    }
+
+    @Test
+    void aRevokedPendingClaim_leavesTheQueue_andCannotBeDecided() throws Exception {
+        JsonNode created = createDependant("Kuda");
+        int accessId = created.path("accessId").asInt();
+        assertEquals(1, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+
+        jdbc.update("UPDATE dependent_access SET is_active = FALSE, revoked_at = now() WHERE access_id = ?", accessId);
+        assertEquals(0, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt(),
+                "nothing left to decide");
+        JsonNode claim = json(doGet(CLAIMS + "/" + accessId, admin));
+        assertEquals("PENDING_VERIFICATION", claim.path("status").asText());
+        assertFalse(claim.path("grantActive").asBoolean());
+        assertEquals(409, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
+        assertEquals(1, json(doGet(CLAIMS, admin)).path("totalElements").asInt(), "still listed under all claims");
+    }
+
+    @Test
+    void decisions_lockTheRow_andStaleWritesFail() throws Exception {
+        JsonNode created = createDependant("Tatenda");
+        int accessId = created.path("accessId").asInt();
+        Long before = jdbc.queryForObject("SELECT version FROM dependent_access WHERE access_id = ?", Long.class, accessId);
+        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/reject", admin, Map.of("reason", "No proof"))));
+        Long after = jdbc.queryForObject("SELECT version FROM dependent_access WHERE access_id = ?", Long.class, accessId);
+        assertTrue(after > before, "a decision bumps the row version");
+        // The opposite decision reads the committed row under the lock and is refused (no stale overwrite)
+        assertEquals(409, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
+        assertEquals("REJECTED", jdbc.queryForObject(
+                "SELECT guardian_verification_status FROM dependent_access WHERE access_id = ?", String.class, accessId));
     }
 }

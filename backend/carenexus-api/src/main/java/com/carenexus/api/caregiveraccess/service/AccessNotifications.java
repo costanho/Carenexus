@@ -173,16 +173,26 @@ public class AccessNotifications {
                 : "An administrator could not verify that you are " + name + "'s parent or legal guardian, so your "
                         + "access was removed."
                         + (grant.getGuardianDecisionReason() == null ? "" : " Reason: " + grant.getGuardianDecisionReason());
+        // SYSTEM, not ACCESS_CHANGE: the outcome of a verification cannot be muted in the caregiver's preferences
+        // (like access-request decisions and clinician approval).
         return publishAccessChange(grant.getCaregiverSystemId(), grant.getPatientSystemId(), adminSystemId, title,
-                message, "GUARDIAN_" + grant.getGuardianVerificationStatus() + ":" + grant.getAccessId());
+                message, "GUARDIAN_" + grant.getGuardianVerificationStatus() + ":" + grant.getAccessId(),
+                NotificationCategory.SYSTEM);
     }
 
     private boolean publishAccessChange(String caregiverSystemId, String patientSystemId, String actorSystemId,
                                         String title, String message, String dedupeKey) {
+        return publishAccessChange(caregiverSystemId, patientSystemId, actorSystemId, title, message, dedupeKey,
+                NotificationCategory.ACCESS_CHANGE);
+    }
+
+    private boolean publishAccessChange(String caregiverSystemId, String patientSystemId, String actorSystemId,
+                                        String title, String message, String dedupeKey,
+                                        NotificationCategory category) {
         return publisher.publish(NotificationCommand.builder()
                 .recipientSystemId(caregiverSystemId)
                 .type(NotificationType.SYSTEM)
-                .category(NotificationCategory.ACCESS_CHANGE)
+                .category(category)
                 .priority(NotificationPriority.NORMAL)
                 .title(title)
                 .message(message)

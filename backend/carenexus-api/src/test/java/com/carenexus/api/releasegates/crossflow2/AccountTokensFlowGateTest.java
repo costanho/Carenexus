@@ -178,6 +178,10 @@ class AccountTokensFlowGateTest extends CommittedIntegrationTest {
                 "a managed dependent has no sign-in yet");
 
         String email = "rudo.moyo@example.com";
+        // V72: no invitation while the caregiver's guardian claim waits for an administrator
+        assertEquals(409, doPost("/api/caregiver/dependents/" + accessId + "/invite", caregiver,
+                Map.of("email", email)).getResponse().getStatus());
+        ok(doPost("/api/admin/guardian-claims/" + accessId + "/verify", admin, null), 200);
         ok(doPost("/api/caregiver/dependents/" + accessId + "/invite", caregiver, Map.of("email", email)), 200);
 
         List<StoredEmail> invites = mailsTo(PasswordResetTokenService.TEMPLATE_INVITE, email);

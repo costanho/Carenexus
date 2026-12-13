@@ -29,6 +29,12 @@ public interface GuardianClaimRepository extends Repository<DependentAccess, Int
             countQuery = COUNT + "WHERE d.guardianVerificationStatus = :status")
     Page<Object[]> findByStatus(@Param("status") String status, Pageable pageable);
 
+    /** The queue: pending claims whose grant is still in force (a revoked grant leaves nothing to decide). */
+    String WAITING = "WHERE d.guardianVerificationStatus = 'PENDING_VERIFICATION' AND d.isActive = true AND d.revokedAt IS NULL";
+
+    @Query(value = SELECT + WAITING + ORDER, countQuery = COUNT + WAITING)
+    Page<Object[]> findWaiting(Pageable pageable);
+
     @Query(value = SELECT + "WHERE d.guardianVerificationStatus IS NOT NULL" + ORDER,
             countQuery = COUNT + "WHERE d.guardianVerificationStatus IS NOT NULL")
     Page<Object[]> findAllClaims(Pageable pageable);
@@ -40,5 +46,10 @@ public interface GuardianClaimRepository extends Repository<DependentAccess, Int
     @Query("SELECT u.systemId FROM User u WHERE u.role = 'ADMIN' AND u.isActive = true ORDER BY u.userId")
     List<String> findActiveAdminSystemIds();
 
-    Optional<DependentAccess> findById(Integer accessId);
+    /**
+     * The claim status of a grant, read as a value so the row is not loaded into the persistence context: the decision
+     * then takes its row lock on a fresh read (a managed copy loaded earlier would be returned stale by the lock).
+     */
+    @Query("SELECT d.guardianVerificationStatus FROM DependentAccess d WHERE d.accessId = :accessId")
+    Optional<String> findClaimStatus(@Param("accessId") Integer accessId);
 }

@@ -179,31 +179,20 @@ export function hasCaregiverPermission(
 }
 
 /**
- * What to tell the caregiver about their guardian claim (V72), or null when there is nothing to say: a verified claim
- * or a grant the patient gave. Shown on the loved one's profile on web and mobile.
+ * What to tell the caregiver about their guardian claim (V72), or null when there is nothing to say. Only a pending
+ * claim is shown: a rejected grant is revoked and leaves the caregiver's list (the rejection and its reason reach
+ * them as a notification). Shown on the loved one's profile on web and mobile.
  */
 export function guardianClaimNotice(
-  dependent: (CaregiverGrant & { guardianDecisionReason?: string | null }) | null | undefined,
+  dependent: CaregiverGrant | null | undefined,
   firstName: string,
-): { tone: 'warning' | 'danger'; title: string; text: string } | null {
-  const status = dependent?.guardianVerificationStatus;
-  if (status === 'PENDING_VERIFICATION') {
-    return {
-      tone: 'warning',
-      title: 'Waiting for guardian verification',
-      text: `CareNexus is checking that you are ${firstName}'s parent or legal guardian. Until then you see only `
-        + `${firstName}'s profile. Records, appointments and the other access you chose start once you are verified. `
-        + 'We will notify you.',
-    };
-  }
-  if (status === 'REJECTED') {
-    const reason = dependent?.guardianDecisionReason?.trim();
-    return {
-      tone: 'danger',
-      title: 'Guardian authority not verified',
-      text: `CareNexus could not verify that you are ${firstName}'s parent or legal guardian, so your access ended.`
-        + (reason ? ` Reason: ${reason}` : ''),
-    };
-  }
-  return null;
+): { tone: 'warning'; title: string; text: string } | null {
+  if (dependent?.guardianVerificationStatus !== 'PENDING_VERIFICATION') return null;
+  return {
+    tone: 'warning',
+    title: 'Waiting for guardian verification',
+    text: `CareNexus is checking that you are ${firstName}'s parent or legal guardian. Until then you see only `
+      + `${firstName}'s profile. Records, appointments and the other access you chose start once you are verified. `
+      + 'We will notify you.',
+  };
 }

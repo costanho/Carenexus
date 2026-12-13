@@ -46,8 +46,12 @@ export interface AdminGuardianClaim {
   decisionReason:      string | null;
 }
 
-export function guardianClaimState(claim: Pick<AdminGuardianClaim, 'status' | 'decidedBySystemId' | 'decidedAt'>): { label: string; tone: StatusTone } {
-  if (claim.status === 'PENDING_VERIFICATION') return { label: 'Waiting for verification', tone: 'warning' };
+export function guardianClaimState(claim: Pick<AdminGuardianClaim, 'status' | 'decidedBySystemId' | 'decidedAt' | 'grantActive'>): { label: string; tone: StatusTone } {
+  if (claim.status === 'PENDING_VERIFICATION') {
+    return claim.grantActive
+      ? { label: 'Waiting for verification', tone: 'warning' }
+      : { label: 'Access ended before a decision', tone: 'neutral' };
+  }
   if (claim.status === 'REJECTED') return { label: 'Rejected, access ended', tone: 'danger' };
   if (!claim.decidedBySystemId && claim.decidedAt) return { label: 'Verified (existing dependant)', tone: 'success' };
   return { label: 'Verified', tone: 'success' };
@@ -100,6 +104,11 @@ export async function verifyGuardianClaim(accessId: number, note?: string): Prom
 export async function rejectGuardianClaim(accessId: number, reason: string): Promise<AdminGuardianClaim> {
   const { data } = await api.post<AdminGuardianClaim>(`/api/admin/guardian-claims/${accessId}/reject`, { reason });
   return data;
+}
+
+/** True while the claim still needs a decision: pending, and the caregiver's access has not ended meanwhile. */
+export function isClaimDecidable(claim: Pick<AdminGuardianClaim, 'status' | 'grantActive'>): boolean {
+  return claim.status === 'PENDING_VERIFICATION' && claim.grantActive;
 }
 
 /** Number of claims waiting for verification (for the admin home overview). */

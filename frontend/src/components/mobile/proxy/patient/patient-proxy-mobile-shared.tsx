@@ -4,6 +4,7 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, Vi
 import { ClinicalListProgress } from '@/components/mobile/shared/clinical-list-progress';
 import { ErrorState } from '@/components/web/proxy/patient/proxy-states';
 import type { CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
 import type { DependentRecordsState } from '@/hooks/use-dependent-records';
 import { tidyDoctorName, useDoctors } from '@/hooks/use-doctors';
 
@@ -67,11 +68,19 @@ export type ViewFlag =
   | 'canViewConsultations';
 
 /**
- * Same rule as the backend (PatientPermission.isGrantedBy): FULL_ACCESS grants every view permission,
- * otherwise the flag must be on. The dependents list only holds active grants.
+ * Same rule as the backend (PatientPermission.isGrantedBy): nothing is shared while the caregiver's guardian claim
+ * waits for verification (V72); otherwise FULL_ACCESS grants every view permission, else the flag must be on. The
+ * dependents list only holds active grants.
  */
 export function canView(dep: CaregiverDependent, flag: ViewFlag): boolean {
+  if (isGuardianVerificationOutstanding(dep)) return false;
   return dep.accessLevel === 'FULL_ACCESS' || !!dep[flag];
+}
+
+/** Why a pending caregiver sees nothing yet (V72), for the screens that would otherwise say "not shared". */
+export function guardianPendingText(firstName: string): string {
+  return `CareNexus is checking that you are ${firstName}'s parent or legal guardian. Until then only the profile is `
+    + 'shared with you.';
 }
 
 /** Doctor display names from the shared active-doctor list (loadActiveDoctors). Null when unknown: never a raw id. */

@@ -76,6 +76,11 @@ public enum PatientPermission {
     AI_ALERTS("AI_ALERT", false, DependentAccess::getCanViewRecords),
     /** See who is on the patient's care team. Any active caregiver grant is enough. */
     CARE_TEAM("CARE_TEAM", false, access -> Boolean.TRUE),
+    /**
+     * Read the patient's reminders (their text can name medications, follow-ups and lab reviews). Any active caregiver
+     * grant is enough, but unlike {@link #PROFILE} not one whose guardian claim is still waiting for verification.
+     */
+    REMINDERS("REMINDER", false, access -> Boolean.TRUE),
 
     /**
      * Deprecated alias of {@link #MESSAGING} (same rule: can_message_care_team + patient approval).

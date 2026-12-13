@@ -134,6 +134,11 @@ public class DependentAccess {
     @Column(name = "guardian_decision_reason", length = 500)
     private String guardianDecisionReason;
 
+    /** Optimistic lock (V72): a write from a stale copy of the row fails instead of overwriting a newer state. */
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
+
     @Column(name = "authorized_date", nullable = false)
     private LocalDateTime authorizedDate;
 
