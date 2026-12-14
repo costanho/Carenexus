@@ -115,7 +115,7 @@ public class CarePlanController {
     @GetMapping("/patient/{patientSystemId}")
     @Operation(summary = "List a patient's care plans",
             description = "The patient, a related doctor, a caregiver whose grant gives CARE_PLANS (FULL_ACCESS, "
-                    + "can_view_records or can_manage_care_plan) or an admin. Every plan of the patient whoever "
+                    + "can_view_care_plans or can_manage_care_plan) or an admin. Every plan of the patient whoever "
                     + "authored it, newest first (createdAt, then planId). Side effect: audit READ CARE_PLAN.")
     @StandardErrors
     @ApiResponse(responseCode = "200", description = "One page of plans")

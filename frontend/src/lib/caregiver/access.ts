@@ -9,8 +9,8 @@ import type { AccessLevel, CommFlag, CommFlags, DataFlag, DataFlags, NarrowAcces
 // never part of a level: they are requests that only the patient can approve.
 
 export const READ_FLAGS: readonly DataFlag[] = [
-  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewImaging',
-  'canViewConsultations', 'canViewBilling',
+  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewCarePlans',
+  'canViewImaging', 'canViewConsultations', 'canViewBilling',
 ];
 export const WRITE_FLAGS: readonly DataFlag[] = ['canScheduleAppointments', 'canManageCarePlan', 'canManageBilling'];
 export const DATA_FLAGS: readonly DataFlag[] = [...READ_FLAGS, ...WRITE_FLAGS];
@@ -32,6 +32,7 @@ export const PERMISSION_OPTIONS: readonly PermissionOption[] = [
   { flag: 'canViewAppointments',     label: 'View appointments',            short: 'Appointments',      icon: 'calendar-outline',      write: false },
   { flag: 'canViewMedications',      label: 'View medications',             short: 'Medications',       icon: 'medical-outline',       write: false },
   { flag: 'canViewLabResults',       label: 'View lab results',             short: 'Lab results',       icon: 'flask-outline',         write: false },
+  { flag: 'canViewCarePlans',        label: 'View care plans',              short: 'Care plans',        icon: 'clipboard-outline',     write: false },
   { flag: 'canViewImaging',          label: 'View imaging results',         short: 'Imaging',           icon: 'scan-outline',          write: false },
   { flag: 'canViewConsultations',    label: 'View consultations',           short: 'Consultations',     icon: 'people-outline',        write: false },
   { flag: 'canViewBilling',          label: 'View bills and payments',      short: 'View billing',      icon: 'receipt-outline',       write: false },
@@ -77,7 +78,7 @@ export function allDataFlags(value: boolean): DataFlags {
   return out;
 }
 
-/** The ten data flags of any object that carries them; a missing flag is off. */
+/** The eleven data flags of any object that carries them; a missing flag is off. */
 export function dataFlagsOf(source: Partial<Record<DataFlag, boolean | null>> | null | undefined): DataFlags {
   const out = {} as DataFlags;
   for (const flag of DATA_FLAGS) out[flag] = source?.[flag] === true;

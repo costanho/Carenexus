@@ -120,7 +120,7 @@ export function throwawayCaregiver(): Promise<RegisteredUser> {
 export type AccessLevel = 'FULL_ACCESS' | 'VIEW_ONLY' | 'EDIT_ONLY' | 'CUSTOM';
 
 export const DATA_FLAGS = [
-  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewImaging',
+  'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewCarePlans', 'canViewImaging',
   'canViewConsultations', 'canViewBilling', 'canScheduleAppointments', 'canManageCarePlan', 'canManageBilling',
 ] as const;
 export type DataFlag = (typeof DATA_FLAGS)[number];

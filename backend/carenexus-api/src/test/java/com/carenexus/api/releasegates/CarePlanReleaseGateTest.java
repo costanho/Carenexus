@@ -167,7 +167,11 @@ class CarePlanReleaseGateTest extends CommittedIntegrationTest {
         // caregiver: flags decide; VIEW_ONLY does not block reading
         grantAccess(caregiver, patient, a -> a.setCanViewMedications(true));
         expect(doGet(url, caregiver), 403, NO_VIEW);
+        // V71: viewing records no longer gives care plans; the patient chooses them separately
         grantAccess(caregiver, patient, a -> a.setCanViewRecords(true));
+        expect(doGet(url, caregiver), 403, NO_VIEW);
+        expect(doGet(BASE + "/patient/" + patient.getSystemId(), caregiver), 403, NO_VIEW);
+        grantAccess(caregiver, patient, a -> a.setCanViewCarePlans(true));
         assertEquals(200, doGet(url, caregiver).getResponse().getStatus());
         grantAccess(caregiver, patient, a -> {
             a.setAccessLevel("VIEW_ONLY");
@@ -177,13 +181,51 @@ class CarePlanReleaseGateTest extends CommittedIntegrationTest {
         grantAccess(caregiver, patient, a -> a.setAccessLevel("FULL_ACCESS"));
         assertEquals(200, doGet(url, caregiver).getResponse().getStatus());
         grantAccess(caregiver, patient, a -> {
-            a.setCanViewRecords(true);
+            a.setCanViewCarePlans(true);
             a.setExpiresAt(LocalDateTime.now().minusDays(1));
         });
         expect(doGet(url, caregiver), 403, NO_PROXY);
 
-        // patient, doctor, admin, caregiver (records), caregiver (view-only + manage), caregiver (full)
+        // patient, doctor, admin, caregiver (care plans), caregiver (view-only + manage), caregiver (full)
         assertEquals(6, auditRows("READ", planId));
+    }
+
+    /**
+     * V71 through the patient's own grant API: a records-only grant does not show care plans, turning on
+     * canViewCarePlans does, and revoking the grant cuts access again. The grant and caregiver views echo the flag.
+     */
+    @Test
+    void carePlanViewing_isItsOwnConsentChoice_throughTheGrantApi() throws Exception {
+        int planId = createPlan(doctor, patient);
+        String url = BASE + "/" + planId;
+        String list = BASE + "/patient/" + patient.getSystemId();
+        String grants = "/api/patients/me/caregiver-access";
+
+        MvcResult granted = doPost(grants, patient, Map.of(
+                "caregiverEmail", caregiver.getEmail(), "relationship", "daughter", "accessLevel", "VIEW_ONLY",
+                "canViewRecords", true));
+        assertEquals(201, granted.getResponse().getStatus(), granted.getResponse().getContentAsString());
+        int accessId = json(granted).path("accessId").asInt();
+        assertFalse(json(granted).path("canViewCarePlans").asBoolean());
+        assertEquals(200, doGet("/api/medical-records?patientSystemId=" + patient.getSystemId(), caregiver)
+                .getResponse().getStatus(), "records still readable");
+        expect(doGet(url, caregiver), 403, NO_VIEW);
+        expect(doGet(list, caregiver), 403, NO_VIEW);
+
+        MvcResult widened = doPatch(grants + "/" + accessId, patient, Map.of("canViewCarePlans", true));
+        assertEquals(200, widened.getResponse().getStatus(), widened.getResponse().getContentAsString());
+        assertTrue(json(widened).path("canViewCarePlans").asBoolean());
+        assertTrue(json(widened).path("canViewRecords").asBoolean());
+        assertEquals(200, doGet(url, caregiver).getResponse().getStatus());
+        assertEquals(1, json(doGet(list, caregiver)).path("totalElements").asInt());
+
+        assertEquals(1, count("SELECT COUNT(*) FROM consent_records WHERE access_id = " + accessId
+                + " AND event_kind = 'PERMISSIONS_CHANGED' AND scope::jsonb ->> 'canViewCarePlans' = 'true'"));
+
+        int revoked = doDelete(grants + "/" + accessId, patient).getResponse().getStatus();
+        assertTrue(revoked == 200 || revoked == 204, "revoke: " + revoked);
+        expect(doGet(url, caregiver), 403, NO_PROXY);
+        expect(doGet(list, caregiver), 403, NO_PROXY);
     }
 
     @Test
@@ -458,8 +500,8 @@ class CarePlanReleaseGateTest extends CommittedIntegrationTest {
         enableCarePlanAlerts(caregiver);
         enableCarePlanAlerts(otherCaregiver);
         enableCarePlanAlerts(doctor);
-        grantAccess(caregiver, patient, a -> a.setCanViewRecords(true));
-        grantAccess(otherCaregiver, patient, a -> a.setCanViewMedications(true));
+        grantAccess(caregiver, patient, a -> a.setCanViewCarePlans(true));
+        grantAccess(otherCaregiver, patient, a -> a.setCanViewRecords(true));
 
         String key = "careplan-notify-" + clientId().substring(0, 8);
         JsonNode created = json(doPostWithHeaders(BASE, doctor, createBody(patient.getSystemId()),
@@ -475,7 +517,7 @@ class CarePlanReleaseGateTest extends CommittedIntegrationTest {
 
         assertEquals(1, notifications(patient, "CARE_PLAN_CREATED:" + planId));
         assertEquals(1, notifications(caregiver, "CARE_PLAN_CREATED:" + planId));
-        assertEquals(0, notifications(otherCaregiver, null), "no CARE_PLANS permission");
+        assertEquals(0, notifications(otherCaregiver, null), "no CARE_PLANS permission (records only)");
         assertEquals(0, notifications(doctor, null), "the acting doctor is not notified");
         assertEquals("/dashboard/patient?section=care-plans&id=" + planId, actionUrl(patient, planId));
         assertEquals("/dashboard/proxy?section=care-plans&patient=" + patient.getSystemId() + "&id=" + planId,

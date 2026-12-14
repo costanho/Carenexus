@@ -123,6 +123,9 @@ public class CreateDependentRequest {
     @JsonProperty("canViewLabResults")
     private Boolean canViewLabResults;
 
+    @JsonProperty("canViewCarePlans")
+    private Boolean canViewCarePlans;
+
     @JsonProperty("canViewImaging")
     private Boolean canViewImaging;
 

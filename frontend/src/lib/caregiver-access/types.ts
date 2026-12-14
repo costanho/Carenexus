@@ -10,12 +10,13 @@ export type AccessLevel = 'FULL_ACCESS' | 'VIEW_ONLY' | 'EDIT_ONLY' | 'CUSTOM';
 export type AccessStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED';
 export type AccessRequestStatus = 'PENDING' | 'APPROVED' | 'DECLINED' | 'CANCELLED' | 'EXPIRED';
 
-/** The ten data permissions a level and the individual switches decide. */
+/** The eleven data permissions a level and the individual switches decide. */
 export interface DataFlags {
   canViewRecords:          boolean;
   canViewAppointments:     boolean;
   canViewMedications:      boolean;
   canViewLabResults:       boolean;
+  canViewCarePlans:       boolean;
   canViewImaging:          boolean;
   canViewConsultations:    boolean;
   canViewBilling:          boolean;

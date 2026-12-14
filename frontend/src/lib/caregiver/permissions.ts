@@ -16,6 +16,7 @@ export type CaregiverFlag =
   | 'canViewAppointments'
   | 'canViewMedications'
   | 'canViewLabResults'
+  | 'canViewCarePlans'
   | 'canViewImaging'
   | 'canViewConsultations'
   | 'canScheduleAppointments'
@@ -49,6 +50,7 @@ export interface CaregiverGrant {
   canViewAppointments?:     boolean | null;
   canViewMedications?:      boolean | null;
   canViewLabResults?:       boolean | null;
+  canViewCarePlans?:       boolean | null;
   canViewImaging?:          boolean | null;
   canViewConsultations?:    boolean | null;
   canScheduleAppointments?: boolean | null;
@@ -113,7 +115,7 @@ export function effectivePermissions(
   now: Date = new Date(),
 ): Record<CaregiverFlag, boolean> {
   const flags: CaregiverFlag[] = [
-    'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewImaging',
+    'canViewRecords', 'canViewAppointments', 'canViewMedications', 'canViewLabResults', 'canViewCarePlans', 'canViewImaging',
     'canViewConsultations', 'canScheduleAppointments', 'canManageCarePlan', 'canViewBilling', 'canManageBilling',
     'canMessageCareTeam', 'canJoinCalls',
   ];
@@ -144,9 +146,10 @@ export function hasCaregiverPermission(
     case 'REFERRALS':
     case 'DOCUMENTS':
     case 'AI_ALERTS':             return has('canViewRecords');
-    // A read permission: either flag is enough, and VIEW_ONLY does not block it even when the flag is the manage one.
+    // A read permission of its own (V71: viewing records no longer includes care plans). Either flag is enough, and
+    // VIEW_ONLY does not block it even when the flag is the manage one.
     case 'CARE_PLANS':
-      return has('canViewRecords')
+      return has('canViewCarePlans')
         || (isGrantActive(dependent, now) && dependent?.canManageCarePlan === true);
     case 'MEDICATIONS':           return has('canViewMedications');
     case 'LAB_RESULTS':           return has('canViewLabResults');

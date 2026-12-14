@@ -13,7 +13,7 @@ import {
 } from '@/lib/caregiver-access/permissions';
 import type { AccessLevel, CommunicationFlags, DataFlags } from '@/lib/caregiver-access/types';
 
-// The patient's permission editor: an access level (a preset) and the ten data permissions it leaves open.
+// The patient's permission editor: an access level (a preset) and the eleven data permissions it leaves open.
 // Used when granting access, changing a grant and approving an access request.
 
 function focusRadio(event: WebKeyEvent, index: number) {

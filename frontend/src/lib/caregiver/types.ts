@@ -20,12 +20,13 @@ export type CallStatus =
   | 'CANCELLED'
   | 'NEEDS_TIME_CONFIRMATION';
 
-/** The ten data permissions of a grant. Read flags first, then the three write flags. */
+/** The eleven data permissions of a grant. Read flags first, then the three write flags. */
 export type DataFlag =
   | 'canViewRecords'
   | 'canViewAppointments'
   | 'canViewMedications'
   | 'canViewLabResults'
+  | 'canViewCarePlans'
   | 'canViewImaging'
   | 'canViewConsultations'
   | 'canViewBilling'
@@ -52,6 +53,7 @@ export interface CaregiverDependent {
   canViewAppointments:      boolean;
   canViewMedications:       boolean;
   canViewLabResults:        boolean;
+  canViewCarePlans:        boolean;
   canViewImaging:           boolean;
   canMessageCareTeam:       boolean;
   canViewConsultations:     boolean;

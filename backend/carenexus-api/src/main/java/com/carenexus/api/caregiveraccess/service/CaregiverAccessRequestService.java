@@ -167,6 +167,7 @@ public class CaregiverAccessRequestService {
                 .canViewAppointments(isTrue(body.getCanViewAppointments()))
                 .canViewMedications(isTrue(body.getCanViewMedications()))
                 .canViewLabResults(isTrue(body.getCanViewLabResults()))
+                .canViewCarePlans(isTrue(body.getCanViewCarePlans()))
                 .canViewImaging(isTrue(body.getCanViewImaging()))
                 .canViewConsultations(isTrue(body.getCanViewConsultations()))
                 .canViewBilling(isTrue(body.getCanViewBilling()))
@@ -302,6 +303,7 @@ public class CaregiverAccessRequestService {
                 .canViewAppointments(isTrue(body.getCanViewAppointments()))
                 .canViewMedications(isTrue(body.getCanViewMedications()))
                 .canViewLabResults(isTrue(body.getCanViewLabResults()))
+                .canViewCarePlans(isTrue(body.getCanViewCarePlans()))
                 .canViewImaging(isTrue(body.getCanViewImaging()))
                 .canViewConsultations(isTrue(body.getCanViewConsultations()))
                 .canViewBilling(isTrue(body.getCanViewBilling()))
@@ -385,7 +387,7 @@ public class CaregiverAccessRequestService {
     }
 
     /**
-     * The same rule as the grant: FULL_ACCESS stores all ten data flags true, VIEW_ONLY stores the three write flags
+     * The same rule as the grant: FULL_ACCESS stores all eleven data flags true, VIEW_ONLY stores the three write flags
      * false; EDIT_ONLY and CUSTOM keep them as sent; the communication flags are never touched.
      */
     static void normalizeFlags(CaregiverAccessRequest request) {
@@ -394,6 +396,7 @@ public class CaregiverAccessRequestService {
             request.setCanViewAppointments(true);
             request.setCanViewMedications(true);
             request.setCanViewLabResults(true);
+            request.setCanViewCarePlans(true);
             request.setCanViewImaging(true);
             request.setCanViewConsultations(true);
             request.setCanViewBilling(true);
@@ -448,6 +451,7 @@ public class CaregiverAccessRequestService {
                 .canViewAppointments(r.getCanViewAppointments())
                 .canViewMedications(r.getCanViewMedications())
                 .canViewLabResults(r.getCanViewLabResults())
+                .canViewCarePlans(r.getCanViewCarePlans())
                 .canViewImaging(r.getCanViewImaging())
                 .canViewConsultations(r.getCanViewConsultations())
                 .canViewBilling(r.getCanViewBilling())

@@ -26,6 +26,7 @@ public class ConsentScopeResponse {
     private boolean canViewAppointments;
     private boolean canViewMedications;
     private boolean canViewLabResults;
+    private boolean canViewCarePlans;
     private boolean canViewImaging;
     private boolean canViewConsultations;
     private boolean canViewBilling;

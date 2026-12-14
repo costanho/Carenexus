@@ -2,12 +2,15 @@ import { expect, test } from '@playwright/test';
 import { Api } from './support/api';
 import { JAMES, SARAH, THOMAS, runTag } from './support/env';
 import { type MonitoredPage, signedInPage } from './support/smoke';
-import { apiResponse, dialog, openAt } from './flows/clinical-helpers';
+import {
+  apiLogin, apiResponse, dialog, grantThomasAccess, openAt, revokeThomasAccess, throwawayCaregiver,
+} from './flows/clinical-helpers';
 
 // Flow: care plan.
 // Dr. Banda writes a care plan for Thomas on the web (one goal, one intervention). Thomas sees it and updates the
 // goal's progress; Sarah (caregiver with full access) sees the plan and the progress; the doctor reads the progress
-// back from the server.
+// back from the server. A caregiver whose grant shares records but not care plans is refused the plan until Thomas
+// turns on care plans, and loses it again when he revokes the grant (V71: care plans are their own consent choice).
 //
 // Every free text (title, description, goal, intervention with its frequency and responsible party, progress note)
 // starts with the run's e2e marker.
@@ -111,5 +114,38 @@ test.describe('flow: care plan', () => {
     const plan = await james.ok(james.get(`/api/care-plans/${planId}`), 'doctor reads the plan');
     expect(plan.goals[0].status).toBe('IN_PROGRESS');
     expect(plan.goals[0].progressNote).toBe(progressNote);
+  });
+  test('records access does not include care plans; the care plan flag does, until the grant is revoked', async ({ browser }) => {
+    test.skip(!planId, 'needs the plan of the first test');
+    const thomas = await Api.login(THOMAS);
+    const caregiver = await throwawayCaregiver();
+    const carerApi = await apiLogin(caregiver);
+    const plansUrl = `/api/care-plans/patient/${THOMAS.systemId}?page=0&size=5`;
+    let accessId: number | undefined;
+    try {
+      accessId = await grantThomasAccess(thomas, caregiver, { accessLevel: 'VIEW_ONLY', flags: ['canViewRecords'] });
+      expect((await carerApi.get(plansUrl)).status, 'records-only grant reads care plans').toBe(403);
+
+      const carer = await signedInPage(browser, caregiver);
+      pages.push(carer);
+      const { page, monitor } = carer;
+      await openAt(page, 'proxy', 'care-plans', 'Care Plans', { patient: THOMAS.systemId });
+      await expect(page.getByText(/does not include care plans\.$/).first()).toBeVisible();
+      await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+
+      await grantThomasAccess(thomas, caregiver, { accessLevel: 'VIEW_ONLY', flags: ['canViewRecords', 'canViewCarePlans'] });
+      expect((await carerApi.get(plansUrl)).status, 'care plan grant reads care plans').toBe(200);
+      await page.reload();
+      await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+      monitor.expectClean('caregiver care plan consent');
+
+      await revokeThomasAccess(thomas, accessId);
+      accessId = undefined;
+      expect((await carerApi.get(plansUrl)).status, 'revoked grant reads care plans').toBe(403);
+    } finally {
+      await revokeThomasAccess(thomas, accessId).catch(() => {});
+      await carerApi.dispose();
+      await thomas.dispose();
+    }
   });
 });

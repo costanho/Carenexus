@@ -55,6 +55,7 @@ public class CaregiverAccessRequestResponse {
     private Boolean canViewAppointments;
     private Boolean canViewMedications;
     private Boolean canViewLabResults;
+    private Boolean canViewCarePlans;
     private Boolean canViewImaging;
     private Boolean canViewConsultations;
     private Boolean canViewBilling;

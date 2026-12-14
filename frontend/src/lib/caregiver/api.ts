@@ -32,6 +32,7 @@ export function toDependent(row: unknown): CaregiverDependent {
     canViewAppointments:     r.canViewAppointments === true,
     canViewMedications:      r.canViewMedications === true,
     canViewLabResults:       r.canViewLabResults === true,
+    canViewCarePlans:       r.canViewCarePlans === true,
     canViewImaging:          r.canViewImaging === true,
     canViewConsultations:    r.canViewConsultations === true,
     canScheduleAppointments: r.canScheduleAppointments === true,

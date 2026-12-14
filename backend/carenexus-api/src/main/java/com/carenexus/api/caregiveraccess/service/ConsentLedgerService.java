@@ -127,6 +127,7 @@ public class ConsentLedgerService {
                 .canViewAppointments(Boolean.TRUE.equals(grant.getCanViewAppointments()))
                 .canViewMedications(Boolean.TRUE.equals(grant.getCanViewMedications()))
                 .canViewLabResults(Boolean.TRUE.equals(grant.getCanViewLabResults()))
+                .canViewCarePlans(Boolean.TRUE.equals(grant.getCanViewCarePlans()))
                 .canViewImaging(Boolean.TRUE.equals(grant.getCanViewImaging()))
                 .canViewConsultations(Boolean.TRUE.equals(grant.getCanViewConsultations()))
                 .canViewBilling(Boolean.TRUE.equals(grant.getCanViewBilling()))

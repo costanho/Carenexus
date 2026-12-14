@@ -77,6 +77,7 @@ const permissionFlags = {
   canViewAppointments:     z.boolean(),
   canViewMedications:      z.boolean(),
   canViewLabResults:       z.boolean(),
+  canViewCarePlans:       z.boolean(),
   canViewImaging:          z.boolean(),
   canViewConsultations:    z.boolean(),
   canViewBilling:          z.boolean(),
