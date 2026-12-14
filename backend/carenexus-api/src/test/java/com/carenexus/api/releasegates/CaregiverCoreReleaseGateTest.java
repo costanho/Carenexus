@@ -145,7 +145,8 @@ class CaregiverCoreReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(caregiver.getSystemId(), body.path("authorizedBySystemId").asText());
         assertEquals("ACTIVE", body.path("accessStatus").asText());
         assertTrue(body.path("managed").asBoolean(), body.toString());
-        assertTrue(body.path("canInvite").asBoolean(), body.toString());
+        // V72: no invitation until an administrator verifies the guardian claim
+        assertFalse(body.path("canInvite").asBoolean(), body.toString());
         assertFalse(body.path("guardianAttestedAt").isNull(), body.toString());
         assertTrue(body.path("patientEmail").isNull());
         assertEquals("Rudo Moyo", body.path("patientName").asText());

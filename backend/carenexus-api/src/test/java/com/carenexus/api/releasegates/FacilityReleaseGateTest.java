@@ -221,7 +221,7 @@ class FacilityReleaseGateTest extends CommittedIntegrationTest {
         var access = grantApprovedAccess(caregiver, patient);
         assertEquals(expectedList, ok(doGet(PUBLIC, caregiver)));
         access.setExpiresAt(LocalDateTime.now().minusMinutes(5));
-        dependentAccessRepository.saveAndFlush(access);
+        access = dependentAccessRepository.saveAndFlush(access); // the saved copy carries the new row version
         assertEquals(expectedList, ok(doGet(PUBLIC, caregiver)));
         assertEquals(expectedOne, ok(doGet(PUBLIC + "/" + id, caregiver)));
         access.setRevokedAt(LocalDateTime.now());

@@ -186,9 +186,11 @@ class AccountTokensFlowGateTest extends CommittedIntegrationTest {
 
         List<StoredEmail> invites = mailsTo(PasswordResetTokenService.TEMPLATE_INVITE, email);
         assertEquals(1, invites.size(), invites.toString());
-        // The administrator's "guardian claim to verify" notice (V72) may fan out to them; nothing else was queued
-        assertEquals(1, count(jdbc, "SELECT COUNT(*) FROM outbound_messages WHERE recipient_system_id IS DISTINCT FROM ?",
-                admin.getSystemId()), "nothing else was queued");
+        // The guardian-claim notices (V72) fan out to the administrator (claim to verify) and the caregiver
+        // (verified); nothing else was queued
+        assertEquals(1, count(jdbc, "SELECT COUNT(*) FROM outbound_messages WHERE recipient_system_id IS DISTINCT FROM ? "
+                + "AND recipient_system_id IS DISTINCT FROM ?", admin.getSystemId(), caregiver.getSystemId()),
+                "nothing else was queued");
         assertTrue(PasswordTestSupport.emails(jdbc, PasswordResetTokenService.TEMPLATE_RESET).isEmpty());
         StoredEmail invite = invites.get(0);
         assertEquals(dependentId, invite.recipientSystemId());
