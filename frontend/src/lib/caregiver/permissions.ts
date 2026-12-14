@@ -63,6 +63,17 @@ export interface CaregiverGrant {
   messagingAllowed?:        boolean | null;
   /** Server-computed: joining calls requested AND approved by the patient. */
   joinCallsAllowed?:        boolean | null;
+  /** V72: guardian claim of a dependant the caregiver created; null for grants the patient gave. */
+  guardianVerificationStatus?: string | null;
+}
+
+/**
+ * True while an administrator has not verified the caregiver's guardian claim (pending or rejected). The backend
+ * then grants only PROFILE, whatever the access level and flags say (PatientPermission.isGrantedBy).
+ */
+export function isGuardianVerificationOutstanding(dependent: CaregiverGrant | null | undefined): boolean {
+  const status = dependent?.guardianVerificationStatus;
+  return !!status && status !== 'VERIFIED';
 }
 
 const WRITE_FLAGS: ReadonlySet<CaregiverFlag> = new Set<CaregiverFlag>([
@@ -100,12 +111,16 @@ export function effectivePermission(
   now: Date = new Date(),
 ): boolean {
   if (!dependent || !isGrantActive(dependent, now)) return false;
+  if (isGuardianVerificationOutstanding(dependent)) return false;
 
   if (flag === 'canMessageCareTeam') return dependent.messagingAllowed === true;
   if (flag === 'canJoinCalls')       return dependent.joinCallsAllowed === true;
 
   if (dependent.accessLevel === 'FULL_ACCESS') return true;
   if (isWriteFlag(flag) && dependent.accessLevel === 'VIEW_ONLY') return false;
+  // Managing care plans includes viewing them (PatientPermission.CARE_PLANS), also under VIEW_ONLY and on grants
+  // stored before V71 with manage on and view off.
+  if (flag === 'canViewCarePlans') return dependent.canViewCarePlans === true || dependent.canManageCarePlan === true;
   return dependent[flag] === true;
 }
 
@@ -134,6 +149,7 @@ export function hasCaregiverPermission(
   now: Date = new Date(),
 ): boolean {
   const has = (flag: CaregiverFlag) => effectivePermission(dependent, flag, now);
+  if (permission !== 'PROFILE' && isGuardianVerificationOutstanding(dependent)) return false;
   switch (permission) {
     case 'PROFILE':
     case 'CARE_TEAM':             return isGrantActive(dependent, now);
@@ -163,4 +179,38 @@ export function hasCaregiverPermission(
     case 'JOIN_CALLS':            return has('canJoinCalls');
     default:                      return false;
   }
+}
+
+/**
+ * Why a caregiver cannot invite a managed dependant to sign in, or null when they can. A pending guardian claim
+ * blocks the invitation (V72) until an administrator verifies it; otherwise only the creator may invite.
+ */
+export function inviteBlockedNote(
+  dependent: (CaregiverGrant & { managed?: boolean | null; canInvite?: boolean | null }) | null | undefined,
+  firstName: string,
+): string | null {
+  if (!dependent?.managed || dependent.canInvite) return null;
+  if (dependent.guardianVerificationStatus === 'PENDING_VERIFICATION') {
+    return `You can invite ${firstName} to sign in once CareNexus has verified that you are their parent or legal guardian.`;
+  }
+  return 'Only the caregiver who created this account can invite them to sign in.';
+}
+
+/**
+ * What to tell the caregiver about their guardian claim (V72), or null when there is nothing to say. Only a pending
+ * claim is shown: a rejected grant is revoked and leaves the caregiver's list (the rejection and its reason reach
+ * them as a notification). Shown on the loved one's profile on web and mobile.
+ */
+export function guardianClaimNotice(
+  dependent: CaregiverGrant | null | undefined,
+  firstName: string,
+): { tone: 'warning'; title: string; text: string } | null {
+  if (dependent?.guardianVerificationStatus !== 'PENDING_VERIFICATION') return null;
+  return {
+    tone: 'warning',
+    title: 'Waiting for guardian verification',
+    text: `CareNexus is checking that you are ${firstName}'s parent or legal guardian. Until then you see only `
+      + `${firstName}'s profile. Records, appointments and the other access you chose start once you are verified. `
+      + 'We will notify you.',
+  };
 }

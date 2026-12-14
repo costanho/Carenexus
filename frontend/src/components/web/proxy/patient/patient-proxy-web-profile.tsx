@@ -21,7 +21,9 @@ import {
   fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile,
 } from '@/lib/caregiver/api';
 import { CommunicationFields, PermissionFields } from '@/lib/caregiver/permission-fields';
-import { effectivePermission, effectivePermissions, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
+import {
+  effectivePermission, effectivePermissions, guardianClaimNotice, hasCaregiverPermission, inviteBlockedNote, isGrantActive,
+} from '@/lib/caregiver/permissions';
 import {
   HEALTH_FIELDS, healthChanges, healthDefaults, healthProfileSchema, type HealthProfileValues,
   PERSONAL_FIELDS, personalChanges, personalDefaults, personalDetailsSchema, type PersonalDetailsValues,
@@ -505,6 +507,7 @@ export default function PatientProxyWebProfile({
 
   const name = (data ? `${data.firstName ?? ''} ${data.lastName ?? ''}` : dependent.patientName ?? '').trim() || 'Your loved one';
   const firstName = (data?.firstName ?? dependent.patientName ?? '').trim().split(/\s+/)[0] || 'the patient';
+  const guardian = guardianClaimNotice(dependent, firstName);
   const status = canSeeRecords ? (data?.healthStatus ?? dependent.patientHealthStatus ?? null) : null;
   const dob = data?.dateOfBirth ?? dependent.patientDateOfBirth;
   const gender = data?.gender ?? dependent.patientGender;
@@ -602,6 +605,8 @@ export default function PatientProxyWebProfile({
           />
         ) : null}
 
+        {guardian ? <Banner tone={guardian.tone} text={`${guardian.title}. ${guardian.text}`} /> : null}
+
         {/* ── Summary ── */}
         <HeroCard
           name={name}
@@ -648,8 +653,8 @@ export default function PatientProxyWebProfile({
                 ? `An invitation was sent to ${dependent.patientEmail}. ${firstName} can sign in once they choose a password from the link. Until then you manage the account.`
                 : `This account has no sign-in details. You manage it for ${firstName}. When they are ready to manage their own care, invite them to sign in with their own email address.`}
             </Text>
-            {!dependent.canInvite ? (
-              <Text style={styles.note}>Only the caregiver who created this account can invite them to sign in.</Text>
+            {inviteBlockedNote(dependent, firstName) ? (
+              <Text style={styles.note}>{inviteBlockedNote(dependent, firstName)}</Text>
             ) : null}
           </SectionCard>
         ) : null}

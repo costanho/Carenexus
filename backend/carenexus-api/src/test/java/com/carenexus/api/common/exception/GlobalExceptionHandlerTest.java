@@ -95,6 +95,14 @@ public class GlobalExceptionHandlerTest {
                     new ConstraintViolationException("fk", new SQLException("detail"), "appointments_doctor_profile_fkey"));
         }
 
+        @GetMapping("/stale-spring")
+        public void staleSpring() {
+            throw new org.springframework.orm.ObjectOptimisticLockingFailureException("DependentAccess", 7);
+        }
+
+        @GetMapping("/stale-jpa")
+        public void staleJpa() { throw new jakarta.persistence.OptimisticLockException("Row was already updated"); }
+
         @GetMapping("/wrapped")
         public void wrapped() { throw new RuntimeException(new IllegalStateException("internal")); }
 
@@ -193,6 +201,14 @@ public class GlobalExceptionHandlerTest {
         mockMvc.perform(get("/t/plain-not-found"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("Lab result not found"));
+    }
+
+    @Test
+    void optimisticLock_isA409ToReload_neverA500_andLeaksNoEntityDetail() throws Exception {
+        for (String path : new String[]{"/t/stale-spring", "/t/stale-jpa"}) {
+            mockMvc.perform(get(path)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.CONCURRENT_CHANGE_MESSAGE));
+        }
     }
 
     @Test

@@ -13,7 +13,7 @@ import { type CaregiverDependent, useCaregiverDependents } from '@/hooks/use-car
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { usePatientPrescriptions } from '@/hooks/use-prescriptions';
 import { useSectionNav } from '@/hooks/use-section-nav';
-import { effectivePermission, isGrantActive } from '@/lib/caregiver/permissions';
+import { effectivePermission, isGrantActive, isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
 import { normaliseScheduleDate } from '@/lib/medication/dates';
 import type { SectionProps } from '@/lib/nav/sections';
 import { clinicToday } from '@/lib/time/clinic';
@@ -135,7 +135,13 @@ function RemindersBody({ dependents, theme }: { dependents: CaregiverDependent[]
             {several ? (
               <Text style={styles.personName} accessibilityRole="header" {...ariaLevel(2)}>{name}</Text>
             ) : null}
-            {active ? (
+            {active && isGuardianVerificationOutstanding(dependent) ? (
+              <NoAccessView
+                compact
+                message={`Waiting for guardian verification for ${name}.`}
+                sub="Reminders are shared once CareNexus has verified that you are their parent or legal guardian."
+              />
+            ) : active ? (
               <RemindersPanel
                 patientSystemId={dependent.patientSystemId}
                 canManage={effectivePermission(dependent, 'canManageCarePlan')}

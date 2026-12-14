@@ -128,6 +128,14 @@ public interface DependentAccessRepository extends JpaRepository<DependentAccess
     @Query("SELECT d.accessId FROM DependentAccess d WHERE" + EXPIRED_UNPROCESSED + "ORDER BY d.expiresAt, d.accessId")
     List<Integer> findExpiredUnprocessedIds(@Param("now") LocalDateTime now, Pageable page);
 
+    /**
+     * Guardian claims on this patient that are not verified (PENDING_VERIFICATION or REJECTED). The account was created
+     * by a caregiver whose guardian authority an administrator has not accepted, so it may not sign in (V72).
+     */
+    @Query("SELECT d.guardianVerificationStatus FROM DependentAccess d WHERE d.patientSystemId = :patientSystemId"
+            + " AND d.guardianVerificationStatus IN ('PENDING_VERIFICATION', 'REJECTED')")
+    List<String> findOutstandingGuardianClaims(@Param("patientSystemId") String patientSystemId);
+
     /** Row lock for the expiry sweeper (re-checked after locking). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT d FROM DependentAccess d WHERE d.accessId = :accessId")

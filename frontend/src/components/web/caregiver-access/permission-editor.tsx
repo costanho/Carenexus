@@ -89,6 +89,8 @@ function fixedNote(level: AccessLevel, option: DataFlagOption): string {
   return `${option.sub} Not available with View only.`;
 }
 
+const MANAGE_CARE_PLAN_LABEL = DATA_FLAG_OPTIONS.find(o => o.key === 'canManageCarePlan')?.label ?? 'Manage care plan';
+
 function FlagGroup({ title, options, level, flags, onChange, disabled }: {
   title:    string;
   options:  readonly DataFlagOption[];
@@ -102,14 +104,17 @@ function FlagGroup({ title, options, level, flags, onChange, disabled }: {
       <Text style={styles.groupTitle} accessibilityRole="header" {...ariaLevel(4)}>{title}</Text>
       {options.map(option => {
         const fixed = isFlagFixedByLevel(level, option.key);
+        // Managing care plans includes viewing them: the view switch stays on while manage is on.
+        const impliedByManage = !fixed && option.key === 'canViewCarePlans' && flags.canManageCarePlan;
         return (
           <SwitchField
             key={option.key}
             label={option.label}
-            description={fixed ? fixedNote(level, option) : option.sub}
-            value={flags[option.key]}
+            description={fixed ? fixedNote(level, option)
+              : impliedByManage ? `${option.sub} On while "${MANAGE_CARE_PLAN_LABEL}" is on.` : option.sub}
+            value={flags[option.key] || impliedByManage}
             onChange={value => onChange(withDataFlag(flags, option.key, value))}
-            disabled={disabled || fixed}
+            disabled={disabled || fixed || impliedByManage}
           />
         );
       })}

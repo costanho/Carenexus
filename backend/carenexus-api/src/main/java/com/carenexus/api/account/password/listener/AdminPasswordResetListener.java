@@ -64,8 +64,9 @@ public class AdminPasswordResetListener {
 
         boolean invitation = target.getPasswordHash() == null;
         PasswordResetTokenService.IssuedToken issued = tokenService.issue(target, null, event.adminSystemId());
-        tokenService.sendLink(target, issued,
-                invitation ? PasswordResetTokenService.TEMPLATE_INVITE : PasswordResetTokenService.TEMPLATE_RESET);
+        String template = event.templateId() != null ? event.templateId()
+                : invitation ? PasswordResetTokenService.TEMPLATE_INVITE : PasswordResetTokenService.TEMPLATE_RESET;
+        tokenService.sendLink(target, issued, template);
         auditService.logAccountEvent(event.adminSystemId(), ACTION_ADMIN_PASSWORD_RESET, RESOURCE,
                 target.getSystemId(), "SUCCESS");
         log.info("{} link issued for {} at the request of {}", invitation ? "Invitation" : "Password reset",

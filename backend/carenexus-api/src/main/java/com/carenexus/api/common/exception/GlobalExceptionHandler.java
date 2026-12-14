@@ -2,6 +2,7 @@ package com.carenexus.api.common.exception;
 
 import com.carenexus.api.common.dto.ErrorResponse;
 import com.carenexus.api.common.web.RequestCorrelation;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
@@ -10,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -172,6 +174,20 @@ public class GlobalExceptionHandler {
             message = "Conflicting or invalid data";
         }
         return build(HttpStatus.CONFLICT, message, request);
+    }
+
+    /** Shown when a record changed between being read and being written (JPA @Version, for example V72 grants). */
+    static final String CONCURRENT_CHANGE_MESSAGE = "This was changed by someone else at the same time. Reload and try again.";
+
+    /**
+     * Optimistic lock (409 Conflict): the row was changed by another request between this one's read and its write,
+     * for example a patient editing a grant while an administrator decides its guardian claim. Nothing was written;
+     * the client reloads and retries.
+     */
+    @ExceptionHandler({OptimisticLockingFailureException.class, OptimisticLockException.class})
+    public ResponseEntity<ErrorResponse> handleOptimisticLock(RuntimeException ex, HttpServletRequest request) {
+        logClientError(HttpStatus.CONFLICT, request, ex.getClass().getSimpleName());
+        return build(HttpStatus.CONFLICT, CONCURRENT_CHANGE_MESSAGE, request);
     }
 
     // ==================== FRAMEWORK 4xx ====================

@@ -102,6 +102,12 @@ public class AuthService {
     static final String ACCOUNT_REJECTED_MESSAGE =
             "Your clinician registration was not approved. Please contact support.";
     static final String ACCOUNT_INACTIVE_MESSAGE = "Account is inactive";
+    static final String DEPENDANT_PENDING_MESSAGE =
+            "This account was created by a caregiver whose guardian authority CareNexus has not verified yet. "
+            + "You can sign in once it is verified.";
+    static final String DEPENDANT_REJECTED_MESSAGE =
+            "This account was created by a caregiver whose guardian authority CareNexus could not verify. "
+            + "Please contact support to use it.";
 
     static final String REGISTERED_MESSAGE = "Account created successfully. Please log in.";
     static final String REGISTERED_DOCTOR_MESSAGE =
@@ -520,6 +526,21 @@ public class AuthService {
                         new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_REJECTED, ACCOUNT_REJECTED_MESSAGE));
             }
         }
+        if ("PATIENT".equals(user.getRole())) {
+            // V72: a caregiver who created this account may hold its sign-in details. Until an administrator verifies
+            // their guardian authority the account cannot sign in, or the caregiver could read everything as the
+            // patient, or revoke and re-grant themselves without the claim.
+            List<String> claims = dependentAccessRepository.findOutstandingGuardianClaims(user.getSystemId());
+            if (claims.contains(DependentAccess.GUARDIAN_REJECTED)) {
+                throw new LoginDeniedException("Dependant guardian claim rejected",
+                        new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_REJECTED, DEPENDANT_REJECTED_MESSAGE));
+            }
+            if (!claims.isEmpty()) {
+                throw new LoginDeniedException("Dependant guardian claim pending",
+                        new ApiException(HttpStatus.FORBIDDEN, ErrorResponse.ACCOUNT_PENDING_VERIFICATION,
+                                DEPENDANT_PENDING_MESSAGE));
+            }
+        }
         if (!Boolean.TRUE.equals(user.getIsActive())) {
             // Deactivated by an administrator, including a suspended clinician.
             throw new LoginDeniedException("Account inactive", new BadRequestException(ACCOUNT_INACTIVE_MESSAGE));
@@ -660,6 +681,12 @@ public class AuthService {
         if (found.isEmpty() || !Boolean.TRUE.equals(found.get().getIsActive()) || found.get().getClosedAt() != null) {
             revokeAllForUser(systemId);
             throw new RefreshDeniedException("User account is inactive", "TOKEN_REFRESH", systemId);
+        }
+        if ("PATIENT".equals(found.get().getRole())
+                && !dependentAccessRepository.findOutstandingGuardianClaims(systemId).isEmpty()) {
+            // V72: sign-in is blocked while the creating caregiver's guardian claim is not verified.
+            revokeAllForUser(systemId);
+            throw new RefreshDeniedException("Dependant guardian claim not verified", "TOKEN_REFRESH", systemId);
         }
         User user = found.get();
 

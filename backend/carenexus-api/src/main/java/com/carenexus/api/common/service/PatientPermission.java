@@ -19,10 +19,17 @@ import java.util.function.Function;
  * deprecated MESSAGE_CARE_TEAM): the flag is only a request. It takes effect only with the patient's approval
  * stamp (approved_at set AND approved_by_system_id = the patient). The access level is ignored: FULL_ACCESS does
  * not grant them and VIEW_ONLY does not block them.
+ *
+ * Guardian verification (V72): while a caregiver-created dependant's guardian claim is not verified by an
+ * administrator ({@link DependentAccess#isGuardianVerificationOutstanding()}), only {@link #PROFILE} is granted;
+ * every other permission is denied whatever the flags and access level say.
  */
 public enum PatientPermission {
 
-    /** Basic demographics / profile view (name, contact). Any active caregiver grant is enough. */
+    /**
+     * Basic demographics / profile view (name, contact). Any active caregiver grant is enough, including one whose
+     * guardian claim is still waiting for verification.
+     */
     PROFILE("PROFILE", false, access -> Boolean.TRUE),
     /** Edit the patient's profile / emergency contacts. Caregiver needs can_manage_care_plan. */
     MANAGE_PROFILE("PROFILE", true, DependentAccess::getCanManageCarePlan),
@@ -69,6 +76,11 @@ public enum PatientPermission {
     AI_ALERTS("AI_ALERT", false, DependentAccess::getCanViewRecords),
     /** See who is on the patient's care team. Any active caregiver grant is enough. */
     CARE_TEAM("CARE_TEAM", false, access -> Boolean.TRUE),
+    /**
+     * Read the patient's reminders (their text can name medications, follow-ups and lab reviews). Any active caregiver
+     * grant is enough, but unlike {@link #PROFILE} not one whose guardian claim is still waiting for verification.
+     */
+    REMINDERS("REMINDER", false, access -> Boolean.TRUE),
 
     /**
      * Deprecated alias of {@link #MESSAGING} (same rule: can_message_care_team + patient approval).
@@ -130,6 +142,9 @@ public enum PatientPermission {
      */
     public boolean isGrantedBy(DependentAccess access) {
         if (access == null) {
+            return false;
+        }
+        if (this != PROFILE && access.isGuardianVerificationOutstanding()) {
             return false;
         }
         if (isCommunication()) {

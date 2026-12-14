@@ -7,6 +7,7 @@ import {
 import {
   type MonitoredPage, PROXY_SECTIONS, apiIdle, futureDay, navButton, pageOverflow, signedInPage, visit,
 } from './support/smoke';
+import { loginAdmin, verifyGuardianClaim } from './support/accounts';
 import { escapeRe } from './support/ui';
 
 // Caregiver fixes: Add Loved One date fields in the clinic time zone, the Loved One Overview at
@@ -131,8 +132,18 @@ test.describe('fix caregiver', () => {
       const deps = await capi.ok(capi.get<any[]>('/api/caregiver/dependents'), 'dependents');
       const dep = deps.find(d => d.patientEmail === depEmail);
       expect(dep, 'dependent linked on the server').toBeTruthy();
-      expect(dep.patientDateOfBirth, 'date of birth stored as entered').toBe('1950-03-15');
       expect(String(dep.expiresAt ?? '').slice(0, 10), 'access expiry stored as entered').toBe(expiry);
+      // V72: health details stay hidden until an administrator verifies the guardian claim.
+      expect(dep.guardianVerificationStatus).toBe('PENDING_VERIFICATION');
+      expect(dep.patientDateOfBirth, 'date of birth hidden while the claim is pending').toBeNull();
+      const admin = await loginAdmin();
+      try {
+        await verifyGuardianClaim(admin, dep.accessId);
+      } finally {
+        await admin.dispose();
+      }
+      const after = (await capi.ok(capi.get<any[]>('/api/caregiver/dependents'), 'dependents')).find(d => d.patientEmail === depEmail);
+      expect(after.patientDateOfBirth, 'date of birth stored as entered').toBe('1950-03-15');
     } finally {
       await capi.dispose();
     }

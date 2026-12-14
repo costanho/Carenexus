@@ -6,7 +6,9 @@ import {
 } from 'react-native';
 import { apiError } from '@/lib/api/errors';
 import { useIdempotencyKey } from '@/lib/api/idempotency';
-import { ACCESS_LEVEL_OPTIONS, allDataFlags, PERMISSION_OPTIONS, presetDataFlags } from '@/lib/caregiver/access';
+import {
+  ACCESS_LEVEL_OPTIONS, allDataFlags, isLockedByManage, PERMISSION_OPTIONS, presetDataFlags, VIEW_HELD_BY_MANAGE_NOTE,
+} from '@/lib/caregiver/access';
 import { createDependent } from '@/lib/caregiver/api';
 import { CREATE_DEPENDENT_STEPS, createDependentSchema, toCreateDependentBody } from '@/lib/caregiver/schemas';
 import type { AccessLevel, BloodType, CreateDependentBody, DataFlags, Gender } from '@/lib/caregiver/types';
@@ -188,19 +190,25 @@ function MTagInput({ tags, onAdd, onRemove, placeholder, s }: {
   );
 }
 
-function MPermSwitch({ label, value, onChange, s }: {
-  label: string; value: boolean; onChange: (v: boolean) => void; s: (n: number) => number;
+function MPermSwitch({ label, value, onChange, s, disabled = false, note }: {
+  label: string; value: boolean; onChange: (v: boolean) => void; s: (n: number) => number; disabled?: boolean;
+  note?: string;
 }) {
   return (
     <TouchableOpacity
       style={[styles.permRow, { paddingVertical: s(11), borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: BORDER }]}
       activeOpacity={0.7}
       onPress={() => onChange(!value)}
+      disabled={disabled}
       accessibilityRole="switch"
       accessibilityLabel={label}
-      accessibilityState={{ checked: value }}
+      accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={note}
     >
-      <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+        {note ? <Text style={[styles.cardSub, { fontSize: s(11) }]}>{note}</Text> : null}
+      </View>
       <View style={[styles.toggle, { width: s(40), height: s(22), borderRadius: s(11) }, value && styles.toggleOn]}>
         <View style={[styles.toggleThumb, { width: s(18), height: s(18), borderRadius: s(9) }, value && styles.toggleThumbOn]} />
       </View>
@@ -457,6 +465,11 @@ export default function PatientProxyMobileAddDependent({
           <Text style={[styles.cardSub, { fontSize: s(13), textAlign: 'center', lineHeight: s(20) }]}>
             {created.firstName} {created.lastName} has been added as a linked patient under your care.
           </Text>
+          <Text style={[styles.cardSub, { fontSize: s(12), textAlign: 'center', lineHeight: s(18) }]}>
+            Next, CareNexus checks that you are {created.firstName}&apos;s parent or legal guardian. Until then you see
+            only the profile, and {created.firstName} cannot sign in yet. The rest of the access you chose starts once
+            you are verified, and we will notify you.
+          </Text>
 
           {created.email && created.password ? (
             <View style={[styles.credentialsBox, { borderRadius: s(12), padding: s(16), gap: s(10) }]}>
@@ -480,12 +493,14 @@ export default function PatientProxyMobileAddDependent({
                 </TouchableOpacity>
               </View>
               <Text style={[styles.cardSub, { fontSize: s(11) }]}>
-                Share the temporary password with {created.firstName} in person. This screen shows it only once.
+                Share the temporary password with {created.firstName} in person. This screen shows it only once. These
+                details work once you are verified as {created.firstName}&apos;s guardian.
               </Text>
             </View>
           ) : (
             <Text style={[styles.cardSub, { fontSize: s(13) }]}>
-              You manage this account for now. Open the loved one’s profile to invite them to sign in.
+              You manage this account for now. Once you are verified as their guardian, open the loved one’s profile
+              to invite them to sign in.
             </Text>
           )}
 
@@ -675,10 +690,15 @@ export default function PatientProxyMobileAddDependent({
             {access.access_level === 'CUSTOM' && (
               <View style={[styles.permBox, { borderRadius: s(12), padding: s(14) }]}>
                 <Text style={[styles.cardTitle, { fontSize: s(13), marginBottom: s(10) }]} accessibilityRole="header">Individual Permissions</Text>
-                {PERMISSION_OPTIONS.map(permission => (
-                  <MPermSwitch key={permission.flag} label={permission.label} value={access[permission.flag]}
-                    onChange={value => setA(permission.flag, value)} s={s} />
-                ))}
+                {PERMISSION_OPTIONS.map(permission => {
+                  // Managing care plans includes viewing them: view stays on while manage is on.
+                  const held = isLockedByManage(access.access_level, permission.flag, access);
+                  return (
+                    <MPermSwitch key={permission.flag} label={permission.label} value={access[permission.flag] || held}
+                      disabled={held} note={held ? VIEW_HELD_BY_MANAGE_NOTE : undefined}
+                      onChange={value => setA(permission.flag, value)} s={s} />
+                  );
+                })}
               </View>
             )}
 

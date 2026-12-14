@@ -193,6 +193,8 @@ public abstract class CommittedIntegrationTest extends BaseIntegrationTest {
         Integer existingId = access.getAccessId();
         DependentAccess baseline = DependentAccess.builder()
                 .accessId(existingId)
+                // The row's current version (V72 optimistic lock): the baseline replaces exactly what is stored.
+                .version(access.getVersion())
                 .patientSystemId(forPatient.getSystemId())
                 .caregiverSystemId(forCaregiver.getSystemId())
                 .authorizedBySystemId(forPatient.getSystemId())

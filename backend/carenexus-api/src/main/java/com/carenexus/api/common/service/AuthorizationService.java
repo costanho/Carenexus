@@ -394,6 +394,7 @@ public class AuthorizationService {
             case MANAGE_DOCUMENTS -> "managing documents";
             case AI_ALERTS -> "viewing health alerts";
             case CARE_TEAM -> "viewing the care team";
+            case REMINDERS -> "viewing reminders";
             case MESSAGING, MESSAGE_CARE_TEAM -> "messaging the care team";
             case JOIN_CALLS -> "joining video calls";
         };

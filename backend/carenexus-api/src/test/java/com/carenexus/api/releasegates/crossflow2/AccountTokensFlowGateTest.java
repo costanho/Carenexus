@@ -136,7 +136,9 @@ class AccountTokensFlowGateTest extends CommittedIntegrationTest {
 
         List<StoredEmail> mails = mailsTo(PasswordResetTokenService.TEMPLATE_RESET, patient.getEmail());
         assertEquals(1, mails.size(), mails.toString());
-        assertEquals(1, count(jdbc, "SELECT COUNT(*) FROM outbound_messages"), "nothing else was queued");
+        // The administrator's "guardian claim to verify" notice (V72) may fan out to them; nothing else was queued
+        assertEquals(1, count(jdbc, "SELECT COUNT(*) FROM outbound_messages WHERE recipient_system_id IS DISTINCT FROM ?",
+                admin.getSystemId()), "nothing else was queued");
         StoredEmail mail = mails.get(0);
         assertEquals(patient.getSystemId(), mail.recipientSystemId());
         assertTrue(mail.body().lines().anyMatch(("http://localhost:8081/auth/reset-password?token=" + mail.token())::equals),
@@ -176,11 +178,19 @@ class AccountTokensFlowGateTest extends CommittedIntegrationTest {
                 "a managed dependent has no sign-in yet");
 
         String email = "rudo.moyo@example.com";
+        // V72: no invitation while the caregiver's guardian claim waits for an administrator
+        assertEquals(409, doPost("/api/caregiver/dependents/" + accessId + "/invite", caregiver,
+                Map.of("email", email)).getResponse().getStatus());
+        ok(doPost("/api/admin/guardian-claims/" + accessId + "/verify", admin, null), 200);
         ok(doPost("/api/caregiver/dependents/" + accessId + "/invite", caregiver, Map.of("email", email)), 200);
 
         List<StoredEmail> invites = mailsTo(PasswordResetTokenService.TEMPLATE_INVITE, email);
         assertEquals(1, invites.size(), invites.toString());
-        assertEquals(1, count(jdbc, "SELECT COUNT(*) FROM outbound_messages"), "nothing else was queued");
+        // The guardian-claim notices (V72) fan out to the administrator (claim to verify) and the caregiver
+        // (verified); nothing else was queued
+        assertEquals(1, count(jdbc, "SELECT COUNT(*) FROM outbound_messages WHERE recipient_system_id IS DISTINCT FROM ? "
+                + "AND recipient_system_id IS DISTINCT FROM ?", admin.getSystemId(), caregiver.getSystemId()),
+                "nothing else was queued");
         assertTrue(PasswordTestSupport.emails(jdbc, PasswordResetTokenService.TEMPLATE_RESET).isEmpty());
         StoredEmail invite = invites.get(0);
         assertEquals(dependentId, invite.recipientSystemId());

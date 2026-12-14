@@ -317,7 +317,8 @@ public class UserAdminService {
     /**
      * Send the account a link to set a new password by publishing {@link AdminPasswordResetRequestedEvent}; the
      * account module issues the link, sends the email and writes the audit row in this transaction. Never sets or
-     * returns a password, never ends sessions.
+     * returns a password, never ends sessions. An account without a password gets the support set-up template
+     * ({@link AdminPasswordResetRequestedEvent#TEMPLATE_SUPPORT_INVITE}), any other the reset template.
      *
      * @throws ConflictException "This account is closed" / "This account has no email address"
      */
@@ -331,7 +332,9 @@ public class UserAdminService {
         if (user.getEmail() == null || user.getEmail().isBlank()) {
             throw new ConflictException("This account has no email address");
         }
-        eventPublisher.publishEvent(new AdminPasswordResetRequestedEvent(systemId, adminSystemId));
+        // No password yet: the support wording, never the caregiver invitation's "ask the person who invited you"
+        String template = user.getPasswordHash() == null ? AdminPasswordResetRequestedEvent.TEMPLATE_SUPPORT_INVITE : null;
+        eventPublisher.publishEvent(new AdminPasswordResetRequestedEvent(systemId, adminSystemId, template));
         return AdminUserActionResponse.of(detail(user), MSG_RESET_SENT);
     }
 

@@ -145,13 +145,18 @@ class CaregiverCoreReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(caregiver.getSystemId(), body.path("authorizedBySystemId").asText());
         assertEquals("ACTIVE", body.path("accessStatus").asText());
         assertTrue(body.path("managed").asBoolean(), body.toString());
-        assertTrue(body.path("canInvite").asBoolean(), body.toString());
+        // V72: no invitation until an administrator verifies the guardian claim
+        assertFalse(body.path("canInvite").asBoolean(), body.toString());
         assertFalse(body.path("guardianAttestedAt").isNull(), body.toString());
         assertTrue(body.path("patientEmail").isNull());
         assertEquals("Rudo Moyo", body.path("patientName").asText());
         assertEquals("FEMALE", body.path("patientGender").asText());
-        assertEquals("O+", body.path("patientBloodType").asText());
-        assertEquals("STABLE", body.path("patientHealthStatus").asText());
+        // V72: the guardian claim waits for an administrator; until then only the basic profile is shared
+        assertEquals("PENDING_VERIFICATION", body.path("guardianVerificationStatus").asText());
+        assertTrue(body.path("patientBloodType").isNull(), body.toString());
+        assertTrue(body.path("patientHealthStatus").isNull(), body.toString());
+        assertEquals("O+", jdbc.queryForObject("SELECT blood_type FROM patients WHERE system_id = 'PAT-00003'",
+                String.class));
 
         Map<String, Object> user = jdbc.queryForMap(
                 "SELECT email, password_hash, role, is_active FROM users WHERE system_id = 'PAT-00003'");
@@ -169,7 +174,9 @@ class CaregiverCoreReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE action = 'CREATE' "
                 + "AND resource_type = 'DEPENDENT_ACCESS' AND patient_system_id = 'PAT-00003'", Integer.class));
 
-        // Invited (email stored) but no password yet: sign-in is refused like any wrong password.
+        // Invited (email stored) but no password yet: sign-in is refused like any wrong password. The invitation
+        // needs the guardian claim verified first (V72).
+        verifyClaim(body.path("accessId").asInt());
         MvcResult invite = doPost(DEPENDENTS + "/" + body.path("accessId").asInt() + "/invite", caregiver,
                 Map.of("email", "  Rudo.Moyo@Example.com "));
         assertEquals(200, invite.getResponse().getStatus(), invite.getResponse().getContentAsString());
@@ -469,12 +476,27 @@ class CaregiverCoreReleaseGateTest extends CommittedIntegrationTest {
 
     // ==================== INVITE ====================
 
+    /** An administrator verifies the caregiver's guardian claim on a dependant they created (V72). */
+    private void verifyClaim(int accessId) throws Exception {
+        MvcResult verified = doPost("/api/admin/guardian-claims/" + accessId + "/verify", admin, null);
+        assertEquals(200, verified.getResponse().getStatus(), verified.getResponse().getContentAsString());
+    }
+
     @Test
     void invite_storesTheEmail_publishesTheResetRequest_andEnforcesItsRules() throws Exception {
         JsonNode managed = created(doPost(DEPENDENTS, caregiver, managedBody()));
         int accessId = managed.path("accessId").asInt();
         String dependentId = managed.path("patientSystemId").asText();
         String url = DEPENDENTS + "/" + accessId + "/invite";
+
+        // V72: while the guardian claim waits for an administrator there is no invitation (the set-password link
+        // would hand the caregiver the dependant's sign-in before the claim is checked).
+        assertFalse(managed.path("canInvite").asBoolean());
+        MvcResult pending = doPost(url, caregiver, Map.of("email", "rudo@example.com"));
+        assertEquals(409, pending.getResponse().getStatus());
+        assertEquals("You can invite them to sign in once CareNexus has verified that you are their parent or legal "
+                + "guardian.", message(pending));
+        verifyClaim(accessId);
 
         MvcResult invalid = doPost(url, caregiver, Map.of("email", "nope"));
         assertEquals(400, invalid.getResponse().getStatus());

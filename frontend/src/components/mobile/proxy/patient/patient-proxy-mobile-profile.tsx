@@ -17,11 +17,13 @@ import { MobileMessageCareTeamButton } from '../../messages/messaging-actions';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useResource } from '@/hooks/use-resource';
 import {
-  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, keepableDataFlags, lockedBy, narrowingDraftOf, narrowingExpiryError,
-  narrowingLevels, PERMISSION_OPTIONS, planNarrowing,
+  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, isLockedByManage, keepableDataFlags, lockedBy, narrowingDraftOf, narrowingExpiryError,
+  narrowingLevels, PERMISSION_OPTIONS, planNarrowing, VIEW_HELD_BY_MANAGE_NOTE,
 } from '@/lib/caregiver/access';
 import { fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
-import { effectivePermission, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
+import {
+  effectivePermission, guardianClaimNotice, hasCaregiverPermission, inviteBlockedNote, isGrantActive,
+} from '@/lib/caregiver/permissions';
 import {
   healthChanges, healthDefaults, healthProfileSchema, personalChanges, personalDefaults, personalDetailsSchema,
 } from '@/lib/caregiver/profile';
@@ -210,8 +212,8 @@ function MTagInput({ tags, onAdd, onRemove, placeholder, label }: {
   );
 }
 
-function MPermSwitch({ label, value, onChange, disabled = false }: {
-  label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean;
+function MPermSwitch({ label, value, onChange, disabled = false, note }: {
+  label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean; note?: string;
 }) {
   const { s } = useScale();
   return (
@@ -223,8 +225,12 @@ function MPermSwitch({ label, value, onChange, disabled = false }: {
       accessibilityRole="switch"
       accessibilityLabel={label}
       accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={note}
     >
-      <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+        {note ? <Text style={[styles.noneText, { fontSize: s(11) }]}>{note}</Text> : null}
+      </View>
       <View style={[styles.toggle, { width: s(38), height: s(21), borderRadius: s(11) }, value && styles.toggleOn]}>
         <View style={[styles.toggleThumb, { width: s(17), height: s(17), borderRadius: s(9) }, value && styles.toggleThumbOn]} />
       </View>
@@ -272,6 +278,25 @@ function ErrorBanner({ message }: { message: string }) {
     >
       <Ionicons name="alert-circle-outline" size={s(14)} color={RED} importantForAccessibility="no" />
       <Text style={[styles.errBannerText, { fontSize: s(12) }]}>{message}</Text>
+    </View>
+  );
+}
+
+/** V72: the caregiver's guardian claim is waiting for an administrator, or was rejected. */
+function GuardianBanner({ tone, title, text }: { tone: 'warning' | 'danger'; title: string; text: string }) {
+  const { s } = useScale();
+  const color = tone === 'danger' ? RED : ORANGE;
+  return (
+    <View
+      style={[styles.guardianBanner, tone === 'danger' ? styles.guardianDanger : styles.guardianWarning,
+        { borderRadius: s(10), padding: s(12), gap: s(7), marginBottom: s(12) }]}
+      accessibilityRole="summary"
+    >
+      <Ionicons name="shield-half-outline" size={s(16)} color={color} importantForAccessibility="no" />
+      <View style={{ flex: 1, gap: s(3) }}>
+        <Text style={[styles.guardianTitle, { fontSize: s(13), color }]}>{title}</Text>
+        <Text style={[styles.guardianText, { fontSize: s(12) }]}>{text}</Text>
+      </View>
     </View>
   );
 }
@@ -479,6 +504,7 @@ export default function PatientProxyMobileProfile({
 
   const name       = patient ? `${patient.firstName} ${patient.lastName}`.trim() : dependent.patientName ?? 'Unknown Patient';
   const firstName  = (patient?.firstName ?? dependent.patientName?.split(' ')[0] ?? '').trim() || 'the patient';
+  const guardian   = guardianClaimNotice(dependent, firstName);
   const dob        = patient ? patient.dateOfBirth : dependent.patientDateOfBirth;
   const gender     = patient ? patient.gender : dependent.patientGender;
   const email      = patient?.email ?? dependent.patientEmail;
@@ -545,6 +571,7 @@ export default function PatientProxyMobileProfile({
           </TouchableOpacity>
         </View>
       ) : null}
+      {guardian ? <GuardianBanner {...guardian} /> : null}
       {saveError ? <ErrorBanner message={saveError} /> : null}
       {saveStatus ? <Text accessibilityLiveRegion="polite" style={styles.saveStatus}>{saveStatus}</Text> : null}
 
@@ -715,6 +742,12 @@ export default function PatientProxyMobileProfile({
         </Card>
       )}
 
+      {inviteBlockedNote(dependent, firstName) ? (
+        <Card title="Signing in">
+          <Text style={[styles.noneText, { fontSize: s(12) }]}>{inviteBlockedNote(dependent, firstName)}</Text>
+        </Card>
+      ) : null}
+
       {/* ── Proxy Access ── */}
       <Card title="Your Access" onEdit={accessActive && !editingAccess ? startEditingAccess : undefined}>
         {editingAccess ? (
@@ -754,11 +787,16 @@ export default function PatientProxyMobileProfile({
             <View style={[styles.permBox, { borderRadius: s(12), padding: s(12) }]}>
               <Text style={[styles.permBoxTitle, { fontSize: s(13) }]} accessibilityRole="header">Permissions</Text>
               {PERMISSION_OPTIONS.map(option => {
-                const lock = lockedBy(accessDraft.level, option.flag);
+                const lock = lockedBy(accessDraft.level, option.flag, accessDraft.flags);
+                const heldByManage = isLockedByManage(accessDraft.level, option.flag, accessDraft.flags);
                 return (
                   <MPermSwitch
                     key={option.flag}
                     label={option.label}
+                    note={heldByManage ? VIEW_HELD_BY_MANAGE_NOTE
+                      : lock === 'on' ? 'Included in Full access.'
+                        : lock === 'off' ? 'Not available with View only.'
+                          : !keepableFlags[option.flag] ? 'Only the patient can give you this.' : undefined}
                     value={lock ? lock === 'on' : accessDraft.flags[option.flag] && keepableFlags[option.flag]}
                     disabled={!!lock || !keepableFlags[option.flag]}
                     onChange={value => setAccessDraft(previous => ({
@@ -882,6 +920,11 @@ const styles = StyleSheet.create({
   saveStatus:    { color: GREEN, marginBottom: 12 },
   errBanner:     { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FECACA' },
   errBannerText: { color: RED, flex: 1 },
+  guardianBanner:  { flexDirection: 'row', alignItems: 'flex-start', borderWidth: 1 },
+  guardianWarning: { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' },
+  guardianDanger:  { backgroundColor: '#FEE2E2', borderColor: '#FECACA' },
+  guardianTitle:   { fontWeight: '700' },
+  guardianText:    { color: '#374151', lineHeight: 17 },
 
   card:       { backgroundColor: WHITE, borderWidth: 1, borderColor: BORDER },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
