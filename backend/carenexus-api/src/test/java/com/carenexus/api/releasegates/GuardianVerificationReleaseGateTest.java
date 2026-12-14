@@ -234,19 +234,40 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
     }
 
     @Test
-    void aRevokedPendingClaim_leavesTheQueue_andCannotBeDecided() throws Exception {
-        JsonNode created = createDependant("Kuda");
+    void aClaimWhoseGrantEnded_staysInTheQueue_andVerifyingItUnlocksTheDependant_withoutRestoringTheGrant()
+            throws Exception {
+        // The caregiver's grant ends before a decision (account closed, revoked or expired). The dependant's own
+        // sign-in is still locked by the open claim, so the claim stays decidable: otherwise nothing could unlock it.
+        JsonNode created = createDependantWithSignIn("Kuda", "kuda.moyo@example.com");
         int accessId = created.path("accessId").asInt();
-        assertEquals(1, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
-
+        String dependant = created.path("patientSystemId").asText();
         jdbc.update("UPDATE dependent_access SET is_active = FALSE, revoked_at = now() WHERE access_id = ?", accessId);
-        assertEquals(0, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt(),
-                "nothing left to decide");
+
+        assertEquals("ACCOUNT_PENDING_VERIFICATION", json(login("kuda.moyo@example.com")).path("code").asText());
+        assertEquals(1, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt(),
+                "an ended claim is still waiting for a decision");
         JsonNode claim = json(doGet(CLAIMS + "/" + accessId, admin));
         assertEquals("PENDING_VERIFICATION", claim.path("status").asText());
         assertFalse(claim.path("grantActive").asBoolean());
-        assertEquals(409, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
-        assertEquals(1, json(doGet(CLAIMS, admin)).path("totalElements").asInt(), "still listed under all claims");
+
+        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
+        MvcResult allowed = login("kuda.moyo@example.com");
+        assertEquals(200, status(allowed), allowed.getResponse().getContentAsString());
+        assertEquals(Boolean.FALSE, jdbc.queryForObject(
+                "SELECT is_active FROM dependent_access WHERE access_id = ?", Boolean.class, accessId), "still revoked");
+        assertEquals(403, status(doGet(records(dependant), caregiver)));
+        assertEquals(0, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+    }
+
+    @Test
+    void aClaimWhoseGrantExpired_canBeRejected_andTheDependantStaysLocked() throws Exception {
+        JsonNode created = createDependantWithSignIn("Chipo", "chipo.moyo@example.com");
+        int accessId = created.path("accessId").asInt();
+        jdbc.update("UPDATE dependent_access SET expires_at = now() - interval '1 day' WHERE access_id = ?", accessId);
+
+        assertEquals(1, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/reject", admin, Map.of("reason", "No proof"))));
+        assertEquals("ACCOUNT_REJECTED", json(login("chipo.moyo@example.com")).path("code").asText());
     }
 
     @Test

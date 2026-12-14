@@ -50,7 +50,7 @@ export function guardianClaimState(claim: Pick<AdminGuardianClaim, 'status' | 'd
   if (claim.status === 'PENDING_VERIFICATION') {
     return claim.grantActive
       ? { label: 'Waiting for verification', tone: 'warning' }
-      : { label: 'Access ended before a decision', tone: 'neutral' };
+      : { label: 'Waiting (access ended)', tone: 'warning' };
   }
   if (claim.status === 'REJECTED') return { label: 'Rejected, access ended', tone: 'danger' };
   if (!claim.decidedBySystemId && claim.decidedAt) return { label: 'Verified (existing dependant)', tone: 'success' };
@@ -106,10 +106,19 @@ export async function rejectGuardianClaim(accessId: number, reason: string): Pro
   return data;
 }
 
-/** True while the claim still needs a decision: pending, and the caregiver's access has not ended meanwhile. */
-export function isClaimDecidable(claim: Pick<AdminGuardianClaim, 'status' | 'grantActive'>): boolean {
-  return claim.status === 'PENDING_VERIFICATION' && claim.grantActive;
+/**
+ * True while the claim needs a decision: every pending claim, also one whose grant ended meanwhile. The dependant's
+ * own sign-in stays locked while a claim is open, so an ended claim is decided to unlock (verify) or keep it locked
+ * (reject); verifying does not bring the caregiver's access back.
+ */
+export function isClaimDecidable(claim: Pick<AdminGuardianClaim, 'status'>): boolean {
+  return claim.status === 'PENDING_VERIFICATION';
 }
+
+/** Shown on a pending claim whose grant ended before a decision. */
+export const ENDED_CLAIM_NOTE =
+  'The caregiver\'s access ended before a decision. The dependant\'s own account stays locked until you decide: '
+  + 'verifying unlocks it without giving the caregiver access again; rejecting keeps it locked.';
 
 /** Number of claims waiting for verification (for the admin home overview). */
 export async function countPendingGuardianClaims(): Promise<number> {

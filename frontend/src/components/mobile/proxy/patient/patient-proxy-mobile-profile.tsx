@@ -21,7 +21,9 @@ import {
   narrowingLevels, PERMISSION_OPTIONS, planNarrowing,
 } from '@/lib/caregiver/access';
 import { fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
-import { effectivePermission, guardianClaimNotice, hasCaregiverPermission, isGrantActive } from '@/lib/caregiver/permissions';
+import {
+  effectivePermission, guardianClaimNotice, hasCaregiverPermission, inviteBlockedNote, isGrantActive,
+} from '@/lib/caregiver/permissions';
 import {
   healthChanges, healthDefaults, healthProfileSchema, personalChanges, personalDefaults, personalDetailsSchema,
 } from '@/lib/caregiver/profile';
@@ -735,6 +737,12 @@ export default function PatientProxyMobileProfile({
           )}
         </Card>
       )}
+
+      {inviteBlockedNote(dependent, firstName) ? (
+        <Card title="Signing in">
+          <Text style={[styles.noneText, { fontSize: s(12) }]}>{inviteBlockedNote(dependent, firstName)}</Text>
+        </Card>
+      ) : null}
 
       {/* ── Proxy Access ── */}
       <Card title="Your Access" onEdit={accessActive && !editingAccess ? startEditingAccess : undefined}>

@@ -103,6 +103,29 @@ class AccountDeactivationEffectsServiceTest {
     }
 
     @Test
+    void aGrantChangedConcurrently_isRevokedOnTheNextAttempt_andOnlyAPersistentConflictFails() {
+        when(grantRepository.findUnrevokedAsPatientAfter(eq("PAT-00001"), eq(0), any()))
+                .thenReturn(List.of(30, 31));
+        // 30: one stale write (V72 @Version), then the fresh read succeeds. 31: stale every time.
+        doThrow(new org.springframework.orm.ObjectOptimisticLockingFailureException("DependentAccess", 30))
+                .doNothing()
+                .when(caregiverService).revokeCaregiverAccessAsPatient("PAT-00001", true, 30);
+        doThrow(new jakarta.persistence.OptimisticLockException("stale"))
+                .when(caregiverService).revokeCaregiverAccessAsPatient("PAT-00001", true, 31);
+        when(appointmentRepository.findActiveAsPatientAfter(anyString(), anyList(), any(), anyInt(), any()))
+                .thenReturn(List.of());
+
+        DeactivationEffects effects = service.run(
+                new UserDeactivatedEvent("PAT-00001", "PATIENT", "PAT-00001", "CLOSURE"));
+
+        verify(caregiverService, times(2)).revokeCaregiverAccessAsPatient("PAT-00001", true, 30);
+        verify(caregiverService, times(AccountDeactivationEffectsService.GRANT_REVOKE_ATTEMPTS))
+                .revokeCaregiverAccessAsPatient("PAT-00001", true, 31);
+        assertEquals(1, effects.grantsRevoked());
+        assertEquals(1, effects.failures(DeactivationStep.GRANTS));
+    }
+
+    @Test
     void aCheckedExceptionThrownSneakilyByOneGrant_isOneFailedUnit_andTheOtherGrantsAreStillRevoked() {
         when(grantRepository.findUnrevokedAsPatientAfter(eq("PAT-00001"), eq(0), any()))
                 .thenReturn(List.of(20, 21));

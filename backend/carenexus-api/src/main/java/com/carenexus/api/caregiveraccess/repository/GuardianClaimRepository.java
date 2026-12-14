@@ -29,8 +29,11 @@ public interface GuardianClaimRepository extends Repository<DependentAccess, Int
             countQuery = COUNT + "WHERE d.guardianVerificationStatus = :status")
     Page<Object[]> findByStatus(@Param("status") String status, Pageable pageable);
 
-    /** The queue: pending claims whose grant is still in force (a revoked grant leaves nothing to decide). */
-    String WAITING = "WHERE d.guardianVerificationStatus = 'PENDING_VERIFICATION' AND d.isActive = true AND d.revokedAt IS NULL";
+    /**
+     * The queue: every pending claim, also one whose grant ended before a decision. The dependant's own sign-in stays
+     * locked while a claim is open (AuthService), so an ended claim still needs an administrator to decide it.
+     */
+    String WAITING = "WHERE d.guardianVerificationStatus = 'PENDING_VERIFICATION'";
 
     @Query(value = SELECT + WAITING + ORDER, countQuery = COUNT + WAITING)
     Page<Object[]> findWaiting(Pageable pageable);

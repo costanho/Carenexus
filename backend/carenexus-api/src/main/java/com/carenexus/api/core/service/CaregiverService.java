@@ -589,7 +589,6 @@ public class CaregiverService {
             "You can invite them to sign in once CareNexus has verified that you are their parent or legal guardian.";
     static final String GUARDIAN_VERIFIED_MESSAGE =
             "This guardian claim was already verified. Revoke the access to remove it.";
-    static final String GUARDIAN_REVOKED_MESSAGE = "This access has been revoked";
 
     /**
      * An administrator verifies the guardian authority of a caregiver who created a dependant: PENDING_VERIFICATION
@@ -614,9 +613,9 @@ public class CaregiverService {
         if (DependentAccess.GUARDIAN_REJECTED.equals(status)) {
             throw new ConflictException(GUARDIAN_REJECTED_MESSAGE);
         }
-        if (!Boolean.TRUE.equals(access.getIsActive()) || access.getRevokedAt() != null) {
-            throw new ConflictException(GUARDIAN_REVOKED_MESSAGE);
-        }
+        // A claim whose grant ended (revoked or expired) before a decision can still be verified: the dependant's
+        // own sign-in stays locked while the claim is open, so this is how an administrator unlocks it. The grant
+        // itself is not brought back.
         DependentAccess before = copyOf(access);
         access.setGuardianVerificationStatus(DependentAccess.GUARDIAN_VERIFIED);
         access.setGuardianDecidedAt(Instant.now(clockOrDefault()));

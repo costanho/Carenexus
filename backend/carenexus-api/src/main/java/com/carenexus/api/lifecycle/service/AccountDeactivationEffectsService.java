@@ -10,7 +10,9 @@ import com.carenexus.api.lifecycle.repository.LifecycleAccountRepository;
 import com.carenexus.api.lifecycle.repository.LifecycleAppointmentRepository;
 import com.carenexus.api.lifecycle.repository.LifecycleAuditRepository;
 import com.carenexus.api.lifecycle.repository.LifecycleGrantRepository;
+import jakarta.persistence.OptimisticLockException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -216,8 +218,7 @@ public class AccountDeactivationEffectsService {
             }
             for (Integer accessId : page) {
                 try {
-                    unitTx.executeWithoutResult(status ->
-                            caregiverService.revokeCaregiverAccessAsPatient(caller, true, accessId));
+                    revokeWithRetry(caller, accessId);
                     effects.grantRevoked();
                 } catch (Exception failure) {
                     unitFailed(effects, DeactivationStep.GRANTS, systemId, accessId, failure);
@@ -227,6 +228,27 @@ public class AccountDeactivationEffectsService {
                 return;
             }
             afterId = page.get(page.size() - 1);
+        }
+    }
+
+    /** Attempts at one grant revoke when a concurrent change bumped the row version (V72 optimistic lock). */
+    static final int GRANT_REVOKE_ATTEMPTS = 3;
+
+    /**
+     * Revokes one grant in its own transaction. A concurrent edit of the grant (the patient, the caregiver, an
+     * administrator's guardian decision or the expiry sweeper) makes the write stale. The revoke is idempotent and
+     * each attempt reads the row afresh, so it is simply tried again: a closed account's grant must not stay active.
+     */
+    private void revokeWithRetry(String caller, Integer accessId) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                unitTx.executeWithoutResult(status -> caregiverService.revokeCaregiverAccessAsPatient(caller, true, accessId));
+                return;
+            } catch (OptimisticLockingFailureException | OptimisticLockException conflict) {
+                if (attempt >= GRANT_REVOKE_ATTEMPTS) {
+                    throw conflict;
+                }
+            }
         }
     }
 

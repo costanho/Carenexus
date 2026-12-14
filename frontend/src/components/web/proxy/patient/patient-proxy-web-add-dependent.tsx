@@ -391,7 +391,8 @@ function CreatedView({ created, copy, onDone }: {
         <Banner
           tone="warning"
           text={`Next, CareNexus checks that you are ${firstName}'s parent or legal guardian. Until then you see only `
-            + `${firstName}'s profile. The rest of the access you chose starts once you are verified, and we will notify you.`}
+            + `${firstName}'s profile, and ${firstName} cannot sign in with their own details yet. The rest of the `
+            + 'access you chose starts once you are verified, and we will notify you.'}
         />
       ) : null}
 
@@ -400,6 +401,11 @@ function CreatedView({ created, copy, onDone }: {
           <Text style={styles.credentialsTitle} accessibilityRole="header" {...ariaLevel(3)}>
             {`Sign-in details for ${firstName}`}
           </Text>
+          {dependent.guardianVerificationStatus === 'PENDING_VERIFICATION' ? (
+            <Text style={styles.resultNote}>
+              {`These work once CareNexus has verified that you are ${firstName}'s parent or legal guardian. Until then ${firstName} cannot sign in.`}
+            </Text>
+          ) : null}
           <View style={styles.credentialRow}>
             <Text style={styles.credentialLabel}>Email</Text>
             <Text style={styles.credentialValue}>{dependent.patientEmail}</Text>
@@ -431,7 +437,9 @@ function CreatedView({ created, copy, onDone }: {
       ) : (
         <Banner
           tone="info"
-          text={`You manage this account. ${firstName} cannot sign in yet. When they are ready, open their profile and choose Invite to sign in.`}
+          text={dependent.guardianVerificationStatus === 'PENDING_VERIFICATION'
+            ? `You manage this account. ${firstName} cannot sign in yet. Once you are verified as their guardian and they are ready, open their profile and choose Invite to sign in.`
+            : `You manage this account. ${firstName} cannot sign in yet. When they are ready, open their profile and choose Invite to sign in.`}
         />
       )}
 

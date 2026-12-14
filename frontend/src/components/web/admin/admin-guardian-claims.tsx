@@ -10,7 +10,7 @@ import { useAction } from '@/hooks/use-action';
 import { useAdminGuardianClaim, useAdminGuardianClaims } from '@/hooks/use-admin-guardian-claims';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import {
-  claimCaregiverName, claimPatientName, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL,
+  claimCaregiverName, claimPatientName, ENDED_CLAIM_NOTE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL,
   GUARDIAN_CLAIM_STATUSES, guardianClaimState, isClaimDecidable, isGuardianClaimStatus, rejectGuardianClaim, rejectGuardianClaimSchema,
   verifyGuardianClaim, type AdminGuardianClaim, type GuardianClaimStatus, type RejectGuardianClaimValues,
 } from '@/lib/admin/guardian-claims';
@@ -117,8 +117,11 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
     if (!claim) return;
     const confirmed = await confirmAction(
       `Verify ${claimCaregiverName(claim)} as guardian of ${claimPatientName(claim)}?`,
-      'The caregiver gets the access they chose when they added the dependant: records and the other permissions, '
-        + 'not just the profile. Verify only after checking their proof of guardianship.',
+      claim.grantActive
+        ? 'The caregiver gets the access they chose when they added the dependant: records and the other permissions, '
+          + 'not just the profile. Verify only after checking their proof of guardianship.'
+        : 'The caregiver\'s access already ended and stays ended. Verifying unlocks the dependant\'s own account. '
+          + 'Verify only after checking their proof of guardianship.',
       'Verify guardian',
     );
     if (!confirmed) return;
@@ -207,6 +210,7 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
           <View style={styles.decision}>
             <Text style={styles.decisionTitle} accessibilityRole="header" {...ariaLevel(3)}>Decision</Text>
             <Banner tone="warning" text={GUARDIAN_CLAIM_STATEMENT} />
+            {!claim.grantActive ? <Banner tone="info" text={ENDED_CLAIM_NOTE} /> : null}
             {rejecting ? (
               <View style={styles.form}>
                 <FormError message={formError} />

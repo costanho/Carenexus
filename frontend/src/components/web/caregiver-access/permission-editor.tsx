@@ -102,14 +102,17 @@ function FlagGroup({ title, options, level, flags, onChange, disabled }: {
       <Text style={styles.groupTitle} accessibilityRole="header" {...ariaLevel(4)}>{title}</Text>
       {options.map(option => {
         const fixed = isFlagFixedByLevel(level, option.key);
+        // Managing care plans includes viewing them: the view switch stays on while manage is on.
+        const impliedByManage = !fixed && option.key === 'canViewCarePlans' && flags.canManageCarePlan;
         return (
           <SwitchField
             key={option.key}
             label={option.label}
-            description={fixed ? fixedNote(level, option) : option.sub}
-            value={flags[option.key]}
+            description={fixed ? fixedNote(level, option)
+              : impliedByManage ? `${option.sub} On while "Manage care plans" is on.` : option.sub}
+            value={flags[option.key] || impliedByManage}
             onChange={value => onChange(withDataFlag(flags, option.key, value))}
-            disabled={disabled || fixed}
+            disabled={disabled || fixed || impliedByManage}
           />
         );
       })}

@@ -459,7 +459,8 @@ export default function PatientProxyMobileAddDependent({
           </Text>
           <Text style={[styles.cardSub, { fontSize: s(12), textAlign: 'center', lineHeight: s(18) }]}>
             Next, CareNexus checks that you are {created.firstName}&apos;s parent or legal guardian. Until then you see
-            only the profile. The rest of the access you chose starts once you are verified, and we will notify you.
+            only the profile, and {created.firstName} cannot sign in yet. The rest of the access you chose starts once
+            you are verified, and we will notify you.
           </Text>
 
           {created.email && created.password ? (
@@ -484,12 +485,14 @@ export default function PatientProxyMobileAddDependent({
                 </TouchableOpacity>
               </View>
               <Text style={[styles.cardSub, { fontSize: s(11) }]}>
-                Share the temporary password with {created.firstName} in person. This screen shows it only once.
+                Share the temporary password with {created.firstName} in person. This screen shows it only once. These
+                details work once you are verified as {created.firstName}&apos;s guardian.
               </Text>
             </View>
           ) : (
             <Text style={[styles.cardSub, { fontSize: s(13) }]}>
-              You manage this account for now. Open the loved one’s profile to invite them to sign in.
+              You manage this account for now. Once you are verified as their guardian, open the loved one’s profile
+              to invite them to sign in.
             </Text>
           )}
 

@@ -167,9 +167,12 @@ public class AccessNotifications {
         String name = people.patientName(grant.getPatientSystemId());
         boolean verified = DependentAccess.GUARDIAN_VERIFIED.equals(grant.getGuardianVerificationStatus());
         String title = verified ? "Guardian authority verified" : "Guardian authority not verified";
+        // A claim can be verified after its grant was revoked (to unlock the dependant's own sign-in): say so.
+        boolean grantInForce = Boolean.TRUE.equals(grant.getIsActive()) && grant.getRevokedAt() == null;
         String message = verified
                 ? "An administrator verified that you are " + name + "'s parent or legal guardian. "
-                        + "You can now see the information you were given access to."
+                        + (grantInForce ? "You can now see the information you were given access to."
+                                : "Your access to " + name + " had already been removed, so it stays removed.")
                 : "An administrator could not verify that you are " + name + "'s parent or legal guardian, so your "
                         + "access was removed."
                         + (grant.getGuardianDecisionReason() == null ? "" : " Reason: " + grant.getGuardianDecisionReason());

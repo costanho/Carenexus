@@ -118,6 +118,9 @@ export function effectivePermission(
 
   if (dependent.accessLevel === 'FULL_ACCESS') return true;
   if (isWriteFlag(flag) && dependent.accessLevel === 'VIEW_ONLY') return false;
+  // Managing care plans includes viewing them (PatientPermission.CARE_PLANS), also under VIEW_ONLY and on grants
+  // stored before V71 with manage on and view off.
+  if (flag === 'canViewCarePlans') return dependent.canViewCarePlans === true || dependent.canManageCarePlan === true;
   return dependent[flag] === true;
 }
 
@@ -176,6 +179,21 @@ export function hasCaregiverPermission(
     case 'JOIN_CALLS':            return has('canJoinCalls');
     default:                      return false;
   }
+}
+
+/**
+ * Why a caregiver cannot invite a managed dependant to sign in, or null when they can. A pending guardian claim
+ * blocks the invitation (V72) until an administrator verifies it; otherwise only the creator may invite.
+ */
+export function inviteBlockedNote(
+  dependent: (CaregiverGrant & { managed?: boolean | null; canInvite?: boolean | null }) | null | undefined,
+  firstName: string,
+): string | null {
+  if (!dependent?.managed || dependent.canInvite) return null;
+  if (dependent.guardianVerificationStatus === 'PENDING_VERIFICATION') {
+    return `You can invite ${firstName} to sign in once CareNexus has verified that you are their parent or legal guardian.`;
+  }
+  return 'Only the caregiver who created this account can invite them to sign in.';
 }
 
 /**

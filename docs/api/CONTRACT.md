@@ -86,9 +86,11 @@ is 409. Both are audited (`GUARDIAN_VERIFY` / `GUARDIAN_REJECT`), recorded in th
 (`null`); dependants created before V72 were marked `VERIFIED`. While a claim is pending or rejected the dependant's
 own account cannot sign in or refresh (403 `ACCOUNT_PENDING_VERIFICATION` / `ACCOUNT_REJECTED`), the caregiver cannot
 send the sign-in invitation (409), and a patient-side grant cannot lift the claim (a pending claim stays pending; a
-rejected caregiver cannot be granted again, 409). The admin queue (`status=PENDING_VERIFICATION`) lists only claims
-whose grant is still active. Reminders (`GET /api/reminders/patient/{id}`) need `REMINDERS`: any active caregiver
-grant, but not one whose claim is unverified. `dependent_access.version` (V72) makes stale writes fail.
+rejected caregiver cannot be granted again, 409). The admin queue (`status=PENDING_VERIFICATION`) lists every pending
+claim, also one whose grant was revoked or expired before a decision: verifying it unlocks the dependant's sign-in
+without restoring the grant; rejecting keeps the account closed. Reminders (`GET /api/reminders/patient/{id}`) need `REMINDERS`: any active caregiver
+grant, but not one whose claim is unverified. `dependent_access.version` (V72) makes stale writes fail with 409 (reload and retry);
+closing an account retries its grant revokes on such a conflict.
 Unconfirmed AI detections are never returned to patients or caregivers. Denials are audited.
 
 ## 3. Errors
