@@ -144,9 +144,10 @@ public class GuardianClaimAdminService {
                 name(dependant),
                 patient == null ? null : patient.getDateOfBirth(),
                 patient == null ? null : patient.getGender(),
+                dependant.getEmail(),
                 dependant.getPasswordHash() == null,
                 d.getAccessLevel(),
-                Boolean.TRUE.equals(d.getIsActive()) && d.getRevokedAt() == null,
+                d.isCurrentlyInForce(),
                 d.getGuardianDecidedAt(),
                 d.getGuardianDecidedBySystemId(),
                 d.getGuardianDecisionReason());

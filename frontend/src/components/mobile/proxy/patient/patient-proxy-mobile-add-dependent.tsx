@@ -6,7 +6,9 @@ import {
 } from 'react-native';
 import { apiError } from '@/lib/api/errors';
 import { useIdempotencyKey } from '@/lib/api/idempotency';
-import { ACCESS_LEVEL_OPTIONS, allDataFlags, PERMISSION_OPTIONS, presetDataFlags } from '@/lib/caregiver/access';
+import {
+  ACCESS_LEVEL_OPTIONS, allDataFlags, isLockedByManage, PERMISSION_OPTIONS, presetDataFlags,
+} from '@/lib/caregiver/access';
 import { createDependent } from '@/lib/caregiver/api';
 import { CREATE_DEPENDENT_STEPS, createDependentSchema, toCreateDependentBody } from '@/lib/caregiver/schemas';
 import type { AccessLevel, BloodType, CreateDependentBody, DataFlags, Gender } from '@/lib/caregiver/types';
@@ -188,17 +190,18 @@ function MTagInput({ tags, onAdd, onRemove, placeholder, s }: {
   );
 }
 
-function MPermSwitch({ label, value, onChange, s }: {
-  label: string; value: boolean; onChange: (v: boolean) => void; s: (n: number) => number;
+function MPermSwitch({ label, value, onChange, s, disabled = false }: {
+  label: string; value: boolean; onChange: (v: boolean) => void; s: (n: number) => number; disabled?: boolean;
 }) {
   return (
     <TouchableOpacity
       style={[styles.permRow, { paddingVertical: s(11), borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: BORDER }]}
       activeOpacity={0.7}
       onPress={() => onChange(!value)}
+      disabled={disabled}
       accessibilityRole="switch"
       accessibilityLabel={label}
-      accessibilityState={{ checked: value }}
+      accessibilityState={{ checked: value, disabled }}
     >
       <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
       <View style={[styles.toggle, { width: s(40), height: s(22), borderRadius: s(11) }, value && styles.toggleOn]}>
@@ -682,10 +685,14 @@ export default function PatientProxyMobileAddDependent({
             {access.access_level === 'CUSTOM' && (
               <View style={[styles.permBox, { borderRadius: s(12), padding: s(14) }]}>
                 <Text style={[styles.cardTitle, { fontSize: s(13), marginBottom: s(10) }]} accessibilityRole="header">Individual Permissions</Text>
-                {PERMISSION_OPTIONS.map(permission => (
-                  <MPermSwitch key={permission.flag} label={permission.label} value={access[permission.flag]}
-                    onChange={value => setA(permission.flag, value)} s={s} />
-                ))}
+                {PERMISSION_OPTIONS.map(permission => {
+                  // Managing care plans includes viewing them: view stays on while manage is on.
+                  const held = isLockedByManage(access.access_level, permission.flag, access);
+                  return (
+                    <MPermSwitch key={permission.flag} label={permission.label} value={access[permission.flag] || held}
+                      disabled={held} onChange={value => setA(permission.flag, value)} s={s} />
+                  );
+                })}
               </View>
             )}
 

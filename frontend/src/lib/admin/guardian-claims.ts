@@ -36,6 +36,8 @@ export interface AdminGuardianClaim {
   patientName:         string | null;
   patientDateOfBirth:  string | null;
   patientGender:       string | null;
+  /** Where the set-password link goes when a claim whose grant ended is verified. */
+  patientEmail:        string | null;
   /** True while the dependant's account has no password (the caregiver manages it). */
   managed:             boolean;
   accessLevel:         string | null;
@@ -115,10 +117,33 @@ export function isClaimDecidable(claim: Pick<AdminGuardianClaim, 'status'>): boo
   return claim.status === 'PENDING_VERIFICATION';
 }
 
-/** Shown on a pending claim whose grant ended before a decision. */
+/** Shown on a pending claim whose grant ended (revoked or expired) before a decision. */
 export const ENDED_CLAIM_NOTE =
-  'The caregiver\'s access ended before a decision. The dependant\'s own account stays locked until you decide: '
-  + 'verifying unlocks it without giving the caregiver access again; rejecting keeps it locked.';
+  'The caregiver\'s access ended before a decision. The dependant\'s own account stays locked until you decide. '
+  + 'Verifying unlocks it without giving the caregiver access again: a password the caregiver chose is cleared and '
+  + 'the dependant gets a link to set their own. Rejecting keeps it locked.';
+
+/** The confirmation before verifying a claim. */
+export function verifyConfirmText(claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed' | 'patientEmail'>): string {
+  if (claim.grantActive) {
+    return 'The caregiver gets the access they chose when they added the dependant: records and the other permissions, '
+      + 'not just the profile. Verify only after checking their proof of guardianship.';
+  }
+  const signIn = claim.managed
+    ? 'The dependant has no password yet.'
+    : claim.patientEmail
+      ? `The password the caregiver chose is cleared and a link to set a new one goes to ${claim.patientEmail}: `
+        + 'check that this address is the dependant\'s own.'
+      : 'The password the caregiver chose is cleared. The account has no email address, so it stays without a sign-in.';
+  return `The caregiver's access already ended and stays ended. Verifying unlocks the dependant's own account. ${signIn}`;
+}
+
+/** The message after a claim was verified. */
+export function verifiedNotice(claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed' | 'patientEmail'>): string {
+  if (claim.grantActive) return 'The claim was verified. The caregiver was told and now has the access they chose.';
+  return 'The claim was verified. The caregiver\'s access stays ended.'
+    + (!claim.managed && claim.patientEmail ? ' The dependant was sent a link to set their own password.' : '');
+}
 
 /** Number of claims waiting for verification (for the admin home overview). */
 export async function countPendingGuardianClaims(): Promise<number> {

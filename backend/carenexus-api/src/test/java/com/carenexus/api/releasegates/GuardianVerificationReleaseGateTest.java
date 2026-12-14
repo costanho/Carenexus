@@ -2,6 +2,8 @@ package com.carenexus.api.releasegates;
 
 import com.carenexus.api.auth.model.User;
 import com.carenexus.api.auth.repository.UserRepository;
+import com.carenexus.api.account.password.PasswordTestSupport;
+import com.carenexus.api.account.password.service.PasswordResetTokenService;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,7 +17,9 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -234,7 +238,7 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
     }
 
     @Test
-    void aClaimWhoseGrantEnded_staysInTheQueue_andVerifyingItUnlocksTheDependant_withoutRestoringTheGrant()
+    void aClaimWhoseGrantEnded_staysInTheQueue_andVerifyingItHandsTheSignInToTheDependant_notTheCaregiver()
             throws Exception {
         // The caregiver's grant ends before a decision (account closed, revoked or expired). The dependant's own
         // sign-in is still locked by the open claim, so the claim stays decidable: otherwise nothing could unlock it.
@@ -249,10 +253,14 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         JsonNode claim = json(doGet(CLAIMS + "/" + accessId, admin));
         assertEquals("PENDING_VERIFICATION", claim.path("status").asText());
         assertFalse(claim.path("grantActive").asBoolean());
+        assertEquals("kuda.moyo@example.com", claim.path("patientEmail").asText());
 
         assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
-        MvcResult allowed = login("kuda.moyo@example.com");
-        assertEquals(200, status(allowed), allowed.getResponse().getContentAsString());
+        // The password the caregiver chose no longer works: the dependant sets their own from the emailed link
+        assertNotEquals(200, status(login("kuda.moyo@example.com")), "the caregiver-chosen password is cleared");
+        assertNull(jdbc.queryForObject("SELECT password_hash FROM users WHERE system_id = ?", String.class, dependant));
+        assertEquals(1, PasswordTestSupport.emails(jdbc, PasswordResetTokenService.TEMPLATE_INVITE).stream()
+                .filter(mail -> "kuda.moyo@example.com".equals(mail.to())).count(), "one set-password link");
         assertEquals(Boolean.FALSE, jdbc.queryForObject(
                 "SELECT is_active FROM dependent_access WHERE access_id = ?", Boolean.class, accessId), "still revoked");
         assertEquals(403, status(doGet(records(dependant), caregiver)));
@@ -260,13 +268,23 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
     }
 
     @Test
-    void aClaimWhoseGrantExpired_canBeRejected_andTheDependantStaysLocked() throws Exception {
-        JsonNode created = createDependantWithSignIn("Chipo", "chipo.moyo@example.com");
-        int accessId = created.path("accessId").asInt();
-        jdbc.update("UPDATE dependent_access SET expires_at = now() - interval '1 day' WHERE access_id = ?", accessId);
+    void anExpiredClaim_showsTheGrantAsEnded_andCanBeVerifiedOrRejected() throws Exception {
+        JsonNode verifiedLater = createDependantWithSignIn("Rufaro", "rufaro.moyo@example.com");
+        int verifiedId = verifiedLater.path("accessId").asInt();
+        JsonNode rejectedLater = createDependantWithSignIn("Chipo", "chipo.moyo@example.com");
+        int rejectedId = rejectedLater.path("accessId").asInt();
+        jdbc.update("UPDATE dependent_access SET expires_at = now() - interval '1 day' WHERE access_id IN (?, ?)",
+                verifiedId, rejectedId);
 
-        assertEquals(1, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
-        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/reject", admin, Map.of("reason", "No proof"))));
+        assertEquals(2, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+        assertFalse(json(doGet(CLAIMS + "/" + verifiedId, admin)).path("grantActive").asBoolean(), "expired = ended");
+
+        assertEquals(200, status(doPost(CLAIMS + "/" + verifiedId + "/verify", admin, null)));
+        assertNull(jdbc.queryForObject("SELECT password_hash FROM users WHERE system_id = ?", String.class,
+                verifiedLater.path("patientSystemId").asText()), "an expired grant counts as ended");
+        assertEquals(403, status(doGet(records(verifiedLater.path("patientSystemId").asText()), caregiver)));
+
+        assertEquals(200, status(doPost(CLAIMS + "/" + rejectedId + "/reject", admin, Map.of("reason", "No proof"))));
         assertEquals("ACCOUNT_REJECTED", json(login("chipo.moyo@example.com")).path("code").asText());
     }
 

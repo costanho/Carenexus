@@ -65,9 +65,12 @@ public class GuardianClaimAdminController {
     @PostMapping("/{accessId}/verify")
     @RequireAdmin(allowFacilityAdmin = false)
     @Operation(summary = "Verify a guardian claim",
-            description = "ADMIN only. PENDING_VERIFICATION -> VERIFIED: the grant's permissions take effect. Already "
-                    + "verified: returned unchanged. 409 when rejected or revoked. Audited GUARDIAN_VERIFY; consent "
-                    + "ledger GUARDIAN_VERIFIED; the caregiver is notified. Body optional.")
+            description = "ADMIN only. PENDING_VERIFICATION -> VERIFIED: the grant's permissions take effect. A claim "
+                    + "whose grant was revoked or expired before the decision can be verified too: the grant stays "
+                    + "ended, the dependant's sign-in is unlocked, and a password the caregiver chose is cleared "
+                    + "(sessions ended, a set-password link goes to the dependant's email). Already verified: "
+                    + "returned unchanged. 409 when rejected. Audited GUARDIAN_VERIFY; consent ledger "
+                    + "GUARDIAN_VERIFIED; the caregiver is notified. Body optional.")
     @StandardErrors
     @ApiResponse(responseCode = "200", description = "The claim after verification")
     public ResponseEntity<AdminGuardianClaimResponse> verify(@PathVariable Integer accessId,

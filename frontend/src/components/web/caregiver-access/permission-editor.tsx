@@ -89,6 +89,8 @@ function fixedNote(level: AccessLevel, option: DataFlagOption): string {
   return `${option.sub} Not available with View only.`;
 }
 
+const MANAGE_CARE_PLAN_LABEL = DATA_FLAG_OPTIONS.find(o => o.key === 'canManageCarePlan')?.label ?? 'Manage care plan';
+
 function FlagGroup({ title, options, level, flags, onChange, disabled }: {
   title:    string;
   options:  readonly DataFlagOption[];
@@ -109,7 +111,7 @@ function FlagGroup({ title, options, level, flags, onChange, disabled }: {
             key={option.key}
             label={option.label}
             description={fixed ? fixedNote(level, option)
-              : impliedByManage ? `${option.sub} On while "Manage care plans" is on.` : option.sub}
+              : impliedByManage ? `${option.sub} On while "${MANAGE_CARE_PLAN_LABEL}" is on.` : option.sub}
             value={flags[option.key] || impliedByManage}
             onChange={value => onChange(withDataFlag(flags, option.key, value))}
             disabled={disabled || fixed || impliedByManage}

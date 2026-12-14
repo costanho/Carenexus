@@ -783,7 +783,7 @@ export default function PatientProxyMobileProfile({
             <View style={[styles.permBox, { borderRadius: s(12), padding: s(12) }]}>
               <Text style={[styles.permBoxTitle, { fontSize: s(13) }]} accessibilityRole="header">Permissions</Text>
               {PERMISSION_OPTIONS.map(option => {
-                const lock = lockedBy(accessDraft.level, option.flag);
+                const lock = lockedBy(accessDraft.level, option.flag, accessDraft.flags);
                 return (
                   <MPermSwitch
                     key={option.flag}

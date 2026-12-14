@@ -594,10 +594,12 @@ public class CaregiverService {
      * An administrator verifies the guardian authority of a caregiver who created a dependant: PENDING_VERIFICATION
      * becomes VERIFIED, after which the grant's flags apply as for any other grant. Already VERIFIED: returned
      * unchanged. Audited GUARDIAN_VERIFY (account event about the caregiver) and UPDATE DEPENDENT_ACCESS; consent
-     * ledger GUARDIAN_VERIFIED. The caller checks the ADMIN role and notifies the caregiver.
+     * ledger GUARDIAN_VERIFIED. The caller checks the ADMIN role and notifies the caregiver. A claim whose grant
+     * ended before the decision is verified too (it unlocks the dependant's sign-in); the grant stays ended and a
+     * password the caregiver chose is cleared (resetCaregiverChosenSignIn).
      *
      * @throws ResourceNotFoundException "Access record not found"
-     * @throws ConflictException         no guardian claim, rejected, or revoked
+     * @throws ConflictException         no guardian claim, or rejected
      */
     @Transactional
     public DependentAccess verifyGuardianClaim(String adminSystemId, Integer accessId, String note) {
@@ -615,7 +617,8 @@ public class CaregiverService {
         }
         // A claim whose grant ended (revoked or expired) before a decision can still be verified: the dependant's
         // own sign-in stays locked while the claim is open, so this is how an administrator unlocks it. The grant
-        // itself is not brought back.
+        // itself is not brought back, and a password the caregiver chose is cleared (see resetCaregiverChosenSignIn).
+        boolean grantEnded = !access.isCurrentlyInForce();
         DependentAccess before = copyOf(access);
         access.setGuardianVerificationStatus(DependentAccess.GUARDIAN_VERIFIED);
         access.setGuardianDecidedAt(Instant.now(clockOrDefault()));
@@ -623,10 +626,34 @@ public class CaregiverService {
         access.setGuardianDecisionReason(note == null || note.isBlank() ? null : note.trim());
         DependentAccess saved = dependentAccessRepository.save(access);
         auditService.logAccountEvent(adminSystemId, "GUARDIAN_VERIFY", RESOURCE, saved.getCaregiverSystemId(), "SUCCESS");
+        if (grantEnded) {
+            resetCaregiverChosenSignIn(adminSystemId, saved.getPatientSystemId());
+        }
         auditService.logClinicalAccess("UPDATE", RESOURCE, accessId, saved.getPatientSystemId());
         recordGrant(saved, adminSystemId, CaregiverGrantRecordedEvent.GUARDIAN_VERIFIED);
         publishChange(before, saved);
         return saved;
+    }
+
+    /**
+     * Verifying a claim whose grant ended must not hand the dependant's account to the caregiver: they chose its
+     * password when they created it, and could sign in as the dependant and grant themselves access again. The
+     * password is cleared, every session ended, and a set-password link goes to the dependant's email address (the
+     * invitation template, as for an invited managed dependant). No email: the account stays without a sign-in.
+     */
+    private void resetCaregiverChosenSignIn(String adminSystemId, String patientSystemId) {
+        User dependant = userRepository.findBySystemId(patientSystemId).orElse(null);
+        if (dependant == null || dependant.getPasswordHash() == null || dependant.getClosedAt() != null) {
+            return;
+        }
+        dependant.setPasswordHash(null);
+        userRepository.saveAndFlush(dependant);
+        authService.revokeAllSessions(patientSystemId);
+        auditService.logAccountEvent(adminSystemId, "GUARDIAN_VERIFY_SIGN_IN_RESET", ACCOUNT_RESOURCE, patientSystemId,
+                "SUCCESS");
+        if (dependant.getEmail() != null && !dependant.getEmail().isBlank()) {
+            eventPublisher.publishEvent(new AdminPasswordResetRequestedEvent(patientSystemId, adminSystemId));
+        }
     }
 
     /**
@@ -1054,9 +1081,7 @@ public class CaregiverService {
     }
 
     private static boolean isCurrentlyActive(DependentAccess access) {
-        return Boolean.TRUE.equals(access.getIsActive())
-                && access.getRevokedAt() == null
-                && (access.getExpiresAt() == null || access.getExpiresAt().isAfter(LocalDateTime.now()));
+        return access.isCurrentlyInForce();
     }
 
     private void applyChanges(DependentAccess access, UpdateDependentAccessRequest request, boolean allowClearExpiry) {

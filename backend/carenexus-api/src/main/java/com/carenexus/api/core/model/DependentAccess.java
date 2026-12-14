@@ -168,6 +168,12 @@ public class DependentAccess {
         return guardianVerificationStatus != null && !GUARDIAN_VERIFIED.equals(guardianVerificationStatus);
     }
 
+    /** True while the grant is in force right now: active, not revoked and not past its end date. */
+    public boolean isCurrentlyInForce() {
+        return Boolean.TRUE.equals(isActive) && revokedAt == null
+                && (expiresAt == null || expiresAt.isAfter(LocalDateTime.now()));
+    }
+
     @PrePersist
     protected void onCreate() {
         authorizedDate = LocalDateTime.now();

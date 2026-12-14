@@ -86,10 +86,17 @@ export function dataFlagsOf(source: Partial<Record<DataFlag, boolean | null>> | 
 }
 
 /** Whether a level fixes a flag: 'on' under Full access, 'off' for a write flag under View only, else null. */
-export function lockedBy(level: AccessLevel, flag: DataFlag): 'on' | 'off' | null {
+export function lockedBy(level: AccessLevel, flag: DataFlag, flags?: Partial<DataFlags>): 'on' | 'off' | null {
   if (level === 'FULL_ACCESS') return 'on';
   if (level === 'VIEW_ONLY' && WRITE_FLAGS.includes(flag)) return 'off';
+  // Managing care plans includes viewing them (PatientPermission.CARE_PLANS): view stays on while manage is on.
+  if (flag === 'canViewCarePlans' && level !== 'VIEW_ONLY' && flags?.canManageCarePlan === true) return 'on';
   return null;
+}
+
+/** True when the switch is held on by "Manage care plan" rather than by the access level. */
+export function isLockedByManage(level: AccessLevel, flag: DataFlag, flags?: Partial<DataFlags>): boolean {
+  return lockedBy(level, flag) === null && lockedBy(level, flag, flags) === 'on';
 }
 
 /** The flags as the server will store them for this level. */
@@ -99,6 +106,8 @@ export function normaliseDataFlags(level: AccessLevel, flags: DataFlags): DataFl
     const lock = lockedBy(level, flag);
     if (lock) out[flag] = lock === 'on';
   }
+  // After the level rules, so View only (which switches manage off) does not hold view on.
+  if (lockedBy(level, 'canViewCarePlans', out) === 'on') out.canViewCarePlans = true;
   return out;
 }
 
@@ -177,7 +186,7 @@ export function planNarrowing(grant: NarrowableGrant, draft: NarrowingDraft): Na
   const after = {} as DataFlags;
   for (const flag of DATA_FLAGS) {
     // A permission the level switches on stays as it is; any other one survives only when it can be sent as on.
-    const fromLevel = lockedBy(draft.level, flag) === 'on';
+    const fromLevel = lockedBy(draft.level, flag, wanted) === 'on';
     after[flag] = before[flag] && wanted[flag] && (fromLevel || keepable[flag]);
   }
 
@@ -194,7 +203,7 @@ export function planNarrowing(grant: NarrowableGrant, draft: NarrowingDraft): Na
     // Every flag the new level does not fix is sent, so the stored values match what the caregiver saw on screen
     // (a grant saved before flags were normalised can hold values that differ from the effective ones).
     for (const flag of DATA_FLAGS) {
-      if (lockedBy(draft.level, flag) === null) body[flag] = after[flag];
+      if (lockedBy(draft.level, flag, wanted) === null) body[flag] = after[flag];
     }
   }
   for (const option of lost) removed.push(`${option.label}.`);

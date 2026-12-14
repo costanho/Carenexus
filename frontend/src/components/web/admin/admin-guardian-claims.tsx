@@ -10,7 +10,7 @@ import { useAction } from '@/hooks/use-action';
 import { useAdminGuardianClaim, useAdminGuardianClaims } from '@/hooks/use-admin-guardian-claims';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import {
-  claimCaregiverName, claimPatientName, ENDED_CLAIM_NOTE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL,
+  claimCaregiverName, claimPatientName, ENDED_CLAIM_NOTE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL, verifiedNotice, verifyConfirmText,
   GUARDIAN_CLAIM_STATUSES, guardianClaimState, isClaimDecidable, isGuardianClaimStatus, rejectGuardianClaim, rejectGuardianClaimSchema,
   verifyGuardianClaim, type AdminGuardianClaim, type GuardianClaimStatus, type RejectGuardianClaimValues,
 } from '@/lib/admin/guardian-claims';
@@ -117,18 +117,14 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
     if (!claim) return;
     const confirmed = await confirmAction(
       `Verify ${claimCaregiverName(claim)} as guardian of ${claimPatientName(claim)}?`,
-      claim.grantActive
-        ? 'The caregiver gets the access they chose when they added the dependant: records and the other permissions, '
-          + 'not just the profile. Verify only after checking their proof of guardianship.'
-        : 'The caregiver\'s access already ended and stays ended. Verifying unlocks the dependant\'s own account. '
-          + 'Verify only after checking their proof of guardianship.',
+      verifyConfirmText(claim),
       'Verify guardian',
     );
     if (!confirmed) return;
     setNotice(null);
     const result = await verify.run();
     if (result.ok) {
-      applied(result.data, 'The claim was verified. The caregiver was told and now has the access they chose.');
+      applied(result.data, verifiedNotice(claim));
     } else if (result.error && (result.error.status === 409 || result.error.status === 404)) {
       detail.refetch();
     }

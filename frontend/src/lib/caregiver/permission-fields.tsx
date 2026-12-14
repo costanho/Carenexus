@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { ariaLevel, colors, fontSize, radius, SelectField, space, SwitchField } from '@/components/web/ui';
 import {
-  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, lockedBy, normaliseDataFlags, PERMISSION_OPTIONS,
+  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, isLockedByManage, lockedBy, normaliseDataFlags, PERMISSION_OPTIONS,
 } from './access';
 import type { AccessLevel, CommFlag, CommFlags, DataFlag, DataFlags } from './types';
 
@@ -26,7 +26,14 @@ export interface PermissionFieldsProps {
   levelError?:   string | null;
 }
 
-function noteFor(level: AccessLevel, flag: DataFlag, held: DataFlags | undefined, grantorName: string): string | undefined {
+const MANAGE_CARE_PLAN_LABEL = PERMISSION_OPTIONS.find(o => o.flag === 'canManageCarePlan')?.label ?? 'Manage care plan';
+
+/** The note under a switch held on while "Manage ... care plan" is on (shared with the mobile forms). */
+export const VIEW_HELD_BY_MANAGE_NOTE = `On while "${MANAGE_CARE_PLAN_LABEL}" is on.`;
+
+function noteFor(level: AccessLevel, flag: DataFlag, held: DataFlags | undefined, grantorName: string,
+  flags: DataFlags): string | undefined {
+  if (isLockedByManage(level, flag, flags)) return VIEW_HELD_BY_MANAGE_NOTE;
   const lock = lockedBy(level, flag);
   if (lock === 'on') return 'Included in Full access.';
   if (held && !held[flag]) return `Only ${grantorName} can give you this.`;
@@ -49,7 +56,7 @@ export function PermissionFields({
     <View style={styles.group} role="group" aria-label={title}>
       <Text style={styles.groupTitle} accessibilityRole="header" {...ariaLevel(3)}>{title}</Text>
       {PERMISSION_OPTIONS.filter(o => o.write === write).map(option => {
-        const lock = lockedBy(level, option.flag);
+        const lock = lockedBy(level, option.flag, shown);
         // Under Full access the level itself grants the permission, whatever is held flag by flag.
         const notHeld = lock !== 'on' && !!held && !held[option.flag];
         return (
@@ -58,7 +65,7 @@ export function PermissionFields({
             label={option.label}
             value={notHeld ? false : shown[option.flag]}
             onChange={value => onFlagChange(option.flag, value)}
-            description={noteFor(level, option.flag, held, grantorName)}
+            description={noteFor(level, option.flag, held, grantorName, shown)}
             disabled={disabled || notHeld || lock !== null}
           />
         );

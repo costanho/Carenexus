@@ -26,11 +26,14 @@ public record AdminGuardianClaimResponse(
         String patientName,
         LocalDate patientDateOfBirth,
         String patientGender,
+        @Schema(description = "Dependant's email address; when a claim whose grant ended is verified, the link to set "
+                + "a new password goes here") String patientEmail,
         @Schema(description = "True while the dependant's account has no password (managed by the caregiver)")
         boolean managed,
         @Schema(description = "Access level and data flags requested for the dependant (take effect once verified)")
         String accessLevel,
-        @Schema(description = "False once the grant is revoked (always after a rejection)") boolean grantActive,
+        @Schema(description = "False once the grant is revoked or expired (always after a rejection)")
+        boolean grantActive,
         Instant decidedAt,
         @Schema(description = "Administrator who decided; null with a decision time = existing grant marked verified "
                 + "by the V72 migration") String decidedBySystemId,
