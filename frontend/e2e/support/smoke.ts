@@ -370,7 +370,14 @@ export async function pickCalendarDay(scope: Locator, isoDate: string): Promise<
     if ((await day.getAttribute('aria-pressed', { timeout: 1_000 })) !== 'true') await day.click({ timeout: 2_000 });
     await expect(day).toHaveAttribute('aria-pressed', 'true', { timeout: 1_000 });
   }, `${label} is selected`).toPass({ timeout: 15_000 });
-  await expect(scope.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
+  // The chip under the calendar, not the booking Summary's "Date" row, which has the same text. The calendar is the
+  // innermost element holding both the month header and the day ("has" locators are page-level, not chained).
+  const page = scope.page();
+  const calendar = scope.locator('div')
+    .filter({ has: page.getByText(MONTH_HEADER) })
+    .filter({ has: page.getByRole('button', { name: label, exact: true }) })
+    .last();
+  await expect(calendar.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
 }
 
 /**

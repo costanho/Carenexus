@@ -54,6 +54,10 @@ export default defineConfig({
   // workflow lists it in the job summary from e2e-results/results.json and uploads the report. Locally: no retries.
   retries: process.env.CI ? 1 : 0,
   timeout: 180_000,
+  // CI: stop before the job's 45-minute limit (about 5 minutes of setup before the run), so the report and API
+  // logs are still uploaded; and stop early when so many tests fail that the stack itself is broken.
+  globalTimeout: process.env.CI ? 36 * 60_000 : 0,
+  maxFailures: process.env.CI ? 15 : 0,
   expect: { timeout: 15_000 },
   forbidOnly: !!process.env.CI,
   globalSetup: './e2e/global-setup.ts',

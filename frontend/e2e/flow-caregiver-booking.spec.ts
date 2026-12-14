@@ -111,7 +111,9 @@ test.describe('flow: caregiver books for a dependent', () => {
         const p = await flowPage(browser, patient);
         pages.push(p);
         await openSectionAt(p.page, 'patient', 'my-appointments', { id: appointmentId }, 'My Appointments');
-        await expect(p.page.getByText(reason, { exact: true }).first()).toBeVisible();
+        // In the list, not the "Upcoming appointment" side panel, which can show the same reason.
+        const list = p.page.getByRole('main', { name: 'My Appointments', exact: true });
+        await expect(list.getByText(reason, { exact: true }).first()).toBeVisible();
       });
     } finally {
       await schedulerApi.dispose();
