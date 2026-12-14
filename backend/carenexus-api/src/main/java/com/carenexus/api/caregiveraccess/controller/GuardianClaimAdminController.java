@@ -69,8 +69,10 @@ public class GuardianClaimAdminController {
                     + "whose grant was revoked or expired before the decision can be verified too: the grant stays "
                     + "ended, the dependant's sign-in is unlocked, and a password the caregiver chose is cleared "
                     + "(sessions ended). The administrator then gives the dependant's own email (dependantEmail, 400 "
-                    + "DEPENDANT_EMAIL_REQUIRED without it): it replaces the address the caregiver entered and gets the "
-                    + "set-password link. Already verified: returned unchanged. 409 when rejected or when the email "
+                    + "DEPENDANT_EMAIL_REQUIRED without it; 400 VALIDATION_FAILED naming dependantEmail when it is not "
+                    + "a valid address of at most 150 characters): it replaces the address the caregiver entered, and "
+                    + "only it gets the set-password link, never the caregiver's address. Already verified: returned "
+                    + "unchanged. 409 when rejected or when the email "
                     + "belongs to another account. Audited GUARDIAN_VERIFY; consent ledger "
                     + "GUARDIAN_VERIFIED; the caregiver is notified. Body optional.")
     @StandardErrors

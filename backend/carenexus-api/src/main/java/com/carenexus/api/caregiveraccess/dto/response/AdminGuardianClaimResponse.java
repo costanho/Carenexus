@@ -26,8 +26,9 @@ public record AdminGuardianClaimResponse(
         String patientName,
         LocalDate patientDateOfBirth,
         String patientGender,
-        @Schema(description = "Dependant's email address; when a claim whose grant ended is verified, the link to set "
-                + "a new password goes here") String patientEmail,
+        @Schema(description = "Dependant's email address on file, as the caregiver entered it. It never gets the "
+                + "set-password link of an ended claim: that goes only to the dependantEmail the administrator "
+                + "confirms when verifying") String patientEmail,
         @Schema(description = "True while the dependant's account has no password (managed by the caregiver)")
         boolean managed,
         @Schema(description = "Access level and data flags requested for the dependant (take effect once verified)")

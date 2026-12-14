@@ -10,7 +10,7 @@ import { useAction } from '@/hooks/use-action';
 import { useAdminGuardianClaim, useAdminGuardianClaims } from '@/hooks/use-admin-guardian-claims';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import {
-  claimCaregiverName, claimPatientName, ENDED_CLAIM_NOTE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL, needsDependantEmail, verifiedNotice, verifyConfirmText,
+  claimCaregiverName, claimPatientName, DEPENDANT_EMAIL_REQUIRED_CODE, ENDED_CLAIM_NOTE, ENDED_MEANWHILE_MESSAGE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL, needsDependantEmail, verifiedNotice, verifyConfirmText,
   verifyEndedClaimSchema, type VerifyEndedClaimValues,
   GUARDIAN_CLAIM_STATUSES, guardianClaimState, isClaimDecidable, isGuardianClaimStatus, rejectGuardianClaim, rejectGuardianClaimSchema,
   verifyGuardianClaim, type AdminGuardianClaim, type GuardianClaimStatus, type RejectGuardianClaimValues,
@@ -90,7 +90,12 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
   onChanged: (next: AdminGuardianClaim) => void;
 }) {
   const detail = useAdminGuardianClaim(accessId);
-  const claim = detail.data;
+  // Set when verifying answers DEPENDANT_EMAIL_REQUIRED: the caregiver's access ended after this panel loaded, so the
+  // email field appears at once, before the reloaded claim arrives.
+  const [endedMeanwhile, setEndedMeanwhile] = useState(false);
+  const claim = detail.data && endedMeanwhile && detail.data.grantActive
+    ? { ...detail.data, grantActive: false }
+    : detail.data;
 
   const [notice, setNotice] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
@@ -134,6 +139,13 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
       emailForm.reset({ dependantEmail: '' });
       applied(result.data, verifiedNotice(claim, dependantEmail));
     } else if (result.error) {
+      if (result.error.code === DEPENDANT_EMAIL_REQUIRED_CODE) {
+        setEndedMeanwhile(true);
+        verify.reset();
+        emailForm.setError('dependantEmail', { message: ENDED_MEANWHILE_MESSAGE });
+        detail.refetch();
+        return;
+      }
       if (dependantEmail) applyFieldErrors(result.error, emailForm.setError, ['dependantEmail']);
       if (result.error.status === 404 || (result.error.status === 409 && !dependantEmail)) detail.refetch();
     }

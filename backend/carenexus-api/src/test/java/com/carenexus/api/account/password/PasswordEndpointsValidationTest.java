@@ -162,7 +162,8 @@ class PasswordEndpointsValidationTest extends CommittedIntegrationTest {
     @Test
     void templates_renderTheLinkOnItsOwnLine_andNeverAPassword() {
         String link = "http://localhost:8081/auth/reset-password?token=abc_DEF-123";
-        for (String template : List.of("account-password-reset", "account-password-invite")) {
+        for (String template : List.of("account-password-reset", "account-password-invite",
+                "account-password-guardian-verified", "account-password-support-invite")) {
             var rendered = templateRenderer.render(template, Map.of("name", "Amara", "link", link, "expiresMinutes", "45"));
             assertEquals(1, rendered.body().lines().filter(link::equals).count(), template);
             assertEquals(1, rendered.body().split(java.util.regex.Pattern.quote(link), -1).length - 1, template);

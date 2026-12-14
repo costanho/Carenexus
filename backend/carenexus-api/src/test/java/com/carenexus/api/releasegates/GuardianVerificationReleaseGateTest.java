@@ -264,6 +264,17 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
                 "nothing changed");
         assertEquals(409, status(doPost(CLAIMS + "/" + accessId + "/verify", admin,
                 Map.of("dependantEmail", caregiver.getEmail()))), "another account's address");
+        // The address follows the rules of account emails, and a bad one is named, not a vague conflict
+        for (String bad : List.of("kuda.own@example", "kuda own@example.com", "k".repeat(140) + "@example.com")) {
+            MvcResult invalid = doPost(CLAIMS + "/" + accessId + "/verify", admin, Map.of("dependantEmail", bad));
+            assertEquals(400, status(invalid), bad);
+            JsonNode body = json(invalid);
+            assertEquals("VALIDATION_FAILED", body.path("code").asText(), bad);
+            assertEquals(1, body.path("errors").size(), body.toString());
+            assertEquals("dependantEmail", body.path("errors").get(0).path("field").asText(), bad);
+        }
+        assertEquals("PENDING_VERIFICATION", jdbc.queryForObject(
+                "SELECT guardian_verification_status FROM dependent_access WHERE access_id = ?", String.class, accessId));
 
         assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin,
                 Map.of("dependantEmail", "Kuda.Own@Example.com"))));
@@ -283,6 +294,18 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
                 "SELECT is_active FROM dependent_access WHERE access_id = ?", Boolean.class, accessId), "still revoked");
         assertEquals(403, status(doGet(records(dependant), caregiver)));
         assertEquals(0, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+
+        // The link expired: support re-sends it with the admin password reset, in wording that never points back to
+        // the caregiver (not the caregiver invitation's template)
+        assertEquals(200, status(doPost("/api/admin/users/" + dependant + "/password-reset", admin, null)));
+        List<PasswordTestSupport.StoredEmail> resent = PasswordTestSupport.emails(jdbc,
+                AdminPasswordResetRequestedEvent.TEMPLATE_SUPPORT_INVITE);
+        assertEquals(1, resent.size(), resent.toString());
+        assertEquals("kuda.own@example.com", resent.get(0).to());
+        assertTrue(resent.get(0).body().contains("contact CareNexus support for a new link"), resent.get(0).body());
+        assertFalse(resent.get(0).body().contains("person who invited you"), "never sends them back to the caregiver");
+        assertEquals(0, PasswordTestSupport.count(jdbc,
+                "SELECT COUNT(*) FROM outbound_messages WHERE template_id = 'account-password-invite'"));
     }
 
     @Test

@@ -1,7 +1,8 @@
 package com.carenexus.api.caregiveraccess.dto.request;
 
+import com.carenexus.api.account.password.dto.request.ForgotPasswordRequest;
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 /**
@@ -14,13 +15,21 @@ public record GuardianDecisionRequest(
         @Schema(description = "Verify: optional note. Reject: required, shown to the caregiver in the notification",
                 example = "The birth certificate names a different parent", maxLength = 500)
         String reason,
-        @Email(message = "Enter a valid email address")
-        @Size(max = 255, message = "Email must be at most 255 characters")
+        @Size(max = 150, message = "Email must be at most 150 characters")
+        @Pattern(regexp = ForgotPasswordRequest.EMAIL_REGEX, message = "Please enter a valid email address")
         @Schema(description = "Verify only, required when the caregiver's access ended and the dependant has a "
                 + "password: the dependant's own email address as the administrator confirmed it. The link to set a new "
                 + "password goes only there (it replaces the address the caregiver entered).",
-                example = "kuda.moyo@example.com", maxLength = 255)
+                example = "kuda.moyo@example.com", maxLength = 150)
         String dependantEmail) {
+
+    /**
+     * The email is trimmed (a blank value counts as missing), so validation sees the value the service stores; the
+     * rules are those of account emails (at most 150 characters, one @, a dot in the domain, no spaces).
+     */
+    public GuardianDecisionRequest {
+        dependantEmail = dependantEmail == null || dependantEmail.isBlank() ? null : dependantEmail.trim();
+    }
 
     /** A decision with a note or reason only. */
     public GuardianDecisionRequest(String reason) {

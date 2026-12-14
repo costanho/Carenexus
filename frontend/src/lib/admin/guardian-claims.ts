@@ -3,6 +3,7 @@ import type { StatusTone } from '@/components/web/ui';
 import { fetchPage } from '@/lib/api/paged';
 import type { PageResponse } from '@/lib/api/types';
 import { api } from '@/lib/auth/auth.interceptor';
+import { EMAIL_MAX_LENGTH, EMAIL_REGEX } from '@/lib/validation/auth-schemas';
 
 // Guardian claims (V72): a caregiver who creates a dependant claims to be the dependant's parent or legal guardian.
 // Until an administrator verifies the claim the caregiver sees only the dependant's profile. Rejecting it ends the
@@ -76,12 +77,20 @@ export const rejectGuardianClaimSchema = z.object({
 export type RejectGuardianClaimValues = z.infer<typeof rejectGuardianClaimSchema>;
 
 /** The dependant's own email, asked for when verifying a claim whose grant ended (the backend requires it). */
+/** The rules of account emails (as the API checks `dependantEmail`): at most 150 characters, one @, a dot in the domain. */
 export const verifyEndedClaimSchema = z.object({
   dependantEmail: z.string().trim()
     .min(1, 'Enter the dependant\'s own email address.')
-    .max(255, 'The email address must be at most 255 characters')
-    .email('Enter a valid email address'),
+    .max(EMAIL_MAX_LENGTH, `Email must be at most ${EMAIL_MAX_LENGTH} characters`)
+    .regex(EMAIL_REGEX, 'Enter a valid email address'),
 });
+
+/** The API's answer when verifying needs the dependant's own email (the caregiver's access has ended). */
+export const DEPENDANT_EMAIL_REQUIRED_CODE = 'DEPENDANT_EMAIL_REQUIRED';
+
+/** Shown on the email field when the caregiver's access ended while the administrator had the claim open. */
+export const ENDED_MEANWHILE_MESSAGE =
+  'The caregiver\'s access ended while you had this claim open. Enter the dependant\'s own email address to verify it.';
 export type VerifyEndedClaimValues = z.infer<typeof verifyEndedClaimSchema>;
 
 /**

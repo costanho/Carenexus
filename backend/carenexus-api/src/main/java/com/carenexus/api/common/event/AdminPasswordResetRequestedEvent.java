@@ -14,6 +14,13 @@ public record AdminPasswordResetRequestedEvent(
     /** Template for the link sent after an administrator verified an ended guardian claim (V72). */
     public static final String TEMPLATE_GUARDIAN_VERIFIED = "account-password-guardian-verified";
 
+    /**
+     * Template for a link an administrator (support) sends to an account that has no password yet, for example a
+     * dependant whose expired guardian-verified link is re-sent. Unlike the invitation template it never tells them to
+     * ask the person who invited them, who may be the caregiver whose claim was ended.
+     */
+    public static final String TEMPLATE_SUPPORT_INVITE = "account-password-support-invite";
+
     public AdminPasswordResetRequestedEvent(String targetSystemId, String adminSystemId) {
         this(targetSystemId, adminSystemId, null);
     }
