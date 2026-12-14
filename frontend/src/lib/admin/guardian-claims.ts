@@ -75,6 +75,23 @@ export const rejectGuardianClaimSchema = z.object({
 });
 export type RejectGuardianClaimValues = z.infer<typeof rejectGuardianClaimSchema>;
 
+/** The dependant's own email, asked for when verifying a claim whose grant ended (the backend requires it). */
+export const verifyEndedClaimSchema = z.object({
+  dependantEmail: z.string().trim()
+    .min(1, 'Enter the dependant\'s own email address.')
+    .max(255, 'The email address must be at most 255 characters')
+    .email('Enter a valid email address'),
+});
+export type VerifyEndedClaimValues = z.infer<typeof verifyEndedClaimSchema>;
+
+/**
+ * True when verifying needs the dependant's own email: the caregiver's access ended and the dependant has a password
+ * the caregiver chose. The link to set a new one goes only to the address the administrator enters.
+ */
+export function needsDependantEmail(claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed'>): boolean {
+  return !claim.grantActive && !claim.managed;
+}
+
 /** Shown wherever a claim can be decided. */
 export const GUARDIAN_CLAIM_STATEMENT =
   'Verify only when you have confirmed that the caregiver is the parent or legal guardian, for example from a birth '
@@ -94,11 +111,13 @@ export async function getGuardianClaim(accessId: number): Promise<AdminGuardianC
 }
 
 /** POST /api/admin/guardian-claims/{accessId}/verify: the note is optional and kept with the decision. */
-export async function verifyGuardianClaim(accessId: number, note?: string): Promise<AdminGuardianClaim> {
-  const { data } = await api.post<AdminGuardianClaim>(
-    `/api/admin/guardian-claims/${accessId}/verify`,
-    note?.trim() ? { reason: note.trim() } : {},
-  );
+export async function verifyGuardianClaim(
+  accessId: number, note?: string, dependantEmail?: string,
+): Promise<AdminGuardianClaim> {
+  const body: { reason?: string; dependantEmail?: string } = {};
+  if (note?.trim()) body.reason = note.trim();
+  if (dependantEmail?.trim()) body.dependantEmail = dependantEmail.trim();
+  const { data } = await api.post<AdminGuardianClaim>(`/api/admin/guardian-claims/${accessId}/verify`, body);
   return data;
 }
 
@@ -121,28 +140,30 @@ export function isClaimDecidable(claim: Pick<AdminGuardianClaim, 'status'>): boo
 export const ENDED_CLAIM_NOTE =
   'The caregiver\'s access ended before a decision. The dependant\'s own account stays locked until you decide. '
   + 'Verifying unlocks it without giving the caregiver access again: a password the caregiver chose is cleared and '
-  + 'the dependant gets a link to set their own. Rejecting keeps it locked.';
+  + 'the dependant gets a link to set their own, at an email address you confirm with them (not the one the '
+  + 'caregiver entered). Rejecting keeps it locked.';
 
 /** The confirmation before verifying a claim. */
-export function verifyConfirmText(claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed' | 'patientEmail'>): string {
+export function verifyConfirmText(
+  claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed'>, dependantEmail?: string,
+): string {
   if (claim.grantActive) {
     return 'The caregiver gets the access they chose when they added the dependant: records and the other permissions, '
       + 'not just the profile. Verify only after checking their proof of guardianship.';
   }
   const signIn = claim.managed
-    ? 'The dependant has no password yet.'
-    : claim.patientEmail
-      ? `The password the caregiver chose is cleared and a link to set a new one goes to ${claim.patientEmail}: `
-        + 'check that this address is the dependant\'s own.'
-      : 'The password the caregiver chose is cleared. The account has no email address, so it stays without a sign-in.';
+    ? 'The dependant has no password yet, so no link is sent.'
+    : `The password the caregiver chose is cleared and a link to set a new one goes only to ${dependantEmail ?? 'the address you entered'}.`;
   return `The caregiver's access already ended and stays ended. Verifying unlocks the dependant's own account. ${signIn}`;
 }
 
 /** The message after a claim was verified. */
-export function verifiedNotice(claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed' | 'patientEmail'>): string {
+export function verifiedNotice(
+  claim: Pick<AdminGuardianClaim, 'grantActive' | 'managed'>, dependantEmail?: string,
+): string {
   if (claim.grantActive) return 'The claim was verified. The caregiver was told and now has the access they chose.';
   return 'The claim was verified. The caregiver\'s access stays ended.'
-    + (!claim.managed && claim.patientEmail ? ' The dependant was sent a link to set their own password.' : '');
+    + (!claim.managed && dependantEmail ? ` A link to set their own password was sent to ${dependantEmail}.` : '');
 }
 
 /** Number of claims waiting for verification (for the admin home overview). */

@@ -17,8 +17,8 @@ import { MobileMessageCareTeamButton } from '../../messages/messaging-actions';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useResource } from '@/hooks/use-resource';
 import {
-  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, keepableDataFlags, lockedBy, narrowingDraftOf, narrowingExpiryError,
-  narrowingLevels, PERMISSION_OPTIONS, planNarrowing,
+  ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, isLockedByManage, keepableDataFlags, lockedBy, narrowingDraftOf, narrowingExpiryError,
+  narrowingLevels, PERMISSION_OPTIONS, planNarrowing, VIEW_HELD_BY_MANAGE_NOTE,
 } from '@/lib/caregiver/access';
 import { fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
 import {
@@ -212,8 +212,8 @@ function MTagInput({ tags, onAdd, onRemove, placeholder, label }: {
   );
 }
 
-function MPermSwitch({ label, value, onChange, disabled = false }: {
-  label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean;
+function MPermSwitch({ label, value, onChange, disabled = false, note }: {
+  label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean; note?: string;
 }) {
   const { s } = useScale();
   return (
@@ -225,8 +225,12 @@ function MPermSwitch({ label, value, onChange, disabled = false }: {
       accessibilityRole="switch"
       accessibilityLabel={label}
       accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={note}
     >
-      <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+        {note ? <Text style={[styles.noneText, { fontSize: s(11) }]}>{note}</Text> : null}
+      </View>
       <View style={[styles.toggle, { width: s(38), height: s(21), borderRadius: s(11) }, value && styles.toggleOn]}>
         <View style={[styles.toggleThumb, { width: s(17), height: s(17), borderRadius: s(9) }, value && styles.toggleThumbOn]} />
       </View>
@@ -784,10 +788,15 @@ export default function PatientProxyMobileProfile({
               <Text style={[styles.permBoxTitle, { fontSize: s(13) }]} accessibilityRole="header">Permissions</Text>
               {PERMISSION_OPTIONS.map(option => {
                 const lock = lockedBy(accessDraft.level, option.flag, accessDraft.flags);
+                const heldByManage = isLockedByManage(accessDraft.level, option.flag, accessDraft.flags);
                 return (
                   <MPermSwitch
                     key={option.flag}
                     label={option.label}
+                    note={heldByManage ? VIEW_HELD_BY_MANAGE_NOTE
+                      : lock === 'on' ? 'Included in Full access.'
+                        : lock === 'off' ? 'Not available with View only.'
+                          : !keepableFlags[option.flag] ? 'Only the patient can give you this.' : undefined}
                     value={lock ? lock === 'on' : accessDraft.flags[option.flag] && keepableFlags[option.flag]}
                     disabled={!!lock || !keepableFlags[option.flag]}
                     onChange={value => setAccessDraft(previous => ({

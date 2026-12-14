@@ -94,6 +94,11 @@ export function lockedBy(level: AccessLevel, flag: DataFlag, flags?: Partial<Dat
   return null;
 }
 
+const MANAGE_CARE_PLAN_LABEL = PERMISSION_OPTIONS.find(o => o.flag === 'canManageCarePlan')?.label ?? 'Manage care plan';
+
+/** The note under "View care plans" while it is held on by the manage switch (web and mobile). */
+export const VIEW_HELD_BY_MANAGE_NOTE = `On while "${MANAGE_CARE_PLAN_LABEL}" is on.`;
+
 /** True when the switch is held on by "Manage care plan" rather than by the access level. */
 export function isLockedByManage(level: AccessLevel, flag: DataFlag, flags?: Partial<DataFlags>): boolean {
   return lockedBy(level, flag) === null && lockedBy(level, flag, flags) === 'on';

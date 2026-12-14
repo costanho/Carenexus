@@ -76,10 +76,16 @@ public class GuardianClaimAdminService {
 
     @Transactional
     public AdminGuardianClaimResponse verify(Integer accessId, String note) {
+        return verify(accessId, note, null);
+    }
+
+    /** As {@link #verify(Integer, String)}, with the dependant's own email for a claim whose grant ended. */
+    @Transactional
+    public AdminGuardianClaimResponse verify(Integer accessId, String note, String dependantEmail) {
         authorizationService.requireAdmin();
         String adminSystemId = authorizationService.currentSystemId();
         requireClaim(accessId);
-        DependentAccess saved = caregiverService.verifyGuardianClaim(adminSystemId, accessId, note);
+        DependentAccess saved = caregiverService.verifyGuardianClaim(adminSystemId, accessId, note, dependantEmail);
         notifyDecision(saved);
         return load(accessId);
     }

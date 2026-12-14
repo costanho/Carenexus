@@ -10,7 +10,8 @@ import { useAction } from '@/hooks/use-action';
 import { useAdminGuardianClaim, useAdminGuardianClaims } from '@/hooks/use-admin-guardian-claims';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import {
-  claimCaregiverName, claimPatientName, ENDED_CLAIM_NOTE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL, verifiedNotice, verifyConfirmText,
+  claimCaregiverName, claimPatientName, ENDED_CLAIM_NOTE, GUARDIAN_CLAIM_STATEMENT, GUARDIAN_CLAIM_STATUS_LABEL, needsDependantEmail, verifiedNotice, verifyConfirmText,
+  verifyEndedClaimSchema, type VerifyEndedClaimValues,
   GUARDIAN_CLAIM_STATUSES, guardianClaimState, isClaimDecidable, isGuardianClaimStatus, rejectGuardianClaim, rejectGuardianClaimSchema,
   verifyGuardianClaim, type AdminGuardianClaim, type GuardianClaimStatus, type RejectGuardianClaimValues,
 } from '@/lib/admin/guardian-claims';
@@ -94,7 +95,13 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
   const [notice, setNotice] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const verify = useAction(() => verifyGuardianClaim(accessId), { errorMessage: 'The claim could not be verified.' });
+  const verify = useAction((dependantEmail?: string) => verifyGuardianClaim(accessId, undefined, dependantEmail), {
+    errorMessage: 'The claim could not be verified.',
+  });
+  const emailForm = useForm<VerifyEndedClaimValues>({
+    resolver: zodResolver(verifyEndedClaimSchema),
+    defaultValues: { dependantEmail: '' },
+  });
   const reject = useAction((reason: string) => rejectGuardianClaim(accessId, reason), {
     errorMessage: 'The claim could not be rejected.',
   });
@@ -113,22 +120,28 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
     setNotice(message);
   };
 
-  const onVerify = async () => {
+  const verifyWith = async (dependantEmail?: string) => {
     if (!claim) return;
     const confirmed = await confirmAction(
       `Verify ${claimCaregiverName(claim)} as guardian of ${claimPatientName(claim)}?`,
-      verifyConfirmText(claim),
+      verifyConfirmText(claim, dependantEmail),
       'Verify guardian',
     );
     if (!confirmed) return;
     setNotice(null);
-    const result = await verify.run();
+    const result = await verify.run(dependantEmail);
     if (result.ok) {
-      applied(result.data, verifiedNotice(claim));
-    } else if (result.error && (result.error.status === 409 || result.error.status === 404)) {
-      detail.refetch();
+      emailForm.reset({ dependantEmail: '' });
+      applied(result.data, verifiedNotice(claim, dependantEmail));
+    } else if (result.error) {
+      if (dependantEmail) applyFieldErrors(result.error, emailForm.setError, ['dependantEmail']);
+      if (result.error.status === 404 || (result.error.status === 409 && !dependantEmail)) detail.refetch();
     }
   };
+  // An ended claim of a dependant with a password: the link goes only to the address the administrator enters.
+  const onVerify = claim && needsDependantEmail(claim)
+    ? emailForm.handleSubmit(({ dependantEmail }) => verifyWith(dependantEmail.trim().toLowerCase()))
+    : () => verifyWith();
 
   const onReject = handleSubmit(async ({ reason }) => {
     setFormError(null);
@@ -207,6 +220,22 @@ function ClaimPanel({ accessId, onClose, onChanged }: {
             <Text style={styles.decisionTitle} accessibilityRole="header" {...ariaLevel(3)}>Decision</Text>
             <Banner tone="warning" text={GUARDIAN_CLAIM_STATEMENT} />
             {!claim.grantActive ? <Banner tone="info" text={ENDED_CLAIM_NOTE} /> : null}
+            {!rejecting && needsDependantEmail(claim) ? (
+              <TextField
+                control={emailForm.control}
+                name="dependantEmail"
+                label="Dependant's own email address"
+                required
+                inputMode="email"
+                autoComplete="off"
+                autoCapitalize="none"
+                maxLength={255}
+                hint={claim.patientEmail
+                  ? `The caregiver entered ${claim.patientEmail}. Confirm the dependant's own address with them; the link to set their password goes only here.`
+                  : 'Confirm the address with the dependant. The link to set their password goes only here.'}
+                disabled={verify.pending}
+              />
+            ) : null}
             {rejecting ? (
               <View style={styles.form}>
                 <FormError message={formError} />

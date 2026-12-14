@@ -7,7 +7,7 @@ import {
 import { apiError } from '@/lib/api/errors';
 import { useIdempotencyKey } from '@/lib/api/idempotency';
 import {
-  ACCESS_LEVEL_OPTIONS, allDataFlags, isLockedByManage, PERMISSION_OPTIONS, presetDataFlags,
+  ACCESS_LEVEL_OPTIONS, allDataFlags, isLockedByManage, PERMISSION_OPTIONS, presetDataFlags, VIEW_HELD_BY_MANAGE_NOTE,
 } from '@/lib/caregiver/access';
 import { createDependent } from '@/lib/caregiver/api';
 import { CREATE_DEPENDENT_STEPS, createDependentSchema, toCreateDependentBody } from '@/lib/caregiver/schemas';
@@ -190,8 +190,9 @@ function MTagInput({ tags, onAdd, onRemove, placeholder, s }: {
   );
 }
 
-function MPermSwitch({ label, value, onChange, s, disabled = false }: {
+function MPermSwitch({ label, value, onChange, s, disabled = false, note }: {
   label: string; value: boolean; onChange: (v: boolean) => void; s: (n: number) => number; disabled?: boolean;
+  note?: string;
 }) {
   return (
     <TouchableOpacity
@@ -202,8 +203,12 @@ function MPermSwitch({ label, value, onChange, s, disabled = false }: {
       accessibilityRole="switch"
       accessibilityLabel={label}
       accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={note}
     >
-      <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.permLabel, { fontSize: s(13) }]}>{label}</Text>
+        {note ? <Text style={[styles.cardSub, { fontSize: s(11) }]}>{note}</Text> : null}
+      </View>
       <View style={[styles.toggle, { width: s(40), height: s(22), borderRadius: s(11) }, value && styles.toggleOn]}>
         <View style={[styles.toggleThumb, { width: s(18), height: s(18), borderRadius: s(9) }, value && styles.toggleThumbOn]} />
       </View>
@@ -690,7 +695,8 @@ export default function PatientProxyMobileAddDependent({
                   const held = isLockedByManage(access.access_level, permission.flag, access);
                   return (
                     <MPermSwitch key={permission.flag} label={permission.label} value={access[permission.flag] || held}
-                      disabled={held} onChange={value => setA(permission.flag, value)} s={s} />
+                      disabled={held} note={held ? VIEW_HELD_BY_MANAGE_NOTE : undefined}
+                      onChange={value => setA(permission.flag, value)} s={s} />
                   );
                 })}
               </View>

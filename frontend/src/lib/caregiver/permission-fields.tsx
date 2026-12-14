@@ -2,6 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { ariaLevel, colors, fontSize, radius, SelectField, space, SwitchField } from '@/components/web/ui';
 import {
   ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, isLockedByManage, lockedBy, normaliseDataFlags, PERMISSION_OPTIONS,
+  VIEW_HELD_BY_MANAGE_NOTE,
 } from './access';
 import type { AccessLevel, CommFlag, CommFlags, DataFlag, DataFlags } from './types';
 
@@ -25,11 +26,6 @@ export interface PermissionFieldsProps {
   disabled?:     boolean;
   levelError?:   string | null;
 }
-
-const MANAGE_CARE_PLAN_LABEL = PERMISSION_OPTIONS.find(o => o.flag === 'canManageCarePlan')?.label ?? 'Manage care plan';
-
-/** The note under a switch held on while "Manage ... care plan" is on (shared with the mobile forms). */
-export const VIEW_HELD_BY_MANAGE_NOTE = `On while "${MANAGE_CARE_PLAN_LABEL}" is on.`;
 
 function noteFor(level: AccessLevel, flag: DataFlag, held: DataFlags | undefined, grantorName: string,
   flags: DataFlags): string | undefined {

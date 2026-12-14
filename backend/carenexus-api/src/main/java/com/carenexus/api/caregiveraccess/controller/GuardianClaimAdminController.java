@@ -68,14 +68,17 @@ public class GuardianClaimAdminController {
             description = "ADMIN only. PENDING_VERIFICATION -> VERIFIED: the grant's permissions take effect. A claim "
                     + "whose grant was revoked or expired before the decision can be verified too: the grant stays "
                     + "ended, the dependant's sign-in is unlocked, and a password the caregiver chose is cleared "
-                    + "(sessions ended, a set-password link goes to the dependant's email). Already verified: "
-                    + "returned unchanged. 409 when rejected. Audited GUARDIAN_VERIFY; consent ledger "
+                    + "(sessions ended). The administrator then gives the dependant's own email (dependantEmail, 400 "
+                    + "DEPENDANT_EMAIL_REQUIRED without it): it replaces the address the caregiver entered and gets the "
+                    + "set-password link. Already verified: returned unchanged. 409 when rejected or when the email "
+                    + "belongs to another account. Audited GUARDIAN_VERIFY; consent ledger "
                     + "GUARDIAN_VERIFIED; the caregiver is notified. Body optional.")
     @StandardErrors
     @ApiResponse(responseCode = "200", description = "The claim after verification")
     public ResponseEntity<AdminGuardianClaimResponse> verify(@PathVariable Integer accessId,
                                                              @Valid @RequestBody(required = false) GuardianDecisionRequest body) {
-        return ResponseEntity.ok(service.verify(accessId, body == null ? null : body.reason()));
+        return ResponseEntity.ok(service.verify(accessId, body == null ? null : body.reason(),
+                body == null ? null : body.dependantEmail()));
     }
 
     @PostMapping("/{accessId}/reject")

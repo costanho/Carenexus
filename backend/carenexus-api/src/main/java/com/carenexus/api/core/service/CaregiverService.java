@@ -603,6 +603,20 @@ public class CaregiverService {
      */
     @Transactional
     public DependentAccess verifyGuardianClaim(String adminSystemId, Integer accessId, String note) {
+        return verifyGuardianClaim(adminSystemId, accessId, note, null);
+    }
+
+    /**
+     * As {@link #verifyGuardianClaim(String, Integer, String)}, with the dependant's own email address as the
+     * administrator confirmed it. Required when the grant ended and the dependant has a password the caregiver
+     * chose: the set-password link goes only to this address, never to the one the caregiver typed.
+     *
+     * @throws BadRequestException {@code DEPENDANT_EMAIL_REQUIRED} without it in that case
+     * @throws ConflictException   the address belongs to another account
+     */
+    @Transactional
+    public DependentAccess verifyGuardianClaim(String adminSystemId, Integer accessId, String note,
+                                               String confirmedDependantEmail) {
         DependentAccess access = dependentAccessRepository.findForUpdateById(accessId)
                 .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND_MESSAGE));
         String status = access.getGuardianVerificationStatus();
@@ -619,6 +633,8 @@ public class CaregiverService {
         // own sign-in stays locked while the claim is open, so this is how an administrator unlocks it. The grant
         // itself is not brought back, and a password the caregiver chose is cleared (see resetCaregiverChosenSignIn).
         boolean grantEnded = !access.isCurrentlyInForce();
+        User dependant = grantEnded ? userRepository.findBySystemId(access.getPatientSystemId()).orElse(null) : null;
+        String dependantEmail = grantEnded ? checkConfirmedDependantEmail(dependant, confirmedDependantEmail) : null;
         DependentAccess before = copyOf(access);
         access.setGuardianVerificationStatus(DependentAccess.GUARDIAN_VERIFIED);
         access.setGuardianDecidedAt(Instant.now(clockOrDefault()));
@@ -627,7 +643,7 @@ public class CaregiverService {
         DependentAccess saved = dependentAccessRepository.save(access);
         auditService.logAccountEvent(adminSystemId, "GUARDIAN_VERIFY", RESOURCE, saved.getCaregiverSystemId(), "SUCCESS");
         if (grantEnded) {
-            resetCaregiverChosenSignIn(adminSystemId, saved.getPatientSystemId());
+            resetCaregiverChosenSignIn(adminSystemId, dependant, dependantEmail);
         }
         auditService.logClinicalAccess("UPDATE", RESOURCE, accessId, saved.getPatientSystemId());
         recordGrant(saved, adminSystemId, CaregiverGrantRecordedEvent.GUARDIAN_VERIFIED);
@@ -635,24 +651,65 @@ public class CaregiverService {
         return saved;
     }
 
+    static final String DEPENDANT_EMAIL_REQUIRED_CODE = "DEPENDANT_EMAIL_REQUIRED";
+    static final String DEPENDANT_EMAIL_REQUIRED_MESSAGE = "Enter the dependant's own email address. The link to set "
+            + "their password goes only there, not to the address the caregiver entered.";
+
+    /**
+     * The address the set-password link may go to after verifying an ended claim, or null when no link is sent.
+     * Only an address the administrator gave counts: the stored one was typed by the caregiver.
+     */
+    private String checkConfirmedDependantEmail(User dependant, String confirmed) {
+        String email = blankToNull(confirmed);
+        email = email == null ? null : email.toLowerCase(Locale.ROOT);
+        if (dependant == null || dependant.getClosedAt() != null) {
+            return null;
+        }
+        if (email == null) {
+            if (dependant.getPasswordHash() != null) {
+                throw new BadRequestException(DEPENDANT_EMAIL_REQUIRED_CODE, DEPENDANT_EMAIL_REQUIRED_MESSAGE);
+            }
+            return null; // a managed dependant without a sign-in stays so
+        }
+        String systemId = dependant.getSystemId();
+        if (userRepository.findFirstByEmailIgnoreCaseOrderByUserIdAsc(email)
+                .filter(other -> !systemId.equals(other.getSystemId()))
+                .isPresent()) {
+            throw new ConflictException(EMAIL_TAKEN_MESSAGE);
+        }
+        return email;
+    }
+
     /**
      * Verifying a claim whose grant ended must not hand the dependant's account to the caregiver: they chose its
-     * password when they created it, and could sign in as the dependant and grant themselves access again. The
-     * password is cleared, every session ended, and a set-password link goes to the dependant's email address (the
-     * invitation template, as for an invited managed dependant). No email: the account stays without a sign-in.
+     * password (and its email address) when they created it, and could sign in as the dependant and grant themselves
+     * access again. The password is cleared, every session ended, the address the administrator confirmed replaces
+     * the stored one, and the set-password link goes there (template account-password-guardian-verified). Without a
+     * confirmed address (only possible when there was no password) nothing is sent.
      */
-    private void resetCaregiverChosenSignIn(String adminSystemId, String patientSystemId) {
-        User dependant = userRepository.findBySystemId(patientSystemId).orElse(null);
-        if (dependant == null || dependant.getPasswordHash() == null || dependant.getClosedAt() != null) {
+    private void resetCaregiverChosenSignIn(String adminSystemId, User dependant, String confirmedEmail) {
+        if (dependant == null || dependant.getClosedAt() != null) {
+            return;
+        }
+        String patientSystemId = dependant.getSystemId();
+        boolean hadPassword = dependant.getPasswordHash() != null;
+        if (!hadPassword && confirmedEmail == null) {
             return;
         }
         dependant.setPasswordHash(null);
+        if (confirmedEmail != null) {
+            // The account module's listener reads the stored address inside this transaction: save it first.
+            dependant.setEmail(confirmedEmail);
+        }
         userRepository.saveAndFlush(dependant);
-        authService.revokeAllSessions(patientSystemId);
+        if (hadPassword) {
+            authService.revokeAllSessions(patientSystemId);
+        }
         auditService.logAccountEvent(adminSystemId, "GUARDIAN_VERIFY_SIGN_IN_RESET", ACCOUNT_RESOURCE, patientSystemId,
                 "SUCCESS");
-        if (dependant.getEmail() != null && !dependant.getEmail().isBlank()) {
-            eventPublisher.publishEvent(new AdminPasswordResetRequestedEvent(patientSystemId, adminSystemId));
+        if (confirmedEmail != null) {
+            eventPublisher.publishEvent(new AdminPasswordResetRequestedEvent(patientSystemId, adminSystemId,
+                    AdminPasswordResetRequestedEvent.TEMPLATE_GUARDIAN_VERIFIED));
         }
     }
 

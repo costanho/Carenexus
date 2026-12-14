@@ -3,7 +3,7 @@ package com.carenexus.api.releasegates;
 import com.carenexus.api.auth.model.User;
 import com.carenexus.api.auth.repository.UserRepository;
 import com.carenexus.api.account.password.PasswordTestSupport;
-import com.carenexus.api.account.password.service.PasswordResetTokenService;
+import com.carenexus.api.common.event.AdminPasswordResetRequestedEvent;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -255,16 +255,44 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         assertFalse(claim.path("grantActive").asBoolean());
         assertEquals("kuda.moyo@example.com", claim.path("patientEmail").asText());
 
-        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
+        // The address on file was typed by the caregiver: verifying needs the dependant's own, confirmed by the admin
+        MvcResult noEmail = doPost(CLAIMS + "/" + accessId + "/verify", admin, null);
+        assertEquals(400, status(noEmail), noEmail.getResponse().getContentAsString());
+        assertEquals("DEPENDANT_EMAIL_REQUIRED", json(noEmail).path("code").asText());
+        assertEquals("PENDING_VERIFICATION", jdbc.queryForObject(
+                "SELECT guardian_verification_status FROM dependent_access WHERE access_id = ?", String.class, accessId),
+                "nothing changed");
+        assertEquals(409, status(doPost(CLAIMS + "/" + accessId + "/verify", admin,
+                Map.of("dependantEmail", caregiver.getEmail()))), "another account's address");
+
+        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin,
+                Map.of("dependantEmail", "Kuda.Own@Example.com"))));
         // The password the caregiver chose no longer works: the dependant sets their own from the emailed link
         assertNotEquals(200, status(login("kuda.moyo@example.com")), "the caregiver-chosen password is cleared");
         assertNull(jdbc.queryForObject("SELECT password_hash FROM users WHERE system_id = ?", String.class, dependant));
-        assertEquals(1, PasswordTestSupport.emails(jdbc, PasswordResetTokenService.TEMPLATE_INVITE).stream()
-                .filter(mail -> "kuda.moyo@example.com".equals(mail.to())).count(), "one set-password link");
+        assertEquals("kuda.own@example.com",
+                jdbc.queryForObject("SELECT email FROM users WHERE system_id = ?", String.class, dependant));
+        List<PasswordTestSupport.StoredEmail> links = PasswordTestSupport.emails(jdbc,
+                AdminPasswordResetRequestedEvent.TEMPLATE_GUARDIAN_VERIFIED);
+        assertEquals(1, links.size(), links.toString());
+        assertEquals("kuda.own@example.com", links.get(0).to(), "only the confirmed address gets the link");
+        assertFalse(links.get(0).body().contains("person who invited you"), "never sends them back to the caregiver");
+        assertEquals(0, PasswordTestSupport.count(jdbc, "SELECT COUNT(*) FROM outbound_messages WHERE recipient_address = ?",
+                "kuda.moyo@example.com"), "nothing goes to the caregiver-typed address");
         assertEquals(Boolean.FALSE, jdbc.queryForObject(
                 "SELECT is_active FROM dependent_access WHERE access_id = ?", Boolean.class, accessId), "still revoked");
         assertEquals(403, status(doGet(records(dependant), caregiver)));
         assertEquals(0, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
+    }
+
+    @Test
+    void anEndedClaimOfAManagedDependant_needsNoEmail_andSendsNothing() throws Exception {
+        JsonNode created = createDependant("Tino");
+        int accessId = created.path("accessId").asInt();
+        jdbc.update("UPDATE dependent_access SET is_active = FALSE, revoked_at = now() WHERE access_id = ?", accessId);
+
+        assertEquals(200, status(doPost(CLAIMS + "/" + accessId + "/verify", admin, null)));
+        assertTrue(PasswordTestSupport.emails(jdbc, AdminPasswordResetRequestedEvent.TEMPLATE_GUARDIAN_VERIFIED).isEmpty());
     }
 
     @Test
@@ -279,7 +307,8 @@ class GuardianVerificationReleaseGateTest extends CommittedIntegrationTest {
         assertEquals(2, json(doGet(CLAIMS + "?status=PENDING_VERIFICATION", admin)).path("totalElements").asInt());
         assertFalse(json(doGet(CLAIMS + "/" + verifiedId, admin)).path("grantActive").asBoolean(), "expired = ended");
 
-        assertEquals(200, status(doPost(CLAIMS + "/" + verifiedId + "/verify", admin, null)));
+        assertEquals(200, status(doPost(CLAIMS + "/" + verifiedId + "/verify", admin,
+                Map.of("dependantEmail", "rufaro.own@example.com"))));
         assertNull(jdbc.queryForObject("SELECT password_hash FROM users WHERE system_id = ?", String.class,
                 verifiedLater.path("patientSystemId").asText()), "an expired grant counts as ended");
         assertEquals(403, status(doGet(records(verifiedLater.path("patientSystemId").asText()), caregiver)));
