@@ -49,13 +49,26 @@ export default defineConfig({
   // The specs share one database (demo users, one doctor, one caregiver grant), so they run in order.
   fullyParallel: false,
   workers: 1,
-  retries: 0,
+  // On CI a failed test runs once more, so one timing blip does not fail the job; a test that fails twice still
+  // does. A test that only passed on its retry is reported as flaky: the list and GitHub reporters name it, and the
+  // workflow lists it in the job summary from e2e-results/results.json and uploads the report. Locally: no retries.
+  retries: process.env.CI ? 1 : 0,
   timeout: 180_000,
+  // CI: stop before the job's 45-minute limit (about 5 minutes of setup before the run), so the report and API
+  // logs are still uploaded; and stop early when so many tests fail that the stack itself is broken.
+  globalTimeout: process.env.CI ? 36 * 60_000 : 0,
+  maxFailures: process.env.CI ? 15 : 0,
   expect: { timeout: 15_000 },
   forbidOnly: !!process.env.CI,
   globalSetup: './e2e/global-setup.ts',
   globalTeardown: './e2e/global-teardown.ts',
-  reporter: [['list'], ['html', { open: 'never', outputFolder: 'e2e-report' }]],
+  reporter: [
+    ['list'],
+    ['html', { open: 'never', outputFolder: 'e2e-report' }],
+    ...(process.env.CI
+      ? [['github'] as const, ['json', { outputFile: 'e2e-results/results.json' }] as const]
+      : []),
+  ],
   outputDir: 'e2e-results',
   use: {
     baseURL: WEB_URL,

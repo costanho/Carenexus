@@ -4,7 +4,7 @@ import { setAppointmentStart } from './support/db';
 import { JAMES, THOMAS } from './support/env';
 import {
   type MonitoredPage, PATIENT_SECTIONS, SMOKE_PREFIX, apiIdle, expectNoArtifacts, futureDay,
-  signedInPage, smokeTag, visit,
+  pickDate, searchDoctors, signedInPage, smokeTag, visit,
 } from './support/smoke';
 import { openSectionAt } from './support/ui';
 
@@ -55,17 +55,6 @@ async function freeSlots(api: Clients, count: number): Promise<Slot[]> {
     out.push(s);
   }
   return out;
-}
-
-/** Selects a day in a CalendarPicker inside `scope` (moves forward month by month as needed). */
-async function pickDate(scope: Locator, days: number): Promise<void> {
-  const { label } = futureDay(days);
-  const day = scope.getByRole('button', { name: label, exact: true });
-  for (let i = 0; i < 4 && !(await day.isVisible()); i++) {
-    await scope.getByRole('button', { name: 'Next month' }).click();
-  }
-  await day.click();
-  await expect(scope.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
 }
 
 /** Chooses a start time in the slot picker labelled `group`. */
@@ -153,7 +142,7 @@ test.describe('smoke appointments', () => {
         await visit(page, section(PATIENT_SECTIONS, 'Book Appointment'));
         await page.getByRole('button', { name: type === 'IN_PERSON' ? /^In Person/ : /^Video Call/ }).click();
 
-        await page.getByLabel('Search doctors').fill('Banda');
+        await searchDoctors(page, 'Banda');
         await page.getByRole('button', { name: /^Dr\. James Banda/ }).click();
 
         // Duration first: the times offered depend on it.
@@ -360,7 +349,7 @@ test.describe('smoke appointments', () => {
     await visit(page, section(PATIENT_SECTIONS, 'Book Appointment'));
     const video = page.getByRole('button', { name: /^Video Call/ });
     await video.click();
-    await page.getByLabel('Search doctors').fill('Banda');
+    await searchDoctors(page, 'Banda');
     const doc = page.getByRole('button', { name: /^Dr\. James Banda/ });
     await doc.click();
     await expect(video, 'chosen appointment type is announced as selected').toHaveAttribute('aria-pressed', 'true');

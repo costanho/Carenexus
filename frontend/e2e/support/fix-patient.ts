@@ -105,16 +105,8 @@ export async function cancelFixAppointments(thomas: Api): Promise<void> {
 
 // ── Pickers (same controls as the booking form and the reschedule panel) ────
 
-/** Selects a day in a CalendarPicker inside `scope` (moves forward month by month as needed). */
-export async function pickDate(scope: Locator, days: number): Promise<void> {
-  const { label } = futureDay(days);
-  const day = scope.getByRole('button', { name: label, exact: true });
-  for (let i = 0; i < 4 && !(await day.isVisible()); i++) {
-    await scope.getByRole('button', { name: 'Next month' }).click();
-  }
-  await day.click();
-  await expect(scope.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
-}
+/** Selects a day in a CalendarPicker inside `scope` (shared with the smoke suite). */
+export { pickDate } from './smoke';
 
 /** Selects a time in a TimePicker inside `scope` through its AM/PM, Hour and Minute radio groups. */
 export async function pickTime(scope: Locator, hour24: number, minute: number): Promise<void> {

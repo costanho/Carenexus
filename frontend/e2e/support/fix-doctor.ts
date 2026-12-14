@@ -82,16 +82,8 @@ export function cardOf(page: Page, reason: string, control: Locator): Locator {
   return page.locator('div').filter({ has: page.getByText(reason, { exact: true }) }).filter({ has: control }).last();
 }
 
-/** Selects a day in a CalendarPicker inside `scope`, moving forward month by month as needed. */
-export async function pickDate(scope: Locator, days: number): Promise<void> {
-  const { label } = futureDay(days);
-  const day = scope.getByRole('button', { name: label, exact: true });
-  for (let i = 0; i < 4 && !(await day.isVisible()); i++) {
-    await scope.getByRole('button', { name: 'Next month' }).click();
-  }
-  await day.click();
-  await expect(scope.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
-}
+/** Selects a day in a CalendarPicker inside `scope` (shared with the smoke suite). */
+export { pickDate } from './smoke';
 
 /** "h:mm AM/PM" as the doctor's reschedule time slots name it. */
 export function slotLabel(s: Slot): string {
@@ -106,10 +98,15 @@ export function clinicDateLabel(days: number): string {
 
 /** Patient > My Appointments: reveals (pages through "Show N more") the card for `reason`. */
 export async function revealPatientAppointment(page: Page, reason: string): Promise<Locator> {
-  const text = page.getByText(reason, { exact: true });
+  // Scoped to the list: the "Upcoming appointment" side panel can show the same reason when it is the next visit.
+  const list = page.getByRole('main', { name: 'My Appointments', exact: true });
+  const text = list.getByText(reason, { exact: true });
   for (let i = 0; i < 30 && !(await text.isVisible()); i++) {
-    await page.getByText(/^Show \d+ more appointments?$/).click();
+    await page.getByRole('button', { name: /^Show (\d+ )?more appointments?$/ }).click();
   }
   await expect(text).toBeVisible();
-  return cardOf(page, reason, page.getByRole('button', { name: /Show details|Show less/ }));
+  return list.locator('div')
+    .filter({ has: page.getByText(reason, { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: /Show details|Show less/ }) })
+    .last();
 }

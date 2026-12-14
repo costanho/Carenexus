@@ -451,8 +451,50 @@ jobs:
           for p in $PROJECTS; do args+=("--project=$p"); done
           npx playwright test "${args[@]}"
 
+      # On CI a failed test runs once more (frontend/playwright.config.ts). A test that passed only on that retry
+      # is flaky: it does not fail the job, but it is listed here and its report is uploaded, so it gets fixed.
+      # Playwright also calls a test flaky when its retry skipped itself at runtime (test.skip inside the test,
+      # e.g. a time-of-day guard): nothing passed, so that one fails the job like any other failure.
+      - name: Report flaky tests
+        id: flaky
+        if: always() && steps.projects.outputs.run == 'true'
+        working-directory: frontend
+        run: |
+          results=e2e-results/results.json
+          if [ ! -f "$results" ]; then
+            echo "No $results (the run did not finish)."
+            exit 0
+          fi
+          list() {
+            jq -r --arg passed "$1" '[.. | objects | select(has("specs")) | .specs[]
+              | select(any(.tests[]; .status == "flaky"
+                  and (([.results[].status] | index("passed")) != null) == ($passed == "yes")))
+              | "\(.file):\(.line) \(.title)"] | .[]' "$results"
+          }
+          flaky="$(list yes)"
+          unpassed="$(list no)"
+          if [ -n "$flaky$unpassed" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$flaky" ]; then
+            {
+              echo "### Flaky end-to-end tests (passed only on retry)"
+              echo
+              echo "$flaky" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$unpassed" ]; then
+            {
+              echo "### End-to-end tests that failed and were skipped on retry (never passed)"
+              echo
+              echo "$unpassed" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "$unpassed" | while IFS= read -r t; do echo "::error title=E2E test failed, retry skipped::$t"; done
+            exit 1
+          fi
+
       - name: Upload Playwright report
-        if: failure()
+        if: failure() || cancelled() || steps.flaky.outputs.found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: e2e-report-${{ github.event_name }}
@@ -462,7 +504,7 @@ jobs:
           retention-days: 7
 
       - name: API logs on failure
-        if: failure()
+        if: failure() || cancelled()
         run: |
           cat compose-up.log || true
           docker compose logs --no-color --tail=300 carenexus-api livekit || true

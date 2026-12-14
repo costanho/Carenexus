@@ -1,12 +1,12 @@
-import { expect, type Locator, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import type { RegisteredUser } from './support/accounts';
 import { Api, listAppointments } from './support/api';
 import { THOMAS, runTag } from './support/env';
-import { type MonitoredPage, signedInPage } from './support/smoke';
+import { type MonitoredPage, pickCalendarDay, searchDoctors, signedInPage } from './support/smoke';
 import { escapeRe, sectionMain } from './support/ui';
 import {
   apiLogin, apiResponse, type BookingRules, bookingRules, clinicalDoctor, clinicDayPlus, doctorSlots, hhmm,
-  isoWeekday, longDateLabel, openAt, throwawayPatient,
+  isoWeekday, openAt, throwawayPatient,
 } from './flows/clinical-helpers';
 
 // Flow: booking against a doctor's availability.
@@ -26,41 +26,6 @@ import {
 const SLOT = 30;
 const PHONE_IN_FORM = '+263 77 123 4567';
 const PHONE_BY_API = '+263 71 555 0100';
-
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
-  'November', 'December'];
-
-/** Months since year 0 of a calendar heading such as "November 2026". */
-function monthIndex(label: string): number {
-  const [name, year] = label.trim().split(/\s+/);
-  return Number(year) * 12 + MONTH_NAMES.indexOf(name);
-}
-
-/**
- * Selects `date` in a booking calendar inside `scope`. Waits for the calendar to render, then moves forward one
- * month at a time (waiting for the heading to change after each step) until the heading names the month of `date`.
- */
-async function pickCalendarDay(scope: Locator, date: string): Promise<void> {
-  const [y, m] = date.split('-').map(Number);
-  const target = `${MONTH_NAMES[m - 1]} ${y}`;
-  const next = scope.getByRole('button', { name: 'Next month', exact: true });
-  const heading = scope.getByText(new RegExp(`^(${MONTH_NAMES.join('|')}) \\d{4}$`));
-  await expect(next, 'the calendar is shown').toBeVisible();
-  await expect(heading).toBeVisible();
-
-  for (let i = 0; i < 13; i++) {
-    const shown = ((await heading.textContent()) ?? '').trim();
-    if (shown === target) break;
-    expect(monthIndex(shown), `the calendar shows ${shown}, before ${target}`).toBeLessThan(monthIndex(target));
-    await next.click();
-    await expect(heading).not.toHaveText(shown);
-  }
-  await expect(heading).toHaveText(target);
-
-  const day = scope.getByRole('button', { name: longDateLabel(date), exact: true });
-  await day.click();
-  await expect(day).toHaveAttribute('aria-pressed', 'true');
-}
 
 test('the website booking form displays the clinic time zone supplied by the API', async ({ browser }) => {
   const patient = await signedInPage(browser, THOMAS);
@@ -243,7 +208,7 @@ test.describe('flow: booking from a doctor\'s availability', () => {
     });
 
     await test.step('only the doctor\'s free times are offered', async () => {
-      await main.getByLabel('Search doctors').fill(doctor.lastName);
+      await searchDoctors(main, doctor.lastName);
       const card = main.getByRole('group', { name: 'Doctors' }).getByRole('button', { name: new RegExp(escapeRe(doctor.lastName)) });
       await card.click();
       await expect(card).toHaveAttribute('aria-pressed', 'true');

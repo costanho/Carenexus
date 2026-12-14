@@ -9,7 +9,7 @@ import {
   signedInCountingPage,
 } from './support/fix-patient';
 import {
-  type MonitoredPage, PATIENT_SECTIONS, type Section, apiIdle, expectNoArtifacts, futureDay, signedInPage, visit,
+  type MonitoredPage, PATIENT_SECTIONS, type Section, apiIdle, expectNoArtifacts, futureDay, searchDoctors, signedInPage, visit,
 } from './support/smoke';
 
 // Patient web fixes: doctor names, Patient ID, reschedule confirmation, one shared appointment
@@ -121,9 +121,9 @@ test.describe('patient fixes', () => {
 
     await visit(page, section('Book Appointment'));
     // Seed rows whose stored first name already starts with "Dr." (DOC-00005..00009).
-    await page.getByLabel('Search doctors').fill('Kariuki');
+    await searchDoctors(page, 'Kariuki');
     await expect(page.getByRole('button', { name: /^Dr\. Michael Kariuki/ })).toBeVisible();
-    await page.getByLabel('Search doctors').fill('');
+    await searchDoctors(page, '');
     const more = page.getByRole('button', { name: /^Show more doctors/ });
     if (await more.isVisible()) await more.click();
     await expect(page.getByRole('button', { name: /^Dr\. James Banda/ })).toBeVisible();
@@ -223,7 +223,7 @@ test.describe('patient fixes', () => {
     await apiIdle(page);
     expect(gets(apptList), 'opening Book Appointment refreshes the list once').toBeLessThanOrEqual(2);
     await page.getByRole('button', { name: /^In Person/ }).click();
-    await page.getByLabel('Search doctors').fill('Banda');
+    await searchDoctors(page, 'Banda');
     await page.getByRole('button', { name: /^Dr\. James Banda/ }).click();
     const form = page.locator('div')
       .filter({ has: page.getByText('Date & Time', { exact: true }) })
@@ -297,7 +297,7 @@ test.describe('patient fixes', () => {
     await pressed(video);
     await expect(page.getByRole('button', { name: /^In Person/ })).toHaveAttribute('aria-pressed', 'false');
 
-    await page.getByLabel('Search doctors').fill('Banda');
+    await searchDoctors(page, 'Banda');
     const doc = page.getByRole('button', { name: /^Dr\. James Banda/ });
     await doc.click();
     await pressed(doc);
@@ -322,7 +322,9 @@ test.describe('patient fixes', () => {
     const time = (await first.getAttribute('aria-label')) ?? (await first.innerText());
     await first.click();
     await pressed(times.getByRole('button', { name: time, exact: true }));
-    await expect(page.getByText(`${time} CAT`, { exact: true }), 'the summary shows the chosen time').toBeVisible();
+    // Inside the form: the "Upcoming appointment" side panel shows the same text when the next visit is at that time.
+    const main = page.getByRole('main', { name: 'Book Appointment', exact: true });
+    await expect(main.getByText(`${time} CAT`, { exact: true }), 'the summary shows the chosen time').toBeVisible();
   });
 
   test('every patient section title is a heading', async ({ browser }) => {

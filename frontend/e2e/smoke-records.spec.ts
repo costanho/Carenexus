@@ -97,6 +97,8 @@ test.describe('smoke clinical records', () => {
       }
       // Today's doses (gap G2): mark one taken and undo it, so the seed state is kept for later runs.
       await expect(page.getByRole('heading', { name: "Today's schedule" })).toBeVisible();
+      // The compact schedule loader has no visible text, so visit() and apiIdle do not wait for it.
+      await expect(page.getByRole('status', { name: 'Loading your schedule', exact: true }), "today's schedule loaded").toHaveCount(0);
       const mark = page.getByRole('button', { name: /^Mark taken, / }).first();
       if (await mark.isVisible().catch(() => false)) {
         // The dose's own context ("Metformin 850mg at 08:00"), so Undo puts back this dose and not an earlier one

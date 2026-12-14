@@ -330,6 +330,76 @@ export function futureDay(days: number): { iso: string; label: string; date: Dat
   };
 }
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** The CalendarPicker's month header, e.g. "January 2027". */
+const MONTH_HEADER = new RegExp(`^(${MONTH_NAMES.join('|')}) \\d{4}$`);
+
+/** Selects the day `days` from today (clinic calendar) in the CalendarPicker inside `scope`; see pickCalendarDay. */
+export async function pickDate(scope: Locator, days: number): Promise<void> {
+  await pickCalendarDay(scope, futureDay(days).iso);
+}
+
+/**
+ * Selects `isoDate` (YYYY-MM-DD) in the CalendarPicker inside `scope`. It pages forward one month at a time and
+ * waits for each new month to render, then presses the day until it is selected: a press is lost when the page
+ * moves under the pointer between mouse down and up (a list above the calendar re-rendering).
+ */
+export async function pickCalendarDay(scope: Locator, isoDate: string): Promise<void> {
+  const [y, m] = isoDate.split('-').map(Number);
+  const want = y * 12 + (m - 1);
+  // The day buttons are named like formatLongDate in the app: "Tuesday, January 19, 2027".
+  const label = new Date(`${isoDate}T00:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+  });
+  const header = scope.getByText(MONTH_HEADER);
+  const shownMonth = async (): Promise<number> => {
+    const [month, year] = ((await header.textContent({ timeout: 1_000 }).catch(() => null)) ?? '').trim().split(' ');
+    return MONTH_NAMES.includes(month) ? Number(year) * 12 + MONTH_NAMES.indexOf(month) : NaN;
+  };
+  await expect(header, 'the calendar is shown').toBeVisible();
+  for (let i = 0; i < 13; i++) {
+    const shown = await shownMonth();
+    if (shown === want) break;
+    expect(shown, `the calendar shows a month before ${label}`).toBeLessThan(want);
+    await scope.getByRole('button', { name: 'Next month', exact: true }).click();
+    await expect.poll(shownMonth, 'the next month is shown').toBe(shown + 1);
+  }
+  const day = scope.getByRole('button', { name: label, exact: true });
+  await expect(day, `${label} can be chosen`).toBeEnabled();
+  await expect(async () => {
+    if ((await day.getAttribute('aria-pressed', { timeout: 1_000 })) !== 'true') await day.click({ timeout: 2_000 });
+    await expect(day).toHaveAttribute('aria-pressed', 'true', { timeout: 1_000 });
+  }, `${label} is selected`).toPass({ timeout: 15_000 });
+  // The chip under the calendar, not the booking Summary's "Date" row, which has the same text. The calendar is the
+  // innermost element holding both the month header and the day ("has" locators are page-level, not chained).
+  const page = scope.page();
+  const calendar = scope.locator('div')
+    .filter({ has: page.getByText(MONTH_HEADER) })
+    .filter({ has: page.getByRole('button', { name: label, exact: true }) })
+    .last();
+  await expect(calendar.getByText(label, { exact: true }), 'selected date shown').toBeVisible();
+}
+
+/**
+ * Types `text` into the booking form's "Search doctors" box and waits until the filtered list has loaded. The box
+ * asks the directory 300 ms after typing stops and swaps the list for a spinner meanwhile, which moves everything
+ * below it (duration, calendar): a click there during that swap can be lost.
+ */
+export async function searchDoctors(scope: Page | Locator, text: string): Promise<void> {
+  const page = 'page' in scope ? scope.page() : scope;
+  const want = text.trim();
+  const loaded = page.waitForResponse(r => {
+    if (r.request().method() !== 'GET') return false;
+    const url = new URL(r.url());
+    return url.pathname.endsWith('/api/doctors/profile/directory')
+      && url.searchParams.get('page') === '0'
+      && (url.searchParams.get('query') ?? '') === want;
+  });
+  await scope.getByLabel('Search doctors', { exact: true }).fill(text);
+  expect((await loaded).ok(), `the doctor directory answers the search "${want}"`).toBe(true);
+  await expect(scope.getByRole('status', { name: 'Loading doctors…', exact: true }), 'the doctor list has loaded').toHaveCount(0);
+}
+
 /**
  * Page-level horizontal overflow at the current viewport: the document scrolls sideways, or a
  * visible element sticks out past the right edge and is not inside a horizontally scrollable
