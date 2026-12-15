@@ -13,8 +13,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.carenexus.api.reminders.ReminderFixtures.clinicToday;
 import static com.carenexus.api.reminders.ReminderFixtures.createBody;
@@ -38,6 +40,9 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
     private static final String NOT_CARE_TEAM = "You are not part of this patient's care team";
     private static final String NO_PROXY = "You don't have active proxy access to this patient";
     private static final String NO_MANAGE = "Your proxy access for this patient does not allow managing the care plan";
+    private static final String NOT_FOUND = "Reminder not found";
+    private static final String TYPE_DENIED =
+            "Your proxy access for this patient does not cover this type of reminder";
     private static final String NOT_CREATOR =
             "Only the person who created this reminder, the patient or an administrator can delete it";
 
@@ -150,6 +155,12 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
         });
         assertError(403, NO_PROXY, doPost(BASE, caregiver, createBody(patient.getSystemId())));
         grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+        // createBody is a VITAL_SIGN reminder: managing the care plan is not enough to write one
+        assertError(403, TYPE_DENIED, doPost(BASE, caregiver, createBody(patient.getSystemId())));
+        grantAccess(caregiver, patient, a -> {
+            a.setCanManageCarePlan(true);
+            a.setCanViewRecords(true);
+        });
         JsonNode byCaregiver = create(createBody(patient.getSystemId()), caregiver);
         assertEquals(caregiver.getSystemId(), byCaregiver.path("createdBySystemId").asText());
         assertEquals(patient.getSystemId(), byCaregiver.path("patientSystemId").asText());
@@ -266,8 +277,12 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
         assertError(403, NOT_CARE_TEAM, doGet(listUrl(patient.getSystemId()), otherDoctor));
         assertError(403, NO_PROXY, doGet(listUrl(patient.getSystemId()), caregiver));
 
-        // Any active grant may read, whatever its flags; an expired one may not
+        // Any active grant may list, but sees only the types it covers; an expired one may not list
         grantAccess(caregiver, patient, a -> { });
+        MvcResult noTypes = doGet(listUrl(patient.getSystemId()), caregiver);
+        assertStatus(200, noTypes);
+        assertEquals(0, json(noTypes).path("totalElements").asInt());
+        grantAccess(caregiver, patient, a -> a.setCanViewRecords(true));
         MvcResult readOnly = doGet(listUrl(patient.getSystemId()), caregiver);
         assertStatus(200, readOnly);
         assertFalse(json(readOnly).path("content").get(0).path("canDelete").asBoolean());
@@ -345,6 +360,12 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
         grantAccess(caregiver, patient, a -> a.setCanViewRecords(true));
         assertError(403, NO_MANAGE, doPatch(url, caregiver, Map.of("isActive", false)));
         grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+        // a VITAL_SIGN reminder the grant cannot read does not exist for this caregiver
+        assertError(404, NOT_FOUND, doPatch(url, caregiver, Map.of("isActive", false)));
+        grantAccess(caregiver, patient, a -> {
+            a.setCanManageCarePlan(true);
+            a.setCanViewRecords(true);
+        });
         assertEquals("PAUSED", json(doPatch(url, caregiver, Map.of("isActive", false))).path("status").asText());
         assertEquals("ACTIVE", json(doPatch(url, admin, Map.of("isActive", true))).path("status").asText());
 
@@ -355,7 +376,10 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
     @Test
     void viewOnlyExpiredAndRevokedGrants_cannotChangeOrDeleteAReminder() throws Exception {
         // The caregiver created the reminder while the grant allowed it
-        grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+        grantAccess(caregiver, patient, a -> {
+            a.setCanManageCarePlan(true);
+            a.setCanViewRecords(true);
+        });
         int reminderId = create(createBody(patient.getSystemId()), caregiver).path("reminderId").asInt();
         String url = BASE + "/" + reminderId;
 
@@ -464,7 +488,10 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
 
     @Test
     void delete_byThePatientAdminOrCreator_only() throws Exception {
-        grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+        grantAccess(caregiver, patient, a -> {
+            a.setCanManageCarePlan(true);
+            a.setCanViewRecords(true);
+        });
         int byDoctor = create(createBody(patient.getSystemId()), doctor).path("reminderId").asInt();
         int byCaregiver = create(createBody(patient.getSystemId()), caregiver).path("reminderId").asInt();
         int byPatient = create(createBody(patient.getSystemId()), patient).path("reminderId").asInt();
@@ -494,5 +521,83 @@ class ReminderReleaseGateTest extends CommittedIntegrationTest {
             a.setIsActive(false);
         });
         assertError(403, NO_PROXY, doDelete(BASE + "/" + again, caregiver));
+    }
+
+    // ==================== CAREGIVERS AND REMINDER TYPES ====================
+
+    private Map<String, Object> bodyOfType(String type) {
+        Map<String, Object> body = createBody(patient.getSystemId());
+        body.put("type", type);
+        body.put("title", type + " reminder");
+        return body;
+    }
+
+    private Set<String> typesSeenBy(com.carenexus.api.auth.model.User as) throws Exception {
+        Set<String> types = new HashSet<>();
+        json(doGet(listUrl(patient.getSystemId()) + "?size=100", as)).path("content")
+                .forEach(reminder -> types.add(reminder.path("type").asText()));
+        return types;
+    }
+
+    @Test
+    void list_caregiverSeesOnlyTheReminderTypesTheirGrantCovers() throws Exception {
+        for (String type : Reminder.TYPES) {
+            create(bodyOfType(type), patient);
+        }
+        assertEquals(Set.copyOf(Reminder.TYPES), typesSeenBy(patient));
+        assertEquals(Set.copyOf(Reminder.TYPES), typesSeenBy(doctor));
+        assertEquals(Set.copyOf(Reminder.TYPES), typesSeenBy(admin));
+
+        grantAccess(caregiver, patient, a -> a.setCanViewAppointments(true));
+        assertEquals(Set.of("APPOINTMENT"), typesSeenBy(caregiver));
+        // totals count only what the caregiver may see
+        assertEquals(1, json(doGet(listUrl(patient.getSystemId()), caregiver)).path("totalElements").asInt());
+
+        grantAccess(caregiver, patient, a -> a.setCanViewMedications(true));
+        assertEquals(Set.of("MEDICATION"), typesSeenBy(caregiver));
+        grantAccess(caregiver, patient, a -> a.setCanViewLabResults(true));
+        assertEquals(Set.of("LAB_FOLLOWUP"), typesSeenBy(caregiver));
+        grantAccess(caregiver, patient, a -> a.setCanViewImaging(true));
+        assertEquals(Set.of("LAB_FOLLOWUP"), typesSeenBy(caregiver));
+        grantAccess(caregiver, patient, a -> a.setCanViewCarePlans(true));
+        assertEquals(Set.of("CARE_PLAN"), typesSeenBy(caregiver));
+        // managing the care plan implies viewing it, nothing else
+        grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+        assertEquals(Set.of("CARE_PLAN"), typesSeenBy(caregiver));
+        grantAccess(caregiver, patient, a -> a.setCanViewConsultations(true));
+        assertEquals(Set.of("CHECK_IN"), typesSeenBy(caregiver));
+        grantAccess(caregiver, patient, a -> a.setCanViewRecords(true));
+        assertEquals(Set.of("CHECK_IN", "VITAL_SIGN"), typesSeenBy(caregiver));
+        grantAccess(caregiver, patient, a -> a.setAccessLevel("FULL_ACCESS"));
+        assertEquals(Set.copyOf(Reminder.TYPES), typesSeenBy(caregiver));
+    }
+
+    @Test
+    void writes_caregiverCannotTouchOrCreateReminderTypesTheirGrantDoesNotCover() throws Exception {
+        int medication = create(bodyOfType("MEDICATION"), patient).path("reminderId").asInt();
+        int carePlan = create(bodyOfType("CARE_PLAN"), patient).path("reminderId").asInt();
+        grantAccess(caregiver, patient, a -> a.setCanManageCarePlan(true));
+
+        // a type the grant does not cover answers as if the reminder did not exist, and nothing changes
+        assertError(404, NOT_FOUND, doPatch(BASE + "/" + medication, caregiver, Map.of("isActive", false)));
+        assertError(404, NOT_FOUND, doPatch(BASE + "/" + medication, caregiver, Map.of("title", "Changed")));
+        assertError(404, NOT_FOUND, doDelete(BASE + "/" + medication, caregiver));
+        Reminder untouched = reminderRepository.findById(medication).orElseThrow();
+        assertTrue(untouched.active());
+        assertEquals("MEDICATION reminder", untouched.getTitle());
+
+        // a covered type works
+        assertEquals("PAUSED", json(doPatch(BASE + "/" + carePlan, caregiver, Map.of("isActive", false)))
+                .path("status").asText());
+
+        // creating or retyping to an uncovered type is refused and audited
+        assertError(403, TYPE_DENIED, doPost(BASE, caregiver, bodyOfType("MEDICATION")));
+        int own = create(bodyOfType("CARE_PLAN"), caregiver).path("reminderId").asInt();
+        assertError(403, TYPE_DENIED, doPatch(BASE + "/" + own, caregiver, Map.of("type", "MEDICATION")));
+        assertEquals("CARE_PLAN", reminderRepository.findById(own).orElseThrow().getType());
+        assertEquals(2, reminderAudit("ACCESS_DENIED").size());
+
+        // the patient is not limited by type
+        assertStatus(200, doPatch(BASE + "/" + own, patient, Map.of("type", "MEDICATION")));
     }
 }

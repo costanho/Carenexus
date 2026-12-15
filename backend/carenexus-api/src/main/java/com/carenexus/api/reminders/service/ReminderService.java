@@ -20,6 +20,7 @@ import com.carenexus.api.reminders.repository.ReminderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,24 +30,32 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
+import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Reminders addressed to a patient: list, create (manual), edit, pause and resume, delete (manual).
  *
  * Who may do what (every public method checks the current caller first):
  * <ul>
- *   <li>list: {@code requirePatientAccess(patient, PROFILE)}: the patient, a related doctor, a caregiver with any
- *       active grant, an admin;</li>
+ *   <li>list: {@code requirePatientAccess(patient, REMINDERS)}: the patient, a related doctor, a caregiver with any
+ *       active (and, for a caregiver-created dependant, verified) grant, an admin. A caregiver sees only the
+ *       reminder types their grant covers ({@link #TYPE_PERMISSIONS});</li>
  *   <li>create: the patient for themself, a caregiver whose grant gives MANAGE_CARE_PLAN, a treating doctor
  *       ({@link ConsultationService#requireTreatingDoctor}); never an admin;</li>
  *   <li>edit, pause, resume: {@code requirePatientAccess(patient, MANAGE_CARE_PLAN)}; automatic reminders accept
  *       only pause and resume;</li>
  *   <li>delete: the same access, then a doctor or caregiver must also be the creator; manual reminders only.</li>
  * </ul>
+ * A caregiver never sees or changes a reminder whose type their grant does not cover: it is left out of the list,
+ * editing or deleting it answers 404 as if it did not exist, and creating one or changing a reminder to that type
+ * answers 403. Patients, doctors and admins are not limited by type.
  * Reminders addressed to someone other than the patient (doctor review reminders) are managed by events only and
  * answer 404 here. Every successful read and write is audited with resource {@value #RESOURCE}. Times are clinic
  * wall-clock ({@link Clock} in {@code carenexus.scheduling.time-zone}).
@@ -81,6 +90,19 @@ public class ReminderService {
     static final String END_BEFORE_START_MESSAGE = "endDate: must not be before startDate";
     static final String END_SET_AND_CLEARED_MESSAGE = "endDate: cannot be set and cleared in the same request";
     static final String EMPTY_PATCH_MESSAGE = "Provide at least one field to change";
+    static final String TYPE_DENIED_MESSAGE = "Your proxy access for this patient does not cover this type of reminder";
+
+    /**
+     * The permissions that let a caregiver read each reminder type (any one is enough). Reminder text names what it
+     * is about (a medication, a lab review, a care plan), so it follows the grant flag for that data.
+     */
+    static final Map<String, List<PatientPermission>> TYPE_PERMISSIONS = Map.of(
+            Reminder.TYPE_MEDICATION, List.of(PatientPermission.MEDICATIONS),
+            Reminder.TYPE_APPOINTMENT, List.of(PatientPermission.APPOINTMENTS),
+            Reminder.TYPE_LAB_FOLLOWUP, List.of(PatientPermission.LAB_RESULTS, PatientPermission.IMAGING),
+            Reminder.TYPE_CARE_PLAN, List.of(PatientPermission.CARE_PLANS),
+            Reminder.TYPE_CHECK_IN, List.of(PatientPermission.CONSULTATIONS, PatientPermission.HEALTH_METRICS),
+            Reminder.TYPE_VITAL_SIGN, List.of(PatientPermission.HEALTH_METRICS));
 
     private final ReminderRepository reminderRepository;
     private final ReminderJdbc reminderJdbc;
@@ -100,8 +122,15 @@ public class ReminderService {
         // REMINDERS, not PROFILE: reminder text is clinical, so a caregiver whose guardian claim is unverified (V72)
         // is refused.
         authorizationService.requirePatientAccess(patientSystemId, PatientPermission.REMINDERS);
-        Page<Reminder> result = reminderRepository.findForPatient(patientSystemId, active,
-                PageParams.of(page, size, Sort.unsorted()));
+        Pageable pageable = PageParams.of(page, size, Sort.unsorted());
+        Page<Reminder> result;
+        if (isCaregiver()) {
+            Set<String> types = readableTypes(patientSystemId);
+            result = types.isEmpty() ? Page.empty(pageable)
+                    : reminderRepository.findForPatientOfTypes(patientSystemId, active, types, pageable);
+        } else {
+            result = reminderRepository.findForPatient(patientSystemId, active, pageable);
+        }
         boolean mayManage = authorizationService.canAccessPatient(patientSystemId, PatientPermission.MANAGE_CARE_PLAN);
         String caller = authorizationService.currentSystemId();
         String role = authorizationService.currentRole();
@@ -123,6 +152,7 @@ public class ReminderService {
         requireCreator(patientSystemId);
 
         String type = requireType(request.type());
+        requireTypeAccess(patientSystemId, type, null);
         String frequency = requireFrequency(request.frequency());
         LocalTime time = LocalTime.parse(request.reminderTime());
         LocalDate endDate = Reminder.FREQUENCY_ONCE.equals(frequency) ? null : request.endDate();
@@ -172,6 +202,7 @@ public class ReminderService {
         String patientSystemId = reminder.getPatientSystemId();
         authorizationService.requirePatientAccess(patientSystemId, PatientPermission.MANAGE_CARE_PLAN, RESOURCE,
                 reminderId);
+        requireReadable(reminder);
         if (!reminder.isManual() && request.touchesContent()) {
             throw new ConflictException(AUTOMATIC_EDIT_MESSAGE);
         }
@@ -185,6 +216,9 @@ public class ReminderService {
 
         // Merged state
         String type = request.type() == null ? reminder.getType() : requireType(request.type());
+        if (!type.equals(reminder.getType())) {
+            requireTypeAccess(patientSystemId, type, reminderId);
+        }
         String frequency = request.frequency() == null ? reminder.getFrequency() : requireFrequency(request.frequency());
         String title = request.title() == null ? reminder.getTitle() : request.title();
         String message = request.message() == null ? reminder.getMessage() : request.message();
@@ -255,6 +289,7 @@ public class ReminderService {
         String patientSystemId = reminder.getPatientSystemId();
         authorizationService.requirePatientAccess(patientSystemId, PatientPermission.MANAGE_CARE_PLAN, RESOURCE,
                 reminderId);
+        requireReadable(reminder);
         if (!reminder.isManual()) {
             throw new ConflictException(AUTOMATIC_DELETE_MESSAGE);
         }
@@ -280,6 +315,52 @@ public class ReminderService {
         return reminderRepository.findByIdForUpdate(reminderId)
                 .filter(Reminder::addressedToPatient)
                 .orElseThrow(() -> new ResourceNotFoundException(NOT_FOUND_MESSAGE));
+    }
+
+    private boolean isCaregiver() {
+        return AuthorizationService.CAREGIVER.equals(authorizationService.currentRole());
+    }
+
+    /** The reminder types the current caregiver's grant for the patient lets them read ({@link #TYPE_PERMISSIONS}). */
+    private Set<String> readableTypes(String patientSystemId) {
+        Map<PatientPermission, Boolean> granted = new EnumMap<>(PatientPermission.class);
+        Set<String> types = new HashSet<>();
+        TYPE_PERMISSIONS.forEach((type, permissions) -> {
+            if (permissions.stream().anyMatch(permission -> granted.computeIfAbsent(permission,
+                    p -> authorizationService.canAccessPatient(patientSystemId, p)))) {
+                types.add(type);
+            }
+        });
+        return types;
+    }
+
+    private boolean mayReadType(String patientSystemId, String type) {
+        if (!isCaregiver()) {
+            return true;
+        }
+        return TYPE_PERMISSIONS.getOrDefault(type, List.of()).stream()
+                .anyMatch(permission -> authorizationService.canAccessPatient(patientSystemId, permission));
+    }
+
+    /** 404 for a caregiver whose grant does not cover the reminder's type: they never learn it exists. */
+    private void requireReadable(Reminder reminder) {
+        if (!mayReadType(reminder.getPatientSystemId(), reminder.getType())) {
+            throw new ResourceNotFoundException(NOT_FOUND_MESSAGE);
+        }
+    }
+
+    /** 403 (audited) when a caregiver would create or retype a reminder to a type their grant does not cover. */
+    private void requireTypeAccess(String patientSystemId, String type, Integer reminderId) {
+        if (mayReadType(patientSystemId, type)) {
+            return;
+        }
+        try {
+            auditService.logAccessDenied(authorizationService.currentSystemId(), RESOURCE, reminderId,
+                    patientSystemId, null, "Caregiver grant does not cover " + type + " reminders");
+        } catch (RuntimeException auditFailure) {
+            log.error("Failed to write ACCESS_DENIED audit row: {}", auditFailure.getClass().getName());
+        }
+        throw new AuthorizationException(TYPE_DENIED_MESSAGE, RESOURCE, reminderId);
     }
 
     /**

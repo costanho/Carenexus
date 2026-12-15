@@ -79,6 +79,7 @@ public enum PatientPermission {
     /**
      * Read the patient's reminders (their text can name medications, follow-ups and lab reviews). Any active caregiver
      * grant is enough, but unlike {@link #PROFILE} not one whose guardian claim is still waiting for verification.
+     * Which reminders the caregiver then sees depends on their type (ReminderService.TYPE_PERMISSIONS).
      */
     REMINDERS("REMINDER", false, access -> Boolean.TRUE),
 

@@ -95,7 +95,9 @@ that gets the set-password link (template `account-password-guardian-verified`, 
 link expires); the claim's `patientEmail` never does. Support re-sends an expired link with
 `POST /api/admin/users/{id}/password-reset`: for an account without a password it uses `account-password-support-invite`,
 never the caregiver invitation's wording. Rejecting keeps the account closed. `grantActive` is false once the grant is revoked or expired. Reminders (`GET /api/reminders/patient/{id}`) need `REMINDERS`: any active caregiver
-grant, but not one whose claim is unverified. `dependent_access.version` (V72) makes stale writes fail with 409 (reload and retry);
+grant, but not one whose claim is unverified, and a caregiver sees only the reminder types the grant covers: MEDICATION needs `MEDICATIONS`, APPOINTMENT `APPOINTMENTS`, LAB_FOLLOWUP `LAB_RESULTS` or `IMAGING`, CARE_PLAN `CARE_PLANS`, CHECK_IN `CONSULTATIONS` or
+`HEALTH_METRICS`, VITAL_SIGN `HEALTH_METRICS`. Editing or deleting a reminder of another type answers 404; creating one, or changing a
+reminder to such a type, answers 403 (audited). `dependent_access.version` (V72) makes stale writes fail with 409 (reload and retry);
 closing an account retries its grant revokes on such a conflict.
 Unconfirmed AI detections are never returned to patients or caregivers. Denials are audited.
 

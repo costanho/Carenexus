@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -38,6 +39,24 @@ public interface ReminderRepository extends JpaRepository<Reminder, Integer> {
     Page<Reminder> findForPatient(@Param("patientSystemId") String patientSystemId,
                                   @Param("active") Boolean active,
                                   Pageable pageable);
+
+    /**
+     * {@link #findForPatient} limited to reminders whose type is in {@code types} (a caregiver's readable types; see
+     * ReminderService#readableTypes). Same order. {@code types} must not be empty.
+     */
+    @Query(value = "SELECT r FROM Reminder r WHERE r.patientSystemId = :patientSystemId "
+            + "AND r.recipientSystemId = :patientSystemId "
+            + "AND (:active IS NULL OR r.isActive = :active) "
+            + "AND r.type IN :types "
+            + "ORDER BY r.isActive DESC, r.nextDueAt ASC NULLS LAST, r.reminderId DESC",
+            countQuery = "SELECT COUNT(r) FROM Reminder r WHERE r.patientSystemId = :patientSystemId "
+                    + "AND r.recipientSystemId = :patientSystemId "
+                    + "AND (:active IS NULL OR r.isActive = :active) "
+                    + "AND r.type IN :types")
+    Page<Reminder> findForPatientOfTypes(@Param("patientSystemId") String patientSystemId,
+                                         @Param("active") Boolean active,
+                                         @Param("types") Collection<String> types,
+                                         Pageable pageable);
 
     /**
      * Claims up to {@code limit} active reminders whose next due time has come, soonest first, skipping rows another
