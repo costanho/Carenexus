@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Cross-slice gate: the doctor's weekly hours and time off (be-availability / be-doctor-schedule) are enforced on the
  * booking endpoint of be-appointments-core through the BookingConstraint seam, over HTTP. Patient-side bookings
  * outside the hours or inside time off are refused with DOCTOR_UNAVAILABLE and leave no trace; the doctor's own
- * bookings are exempt. A caregiver booking inside the hours notifies the patient and the doctor exactly once
+ * bookings follow the same template. A caregiver booking inside the hours notifies the patient and the doctor exactly once
  * (be-clinical-notifications N1) and not the caregiver.
  */
 class BookingAvailabilityFlowGateTest extends CommittedIntegrationTest {
@@ -119,17 +119,17 @@ class BookingAvailabilityFlowGateTest extends CommittedIntegrationTest {
     }
 
     @Test
-    void theDoctorsOwnBookings_areExemptFromHoursAndTimeOff() throws Exception {
-        int afternoon = booked(doctor, monday.atTime(14, 0));
-        int duringTimeOff = booked(doctor, monday.atTime(10, 0));
-        int tuesday = booked(doctor, monday.plusDays(1).atTime(16, 30));
-
-        assertEquals(3, appointments());
-        for (int id : List.of(afternoon, duringTimeOff, tuesday)) {
-            assertEquals("SCHEDULED", CrossFlowFixtures.appointmentStatus(jdbc, id));
-            assertEquals(1, notificationsWithKey(jdbc, patient.getSystemId(), "APPT_BOOKED:" + id));
-            assertEquals(0, notificationsWithKey(jdbc, doctor.getSystemId(), "APPT_BOOKED:" + id));
-        }
+    void doctorsCannotMoveOrBookVisitsIntoLeaveOrOutsideTheirTemplate() throws Exception {
+        assertRefused(book(doctor, monday.atTime(14, 0)), OUTSIDE);
+        assertRefused(book(doctor, monday.atTime(10, 0)), AWAY);
+        assertRefused(book(doctor, monday.plusDays(1).atTime(16, 30)), OUTSIDE);
+        assertRefused(book(doctor, monday.atTime(9, 15)), OUTSIDE);
+        int id = booked(doctor, monday.atTime(9, 0));
+        assertRefused(doPut(APPOINTMENTS + "/" + id, doctor,
+                Map.of("scheduledAt", monday.atTime(10, 0).format(ISO))), AWAY);
+        assertEquals(1, appointments());
+        assertEquals("SCHEDULED", CrossFlowFixtures.appointmentStatus(jdbc, id));
+        assertEquals(1, notificationsWithKey(jdbc, patient.getSystemId(), "APPT_BOOKED:" + id));
 
         // Another doctor's hours are not this doctor's: an unrelated patient may book DOC-00002 at any clinic time
         MvcResult other = doPost(APPOINTMENTS, otherPatient,

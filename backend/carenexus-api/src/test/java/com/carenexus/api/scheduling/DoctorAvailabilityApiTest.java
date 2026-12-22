@@ -166,6 +166,41 @@ public class DoctorAvailabilityApiTest extends CommittedIntegrationTest {
     }
 
     @Test
+    void consultationLengthIsIndependentOfTheStartInterval() throws Exception {
+        var request = template(45, List.of(block(1, "08:00", "08:20")));
+        request.put("consultationMinutes", 20);
+        assertEquals(200, doPut(URL, doctor, request).getResponse().getStatus());
+        JsonNode saved = json(doGet(URL, doctor));
+        assertEquals(20, saved.path("consultationMinutes").asInt());
+        assertEquals(45, saved.path("slotMinutes").asInt());
+        request.put("consultationMinutes", 25);
+        assertValidation(doPut(URL, doctor, request), "blocks[0].endTime: block must fit one consultation");
+        request.put("consultationMinutes", 19);
+        assertValidation(doPut(URL, doctor, request), "consultationMinutes: must be between 5 and 240 in steps of 5");
+        assertEquals(saved, json(doGet(URL, doctor)));
+    }
+
+    @Test
+    void legacyIntervalEditsFollowTheIntervalUntilAConsultationLengthIsConfigured() throws Exception {
+        var blocks = List.of(block(1, "08:00", "10:00"));
+        assertEquals(200, doPut(URL, doctor, template(30, blocks)).getResponse().getStatus());
+        JsonNode implicit = json(doPut(URL, doctor, template(20, blocks)));
+        assertEquals(20, implicit.path("consultationMinutes").asInt());
+        assertEquals(1, count("SELECT COUNT(*) FROM doctor_availability WHERE doctor_system_id = 'DOC-00001' "
+                + "AND consultation_minutes IS NULL"));
+
+        var explicit = template(20, blocks);
+        explicit.put("consultationMinutes", 45);
+        assertEquals(200, doPut(URL, doctor, explicit).getResponse().getStatus());
+        JsonNode preserved = json(doPut(URL, doctor, template(15, blocks)));
+        assertEquals(15, preserved.path("slotMinutes").asInt());
+        assertEquals(45, preserved.path("consultationMinutes").asInt());
+        assertValidation(doPut(URL, doctor, template(15, List.of(block(1, "08:00", "08:30")))),
+                "blocks[0].endTime: block must fit one consultation");
+        assertEquals(preserved, json(doGet(URL, doctor)));
+    }
+
+    @Test
     void put_wrongJsonTypes_areMalformed() throws Exception {
         assertEquals("Malformed request body", message(putRaw("{\"slotMinutes\":\"30\",\"blocks\":[]}", doctor)));
         assertEquals("Malformed request body", message(putRaw("{\"slotMinutes\":30.5,\"blocks\":[]}", doctor)));
@@ -191,7 +226,7 @@ public class DoctorAvailabilityApiTest extends CommittedIntegrationTest {
                 "blocks[0].endTime: must be after startTime");
         // Rule 3: at least one slot long.
         assertValidation(doPut(URL, doctor, template(60, List.of(block(1, "09:00", "09:45")))),
-                "blocks[0].endTime: block must be at least as long as the slot length");
+                "blocks[0].endTime: block must fit one consultation");
         // Rules 5 and 6: clinic hours 08:00-18:00 in the test profile.
         assertValidation(doPut(URL, doctor, template(30, List.of(block(1, "07:30", "09:00")))),
                 "blocks[0].startTime: must not be before the clinic opens at 08:00");

@@ -26,7 +26,9 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Intege
     List<Appointment> findByDoctorSystemIdAndStatusIn(String doctorSystemId, Collection<String> statuses);
     List<Appointment> findByScheduledAtBetween(LocalDateTime start, LocalDateTime end);
     List<Appointment> findByDoctorSystemIdAndScheduledAtBetween(String doctorSystemId, LocalDateTime start, LocalDateTime end);
-    List<Appointment> findByDoctorSystemIdAndStatusInAndScheduledAtBetweenOrderByScheduledAtAsc(
+    @Query("SELECT a FROM Appointment a WHERE a.doctorSystemId = ?1 AND a.status IN ?2 "
+            + "AND a.scheduledAt >= ?3 AND a.scheduledAt < ?4 ORDER BY a.scheduledAt")
+    List<Appointment> findBusyStarts(
             String doctorSystemId, Collection<String> statuses, LocalDateTime start, LocalDateTime end);
     Optional<Appointment> findByAppointmentIdAndPatientSystemId(Integer appointmentId, String patientSystemId);
     List<Appointment> findByStatus(String status);
@@ -39,15 +41,6 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Intege
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT a FROM Appointment a WHERE a.appointmentId = :appointmentId")
     Optional<Appointment> findByIdForUpdate(@Param("appointmentId") Integer appointmentId);
-
-    /**
-     * Transaction-scoped advisory lock on one schedule (a doctor's or a patient's calendar). Held until the
-     * surrounding transaction commits or rolls back, so overlap check + insert/update are serialized per key.
-     * Always lock the doctor key before the patient key to keep the lock order consistent.
-     */
-    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtext('carenexus.appointment-slot'), hashtext(:scheduleKey))",
-            nativeQuery = true)
-    Integer lockSchedule(@Param("scheduleKey") String scheduleKey);
 
     /**
      * Active (SCHEDULED/RESCHEDULED) appointments of the doctor whose [start, start + duration) overlaps

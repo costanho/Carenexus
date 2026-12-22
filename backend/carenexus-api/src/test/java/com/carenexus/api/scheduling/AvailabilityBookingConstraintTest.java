@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The booking constraint bean as AppointmentService calls it (the HTTP path through the appointment endpoints is
  * asserted by the integration-gate slices once both slices are merged): patient-side bookings outside the template
- * or inside time off are refused with DOCTOR_UNAVAILABLE; doctor and admin bookings are exempt.
+ * or inside time off are refused with DOCTOR_UNAVAILABLE; only admin bookings are exempt.
  */
 public class AvailabilityBookingConstraintTest extends CommittedIntegrationTest {
 
@@ -69,11 +69,11 @@ public class AvailabilityBookingConstraintTest extends CommittedIntegrationTest 
                 block(2, "09:00", "10:00"),
                 block(3, "09:00", "12:00", false)));
 
-        for (String role : List.of("PATIENT", "CAREGIVER", "patient")) {
+        for (String role : List.of("PATIENT", "CAREGIVER", "patient", "DOCTOR")) {
             assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(8, 0), 30, role)));
-            assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(9, 45), 30, role)), "spans touching blocks");
+            assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(9, 30), 60, role)), "spans touching blocks");
             assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(12, 30), 30, role)), "ends exactly at 13:00");
-            assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(14, 15), 45, role)), "off the slot grid");
+            assertRefused(booking(monday.atTime(14, 15), 45, role), OUTSIDE);
             assertRefused(booking(monday.atTime(12, 45), 30, role), OUTSIDE);
             assertRefused(booking(monday.atTime(13, 15), 30, role), OUTSIDE);
             assertRefused(booking(monday.atTime(12, 0), 150, role), OUTSIDE);
@@ -84,12 +84,12 @@ public class AvailabilityBookingConstraintTest extends CommittedIntegrationTest 
     }
 
     @Test
-    void doctorAndAdminBookings_areExempt() throws Exception {
+    void onlyAdminBookings_areExempt() throws Exception {
         LocalDate monday = futureDay(DayOfWeek.MONDAY);
         saveTemplate(List.of(block(1, "09:00", "10:00")));
         insertTimeOff(jdbc, doctor.getSystemId(), monday.atStartOfDay(), monday.plusDays(1).atStartOfDay(), null);
 
-        for (String role : List.of("DOCTOR", "ADMIN", "admin")) {
+        for (String role : List.of("ADMIN", "admin")) {
             assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(16, 0), 30, role)));
             assertDoesNotThrow(() -> constraint.check(booking(monday.atTime(9, 0), 30, role)));
         }
@@ -100,10 +100,12 @@ public class AvailabilityBookingConstraintTest extends CommittedIntegrationTest 
         LocalDate tuesday = futureDay(DayOfWeek.TUESDAY);
         insertTimeOff(jdbc, doctor.getSystemId(), tuesday.atTime(10, 0), tuesday.atTime(12, 0), "Training");
 
-        // No template: clinic hours are AppointmentService's business, only time off is checked here.
+        // With no template, patient-side bookings use the starts offered by the clinic.
         assertDoesNotThrow(() -> constraint.check(booking(tuesday.atTime(9, 30), 30, "PATIENT")), "ends as time off starts");
         assertDoesNotThrow(() -> constraint.check(booking(tuesday.atTime(12, 0), 30, "PATIENT")), "starts as time off ends");
-        assertDoesNotThrow(() -> constraint.check(booking(tuesday.atTime(19, 0), 30, "PATIENT")));
+        assertRefused(booking(tuesday.atTime(19, 0), 30, "PATIENT"), OUTSIDE);
+        assertRefused(booking(tuesday.atTime(9, 5), 30, "CAREGIVER"), OUTSIDE);
+        assertDoesNotThrow(() -> constraint.check(booking(tuesday.atTime(19, 0), 30, "DOCTOR")));
         assertRefused(booking(tuesday.atTime(9, 45), 30, "PATIENT"), AWAY);
         assertRefused(booking(tuesday.atTime(11, 30), 60, "CAREGIVER"), AWAY);
 

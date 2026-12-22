@@ -29,12 +29,4 @@ public interface DoctorAvailabilityRepository extends JpaRepository<DoctorAvaila
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("DELETE FROM DoctorAvailability a WHERE a.doctorSystemId = :doctorSystemId")
     int deleteAllOfDoctor(@Param("doctorSystemId") String doctorSystemId);
-
-    /**
-     * Transaction-scoped advisory lock on one doctor's template, so two concurrent replacements run one after the
-     * other instead of failing on the unique key. Released at commit or rollback.
-     */
-    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtext('carenexus.availability'), hashtext(:doctorSystemId))",
-            nativeQuery = true)
-    Integer lockTemplate(@Param("doctorSystemId") String doctorSystemId);
 }

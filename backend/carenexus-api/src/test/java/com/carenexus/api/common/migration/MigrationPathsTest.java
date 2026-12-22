@@ -6,10 +6,12 @@ import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -149,6 +151,7 @@ public class MigrationPathsTest extends BaseIntegrationTest {
                 // Billing flags are stored as false on grants that predate these columns.
                 assertEquals(0L, scalarLong(statement,
                         "SELECT COUNT(*) FROM dependent_access WHERE can_view_billing OR can_manage_billing"));
+                verifyProxyDemo(statement);
                 SQLException gate = assertThrows(SQLException.class, () -> statement.execute(releaseSchemaCheck()));
                 assertTrue(gate.getMessage().contains("development seed"));
             }
@@ -166,10 +169,10 @@ public class MigrationPathsTest extends BaseIntegrationTest {
                 insertClinicalFixture(statement);
             }
 
-            assertTrue(configuration(database, "classpath:db/migration").target("69").load().migrate().success);
+            assertTrue(configuration(database, "classpath:db/migration").target("72").load().migrate().success);
             try (Connection connection = connect(database); Statement statement = connection.createStatement()) {
                 SQLException gate = assertThrows(SQLException.class, () -> statement.execute(releaseSchemaCheck()));
-                assertTrue(gate.getMessage().contains("Expected release migration V70"));
+                assertTrue(gate.getMessage().contains("Expected release migration V75"));
             }
             assertTrue(migrate(database, "classpath:db/migration").success);
             assertTrue(configuration(database, "classpath:db/migration").load().validateWithResult().validationSuccessful);
@@ -256,6 +259,63 @@ public class MigrationPathsTest extends BaseIntegrationTest {
     }
 
     // ==================== HELPERS ====================
+
+    private static void verifyProxyDemo(Statement statement) throws Exception {
+        assertEquals(4L, scalarLong(statement, """
+                WITH expected(email, complaint, diagnosis) AS (VALUES
+                    ('nyasha.moyo@example.test', 'Cancer care follow-up', 'Breast cancer'),
+                    ('mavis.ncube@example.test', 'Vision loss with cataracts', 'Bilateral cataracts'),
+                    ('tendai.dube@example.test', 'Stomach upset', 'Abdominal discomfort'),
+                    ('thomas.dube@carenexus.com', 'Recurring headaches', 'Headache'))
+                SELECT COUNT(DISTINCT u.system_id)
+                  FROM expected e JOIN users u USING (email)
+                  JOIN dependent_access g ON g.patient_system_id = u.system_id
+                  JOIN users caregiver ON caregiver.system_id = g.caregiver_system_id
+                  JOIN appointments a ON a.patient_system_id = u.system_id
+                  JOIN consultations c ON c.appointment_id = a.appointment_id
+                    AND c.patient_system_id = a.patient_system_id AND c.doctor_system_id = a.doctor_system_id
+                  JOIN medical_records r ON r.consultation_id = c.consultation_id
+                 WHERE caregiver.email = 'sarah.dube@carenexus.com'
+                   AND g.is_active AND g.can_view_records AND g.can_view_consultations
+                   AND g.can_view_appointments AND g.can_schedule_appointments
+                   AND c.chief_complaint = e.complaint AND c.diagnosis = e.diagnosis
+                   AND a.status = 'COMPLETED' AND c.status = 'COMPLETED'
+                   AND c.created_at >= CURRENT_DATE - 5 AND c.completed_at < LOCALTIMESTAMP
+                   AND r.patient_system_id = u.system_id AND r.doctor_system_id = c.doctor_system_id
+                   AND r.source = 'CONSULTATION' AND r.record_type = 'CONSULT' AND NOT r.is_deleted
+                   AND r.title = c.chief_complaint AND r.description = c.clinical_notes
+                """));
+        assertEquals(3L, scalarLong(statement, """
+                SELECT COUNT(*) FROM users u
+                  JOIN dependent_access g ON g.patient_system_id = u.system_id
+                  JOIN consent_records s ON s.access_id = g.access_id AND s.patient_system_id = u.system_id
+                 WHERE u.email IN ('nyasha.moyo@example.test', 'mavis.ncube@example.test', 'tendai.dube@example.test')
+                   AND u.password_hash IS NULL AND g.authorized_by_system_id = u.system_id
+                   AND g.access_level = 'CUSTOM' AND NOT g.can_join_calls AND NOT g.can_message_care_team
+                   AND s.event_kind = 'GRANTED' AND s.granted_by_system_id = u.system_id
+                """));
+
+        // A repeat cannot re-enable access or attach another history to an existing account.
+        assertEquals(1, statement.executeUpdate("""
+                UPDATE dependent_access SET is_active = FALSE, revoked_at = LOCALTIMESTAMP
+                 WHERE patient_system_id = (SELECT system_id FROM users WHERE email = 'nyasha.moyo@example.test')
+                """));
+        String totalRows = """
+                SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM patients)
+                     + (SELECT COUNT(*) FROM dependent_access) + (SELECT COUNT(*) FROM consent_records)
+                     + (SELECT COUNT(*) FROM appointments) + (SELECT COUNT(*) FROM consultations)
+                     + (SELECT COUNT(*) FROM medical_records)
+                """;
+        long before = scalarLong(statement, totalRows);
+        statement.execute(new ClassPathResource("db/seed/R__dev_seed_44_proxy_patients.sql")
+                .getContentAsString(StandardCharsets.UTF_8));
+        assertEquals(before, scalarLong(statement, totalRows));
+        assertEquals(1L, scalarLong(statement, """
+                SELECT COUNT(*) FROM dependent_access
+                 WHERE patient_system_id = (SELECT system_id FROM users WHERE email = 'nyasha.moyo@example.test')
+                   AND NOT is_active AND revoked_at IS NOT NULL
+                """));
+    }
 
     private static void insertClinicalFixture(Statement statement) throws SQLException {
         statement.execute("""

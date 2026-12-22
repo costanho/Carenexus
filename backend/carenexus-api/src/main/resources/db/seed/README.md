@@ -32,7 +32,7 @@ clinical data. They are only on the Flyway path for the `local` and `docker` Spr
 |---|---|
 | `db/seed` (dev only, versioned, frozen) | V2, V4-V8 (demo users including the administrator `admin@carenexus.com`, and mock data), V20 (caregiver communication approvals), V21 (a working dev password for the demo patient Thomas Dube) |
 | `db/seed` (dev only, repeatable) | see the table below |
-| `db/migration` (schema) | V1, V3, V9-V19, V22-V57, V62-V69 (V58-V61 and V70 were allocated and stay unused). **The next schema migration is V71.** |
+| `db/migration` (schema) | V1, V3, V9-V19, V22-V57, V62-V72 and V75 |
 
 The versioned sets must stay disjoint; `MigrationPathsTest` fails the build when a version appears in both, and it
 migrates an empty database through both paths (schema only, and schema plus seed). `scripts/check-migrations.sh`
@@ -46,11 +46,31 @@ when the demo users are missing):
 |---|---|---|
 | `R__dev_seed_36_availability.sql` | `doctor_availability` (V36) | weekly hours 08:00-13:00 and 14:00-18:00, 30-minute slots, for every seeded doctor without a saved template; no time off |
 | `R__dev_seed_38_be_medication.sql` | `medication_schedule_plans` (V38) | dose plans for the demo patients' prescriptions created before V38, so the schedule job creates their doses |
+| `R__dev_seed_44_proxy_patients.sql` | patient profiles and grants, consent ledger (V44), completed visits and medical records | three new patients and four recent consultations for Sarah Dube |
 | `R__dev_seed_45_referrals.sql` | `referrals` (V45) | demo referrals issued by Dr. James Banda |
 | `R__dev_seed_46_care_plans.sql` | `care_plans`, goals, interventions (V46) | demo care plans for Linda Moyo and Thomas Dube |
 | `R__dev_seed_47_health.sql` | `health_metrics`, `symptom_logs` (V47) | demo vitals and symptom logs for Linda Moyo |
 | `R__dev_seed_49_billing.sql` | `invoices` (V49) | three invoices for Linda Moyo issued by Dr. James Banda |
 | `R__dev_seed_57_billing_claims.sql` | `payments`, `insurance_claims` (V57) | a COMPLETED M-PESA payment for INV-2026-900002 and claim CLM-2026-900001 (SUBMITTED) for INV-2026-900001; skipped when the demo patient or those invoices are missing |
+
+### Proxy dashboard demo
+
+Sign in as **Sarah Dube** in a seeded local or Docker development environment. Use **Viewing patient**
+to switch between patients. Each has a completed appointment, a consultation and a linked medical record.
+The dashboard shows the most recent consultations first. The visits are dated relative to the first seed run.
+
+| Patient | Example visit |
+|---|---|
+| Nyasha Moyo | Cancer care follow-up |
+| Mavis Ncube | Vision loss with cataracts |
+| Tendai Dube | Stomach upset |
+| Thomas Dube (existing patient) | Recurring headaches |
+
+The three new fictional adults share appointments, consultations and medical records with Sarah and let
+her schedule appointments. They have no demo password. The seed skips occupied email addresses and leaves
+existing grants unchanged, including revoked grants. Thomas's example requires his existing grant to Sarah.
+
+### Billing and migration history
 
 Billing note: V49 re-keyed `invoices`, `payments`, `insurance_claims` and `payment_methods` to system ids (the
 integer keys stay as nullable legacy columns) and created `invoice_no_seq`; V57 created `claim_no_seq`. The full

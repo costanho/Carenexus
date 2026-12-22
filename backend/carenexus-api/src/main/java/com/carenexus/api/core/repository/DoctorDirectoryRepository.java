@@ -1,5 +1,6 @@
 package com.carenexus.api.core.repository;
 
+import com.carenexus.api.common.service.DoctorBookingEligibility;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -26,8 +27,7 @@ public class DoctorDirectoryRepository {
                                String specialization, String bio) {
     }
 
-    static final String LISTED = "u.is_active = TRUE AND u.role = 'DOCTOR' AND d.is_active = TRUE "
-            + "AND d.verification_status = 'APPROVED'";
+    static final String LISTED = DoctorBookingEligibility.LISTED;
 
     private static final String FROM = " FROM doctors d JOIN users u ON u.system_id = d.system_id WHERE " + LISTED;
 

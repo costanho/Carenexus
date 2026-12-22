@@ -22,15 +22,16 @@ BEGIN
 
     IF NOT EXISTS (
         SELECT 1 FROM public.flyway_schema_history
-        WHERE version = '70' AND script = 'V70__expo_push_receipts.sql' AND success
+        WHERE version = '75' AND script = 'V75__doctor_consultation_duration.sql' AND success
     ) THEN
-        RAISE EXCEPTION 'Expected release migration V70 is missing from Flyway history';
+        RAISE EXCEPTION 'Expected release migration V75 is missing from Flyway history';
     END IF;
 
     SELECT ARRAY(
         SELECT name
         FROM unnest(ARRAY[
             'appointments_patient_profile_fkey', 'appointments_doctor_profile_fkey',
+            'doctor_availability_consultation_minutes_check',
             'appointments_duration_minutes_check', 'consultations_patient_profile_fkey',
             'consultations_doctor_profile_fkey', 'medical_records_patient_profile_fkey',
             'medical_records_doctor_profile_fkey', 'prescriptions_patient_profile_fkey',

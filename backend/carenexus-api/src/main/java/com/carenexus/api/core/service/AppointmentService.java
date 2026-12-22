@@ -1,7 +1,5 @@
 package com.carenexus.api.core.service;
 
-import com.carenexus.api.auth.model.User;
-import com.carenexus.api.auth.repository.UserRepository;
 import com.carenexus.api.calls.event.AppointmentCallRelevantChangeEvent;
 import com.carenexus.api.calls.provider.CallProvider;
 import com.carenexus.api.calls.service.CallInfoService;
@@ -20,7 +18,10 @@ import com.carenexus.api.common.exception.ResourceNotFoundException;
 import com.carenexus.api.common.service.AuditService;
 import com.carenexus.api.common.service.AuthorizationService;
 import com.carenexus.api.common.service.PatientPermission;
+import com.carenexus.api.common.service.DoctorBookingEligibility;
+import com.carenexus.api.common.service.ScheduleLock;
 import com.carenexus.api.common.spi.BookingConstraint;
+import com.carenexus.api.common.spi.ConsultationDurationProvider;
 import com.carenexus.api.common.spi.BookingRequestContext;
 import com.carenexus.api.communications.service.CommunicationLabels;
 import com.carenexus.api.core.dto.request.CreateAppointmentRequest;
@@ -29,7 +30,6 @@ import com.carenexus.api.core.dto.response.AppointmentResponse;
 import com.carenexus.api.core.dto.response.BookingRulesResponse;
 import com.carenexus.api.core.dto.response.BusySlotResponse;
 import com.carenexus.api.core.model.Appointment;
-import com.carenexus.api.core.model.Doctor;
 import com.carenexus.api.core.repository.AppointmentRepository;
 import com.carenexus.api.core.repository.DoctorRepository;
 import com.carenexus.api.core.repository.PatientRepository;
@@ -135,13 +135,15 @@ public class AppointmentService {
     private final AppointmentRepository appointmentRepository;
     private final PatientRepository patientRepository;
     private final DoctorRepository doctorRepository;
-    private final UserRepository userRepository;
+    private final DoctorBookingEligibility eligibility;
     private final AuthorizationService authorizationService;
     private final AuditService auditService;
     private final CallInfoService callInfoService;
     private final CallProvider callProvider;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectProvider<BookingConstraint> bookingConstraints;
+    private final ConsultationDurationProvider consultationDurations;
+    private final ScheduleLock scheduleLock;
     private final Clock clock;
 
     @Value("${carenexus.scheduling.time-zone:Africa/Harare}")
@@ -193,7 +195,6 @@ public class AppointmentService {
         if (patientRepository.findBySystemId(patientSystemId).isEmpty()) {
             throw new ResourceNotFoundException("Patient not found");
         }
-        requireBookableDoctor(doctorSystemId);
 
         String type = normalizeType(request.getType(), Appointment.TYPE_IN_PERSON);
         if (Appointment.TYPE_VIDEO.equals(type)) {
@@ -202,8 +203,10 @@ public class AppointmentService {
         if (request.getScheduledAt() == null) {
             throw new BadRequestException("Scheduled date/time is required");
         }
+        // Read the doctor's default under the same lock as the hours and leave check below.
+        lockForBooking(doctorSystemId, patientSystemId);
         int duration = validateDuration(request.getDurationMinutes() != null
-                ? request.getDurationMinutes() : DEFAULT_DURATION_MINUTES);
+                ? request.getDurationMinutes() : consultationDurations.defaultDurationMinutes(doctorSystemId));
         LocalDateTime scheduledAt = validateStartTime(request.getScheduledAt(), duration, role);
 
         Integer facilityId = request.getFacilityId();
@@ -215,7 +218,7 @@ public class AppointmentService {
                 ? resolveContactPhone(patientSystemId, request.getContactPhone(), null)
                 : null;
 
-        lockAndCheckAvailability(doctorSystemId, patientSystemId, scheduledAt, duration, -1);
+        checkAvailability(doctorSystemId, patientSystemId, scheduledAt, duration, -1);
         runBookingConstraints(new BookingRequestContext(doctorSystemId, patientSystemId, scheduledAt, duration,
                 type, role, null));
 
@@ -465,9 +468,9 @@ public class AppointmentService {
             throw new ResourceNotFoundException("Doctor not found");
         }
         LocalDateTime dayStart = date.atStartOfDay();
-        LocalDateTime dayEnd = date.plusDays(1).atStartOfDay().minusNanos(1);
+        LocalDateTime dayEnd = date.plusDays(1).atStartOfDay();
         return appointmentRepository
-                .findByDoctorSystemIdAndStatusInAndScheduledAtBetweenOrderByScheduledAtAsc(
+                .findBusyStarts(
                         doctorSystemId, ACTIVE_STATUSES, dayStart, dayEnd)
                 .stream()
                 .map(a -> new BusySlotResponse(a.getScheduledAt(), a.getScheduledAt().plusMinutes(durationOf(a)),
@@ -623,13 +626,13 @@ public class AppointmentService {
         String resultingType = requestedType != null ? requestedType : currentType;
 
         if (slotChanged) {
+            lockForBooking(appointment.getDoctorSystemId(), appointment.getPatientSystemId());
             if (patientSide && !currentStart.isAfter(now())) {
                 throw new BadRequestException("This appointment has already started and can no longer be rescheduled");
             }
             int validatedDuration = validateDuration(newDuration);
             LocalDateTime validatedStart = validateStartTime(requestedStart, validatedDuration, role);
-            requireBookableDoctor(appointment.getDoctorSystemId());
-            lockAndCheckAvailability(appointment.getDoctorSystemId(), appointment.getPatientSystemId(),
+            checkAvailability(appointment.getDoctorSystemId(), appointment.getPatientSystemId(),
                     validatedStart, validatedDuration, appointment.getAppointmentId());
             runBookingConstraints(new BookingRequestContext(appointment.getDoctorSystemId(),
                     appointment.getPatientSystemId(), validatedStart, validatedDuration, resultingType, role,
@@ -994,18 +997,10 @@ public class AppointmentService {
         }
     }
 
-    /** The doctor exists, has an active doctor profile (verified) and an active user account. */
-    private Doctor requireBookableDoctor(String doctorSystemId) {
-        Doctor doctor = doctorRepository.findBySystemId(doctorSystemId)
-                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
-        boolean userActive = userRepository.findBySystemId(doctorSystemId)
-                .map(User::getIsActive)
-                .map(Boolean.TRUE::equals)
-                .orElse(false);
-        if (!Boolean.TRUE.equals(doctor.getIsActive()) || !userActive) {
-            throw new BadRequestException("This doctor is not accepting appointments at the moment");
-        }
-        return doctor;
+    private void lockForBooking(String doctorSystemId, String patientSystemId) {
+        scheduleLock.doctor(doctorSystemId);
+        scheduleLock.patient(patientSystemId);
+        eligibility.requireBookableForUpdate(doctorSystemId);
     }
 
     private int validateDuration(Integer durationMinutes) {
@@ -1077,15 +1072,11 @@ public class AppointmentService {
     }
 
     /**
-     * Serializes bookings per doctor and per patient (transaction-scoped advisory locks, released at commit),
-     * then rejects the slot if it overlaps another active appointment of the doctor or of the patient.
+     * With both schedules locked, check both calendars
+     * for partial as well as exact overlaps before creating or moving an appointment.
      */
-    private void lockAndCheckAvailability(String doctorSystemId, String patientSystemId,
-                                          LocalDateTime start, int durationMinutes, Integer excludeAppointmentId) {
-        // Fixed order (doctor, then patient) so two bookings can never wait on each other.
-        appointmentRepository.lockSchedule("doctor:" + doctorSystemId);
-        appointmentRepository.lockSchedule("patient:" + patientSystemId);
-
+    private void checkAvailability(String doctorSystemId, String patientSystemId,
+                                   LocalDateTime start, int durationMinutes, Integer excludeAppointmentId) {
         LocalDateTime end = start.plusMinutes(durationMinutes);
         if (appointmentRepository.countOverlappingForDoctor(doctorSystemId, start, end, excludeAppointmentId) > 0) {
             throw new ConflictException(SLOT_TAKEN_MESSAGE);

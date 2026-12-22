@@ -15,9 +15,11 @@ public record DoctorAvailabilityResponse(
         @Schema(description = "TEMPLATE when at least one block is stored (active or not); CLINIC_HOURS when none is "
                 + "and patients book against clinic hours", allowableValues = {"TEMPLATE", "CLINIC_HOURS"})
         String source,
-        @Schema(description = "Slot length shared by all blocks (5 to 240, steps of 5); 30 with CLINIC_HOURS",
+        @Schema(description = "Interval between starts shared by all blocks (5 to 240, steps of 5); 30 with CLINIC_HOURS",
                 example = "30")
         int slotMinutes,
+        @Schema(description = "Default duration for new bookings in minutes", example = "45")
+        int consultationMinutes,
         @ArraySchema(arraySchema = @Schema(description = "Blocks ordered by dayOfWeek, then startTime (at most 42); "
                 + "always empty with CLINIC_HOURS"), maxItems = 42)
         List<AvailabilityBlockResponse> blocks) {

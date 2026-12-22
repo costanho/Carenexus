@@ -452,3 +452,40 @@ Video calls open at `/dashboard/call/<appointmentId>`.
 - Webhooks (`/api/integrations/livekit/webhook`, `/api/integrations/payments/{provider}/webhook`) verify a signature
   over the raw body, cap the body at 64 KB, store an idempotent event row without the payload (duplicates answer 200
   and change nothing) and answer 401 for a bad signature and 404 when the provider is not active.
+
+## 13. Doctor availability and patient selection
+
+### Working hours and leave
+
+- `GET` and `PUT /api/doctors/availability` read and replace a doctor's weekly blocks in clinic time.
+  `slotMinutes` spaces the start times. `consultationMinutes` sets the default visit length. Both use
+  five-minute steps from 5 to 240. An older client omitting the length retains any explicit value. Otherwise
+  the length follows the start interval. Each block must fit a full default consultation.
+- Use multiple blocks for split shifts. A day with no active blocks in a saved template is closed.
+  Removing the whole template restores clinic hours with a 30-minute interval and default visit.
+- `POST /api/doctors/availability/time-off` records leave over a half-open interval in clinic time.
+  A full day runs from midnight to the next midnight. Existing visits remain booked. The response reports
+  conflicts so the doctor can arrange changes. Delete a range by its ID to reopen the affected times.
+
+### Finding and reserving time
+
+- `GET /api/appointments/doctor/{doctorSystemId}/slots?date=yyyy-MM-dd` returns the working periods,
+  the default and requested duration, and candidate starts. Only starts flagged `available` can be picked.
+  `freePeriods` combines the intervals covered by those starts. A continuous period can contain several
+  valid starts that overlap each other. It does not imply that every minute is a valid start.
+- Supply `durationMinutes` to check a specific visit length and `excludeAppointmentId` when moving a visit.
+  Only an authorized caller can exclude the matching visit. Patients see conflicts from their own calendar.
+  A caregiver can pass `patientSystemId` with scheduling permission. The response omits reasons for busy times.
+- Creation and time changes serialize on the doctor and then the patient. Working hours and leave changes
+  take the same doctor lock. The server checks doctor approval and activity, future starts, the booking horizon,
+  and overlaps before committing. Adjacent visits are allowed. On HTTP 409 or `DOCTOR_UNAVAILABLE`, reload
+  the slots. Administrators retain their hours and leave override. Doctors without a template can still arrange
+  visits outside clinic hours. Neither exception allows overlapping visits.
+
+### Proxy views
+
+Patient sections use the `patient` parameter. Changing patients clears resource IDs, forms, and pending actions.
+Links with a resource ID and no patient require a selection. Every record request is subject to the patient's
+current grant. The proxy portal passes `patientSystemId` to `GET /api/caregiver/dependents/activity` so the
+server filters appointments and consultations before pagination. An invalid or revoked selection yields empty
+pages. Omitting the parameter preserves the aggregate response for existing clients.
