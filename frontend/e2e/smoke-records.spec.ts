@@ -91,8 +91,13 @@ test.describe('smoke clinical records', () => {
       await expect(page.getByRole('heading', { name: "Today's schedule" })).toBeVisible();
       // The compact schedule loader has no visible text, so visit() and apiIdle do not wait for it.
       await expect(page.getByRole('status', { name: 'Loading your schedule', exact: true }), "today's schedule loaded").toHaveCount(0);
-      const mark = page.getByRole('button', { name: /^Mark taken, / }).first();
-      if (await mark.isVisible().catch(() => false)) {
+      const doses = await api.thomas.ok(api.thomas.get<{ status: string; markable: boolean }[]>(
+        `/api/medication-schedules/me?date=${clinicNow().slice(0, 10)}`), "today's doses");
+      const markable = doses.filter(d => d.markable && d.status !== 'TAKEN');
+      const buttons = page.getByRole('button', { name: /^Mark taken, / });
+      await expect(buttons).toHaveCount(markable.length);
+      if (markable.length) {
+        const mark = buttons.first();
         // The dose's own context ("Metformin 850mg at 08:00"), so Undo puts back this dose and not an earlier one
         // that is already Taken (seed data, a manual mark or an aborted run).
         const ctx = (await mark.getAttribute('aria-label'))!.replace(/^Mark taken, /, '');
@@ -106,8 +111,12 @@ test.describe('smoke clinical records', () => {
         await undo.click();
         expect((await undone).status(), 'dose put back').toBeLessThan(300);
         await expect(page.getByRole('status').filter({ hasText: new RegExp(`^${escapeRe(ctx)} is now Due$`) })).toHaveCount(1);
+      } else if (doses.length) {
+        const taken = doses.filter(d => d.status === 'TAKEN').length;
+        await expect(page.getByText(new RegExp(`^${taken} of ${doses.length} taken\\b`))).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Undo, / })).toHaveCount(doses.filter(d => d.markable).length);
       } else {
-        await expect(page.getByText(/^No doses scheduled for (today|this day)$/).first()).toBeVisible();
+        await expect(page.getByText('No doses scheduled for today', { exact: true })).toBeVisible();
       }
       await expectNoArtifacts(page, 'prescriptions');
       monitor.expectClean('prescriptions');

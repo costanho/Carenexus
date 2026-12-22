@@ -205,7 +205,9 @@ test.describe('smoke caregiver access', () => {
       expect(patient, `Sarah has access to ${name}`).toBeTruthy();
       await switcher.selectOption({ label: `${name} · ${patient.patientSystemId}` });
       await expect(switcher).toHaveValue(patient.patientSystemId);
+      await expect(page.getByText(`Viewing care for ${name}`, { exact: true })).toBeVisible();
       await expect(page.getByText(complaint, { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: `Book appointment for ${name}` })).toBeVisible();
       for (const [, other] of histories) {
         if (other !== complaint) await expect(page.getByText(other)).toHaveCount(0);
       }

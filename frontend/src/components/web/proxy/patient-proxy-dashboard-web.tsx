@@ -95,6 +95,7 @@ function ProxyShell() {
         )}
         <View style={styles.main}>
           <PatientProxyTopNavbar
+            patientName={scoped ? selected?.patientName : null}
             onNavigate={navigate}
             onOpenThread={notifications.onOpenThread}
             onNotificationLink={notifications.onNavigate}

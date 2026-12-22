@@ -41,9 +41,9 @@ const VISUALLY_HIDDEN = {
 
 // ─── Stat Card ────────────────────────────────────────────────────────────────
 
-function StatCard({ icon, iconBg, iconColor, label, value, sub, subColor = GRAY }: {
+function StatCard({ icon, iconBg, iconColor, label, value, sub, description = false }: {
   icon: IoniconsName; iconBg: string; iconColor: string;
-  label: string; value: string; sub: string; subColor?: string;
+  label: string; value: string; sub: string; description?: boolean;
 }) {
   return (
     <View style={styles.statCard}>
@@ -51,8 +51,8 @@ function StatCard({ icon, iconBg, iconColor, label, value, sub, subColor = GRAY 
         <Icon name={icon} size={22} color={iconColor} />
       </View>
       <Text style={styles.statLabel}>{label}</Text>
-      <Text style={styles.statValue}>{value}</Text>
-      <Text style={[styles.statSub, { color: subColor }]}>{sub}</Text>
+      <Text style={[styles.statValue, description && styles.statDescription]} numberOfLines={2}>{value}</Text>
+      {!!sub && <Text style={styles.statSub}>{sub}</Text>}
     </View>
   );
 }
@@ -339,7 +339,7 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
     const today  = active.filter(a => isClinicToday(a.scheduledAt));
     const sub = future.length > 0
       ? `Next: ${formatClinicDateTime(future[0].scheduledAt, 'time to be confirmed')}`
-      : 'No upcoming';
+      : 'No upcoming appointments';
     return { upcoming: future.length, todays: today, nextSub: sub };
   }, [appointments]);
 
@@ -352,6 +352,7 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
     [consultations],
   );
 
+  const latest = canSeeConsultations && !actLoading && !actError ? recentConsultations[0] : undefined;
   const consultTitle = (c: CaregiverConsultation) =>
     c.status === 'COMPLETED' ? 'Consultation completed' : 'Consultation recorded';
 
@@ -370,10 +371,12 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
           sub={!canSeeVisits ? 'Not shared' : actLoading ? '' : actError ? 'Unavailable' : nextSub}
         />
         <StatCard
-          icon="people-outline" iconBg="#D1FAE5" iconColor={GREEN}
-          label="Loved Ones"
-          value={lovedLoading ? '…' : lovedError ? '—' : String(linked.length)}
-          sub={lovedLoading ? '' : lovedError ? 'Unavailable' : 'Linked to your account'}
+          icon="document-text-outline" iconBg="#D1FAE5" iconColor={GREEN}
+          label="Latest consultation"
+          description
+          value={!canSeeConsultations ? 'Not shared' : actLoading ? '…' : actError ? 'Unavailable'
+            : latest ? latest.chiefComplaint || latest.diagnosis || consultTitle(latest) : 'No recent visits'}
+          sub={latest ? [formatShortDate(consultationWhen(latest)), latest.doctorName].filter(Boolean).join(' · ') : ''}
         />
       </View>
 
@@ -404,14 +407,6 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
                   />
                 </View>
               ))}
-              {canSeeConsultations && recentConsultations[0] && (
-                <View style={styles.latest}>
-                  <Text style={styles.statLabel}>Latest consultation · {formatShortDate(consultationWhen(recentConsultations[0]))}</Text>
-                  <Text style={styles.updateTitle}>
-                    {recentConsultations[0].chiefComplaint || recentConsultations[0].diagnosis || 'Consultation recorded'}
-                  </Text>
-                </View>
-              )}
               {effectivePermission(selected, 'canViewRecords') && (
                 <TouchableOpacity style={styles.viewAllBtn} accessibilityRole="button"
                   onPress={() => open('documents-results', { tab: 'records' })}>
@@ -460,15 +455,17 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
               </View>
             ))
           )}
-          <TouchableOpacity
-            style={styles.viewAllBtn}
-            activeOpacity={0.7}
-            onPress={() => open('appointments')}
-            accessibilityRole="button"
-            accessibilityLabel="View all appointments"
-          >
-            <Text style={styles.viewAllText}>View all appointments →</Text>
-          </TouchableOpacity>
+          {effectivePermission(selected, 'canScheduleAppointments') && (
+            <TouchableOpacity
+              style={styles.viewAllBtn}
+              activeOpacity={0.7}
+              onPress={() => open('appointments', { mode: 'book' })}
+              accessibilityRole="button"
+              accessibilityLabel={`Book appointment for ${selected?.patientName ?? 'this patient'}`}
+            >
+              <Text style={styles.viewAllText}>Book appointment →</Text>
+            </TouchableOpacity>
+          )}
         </Card>
       </View>
 
@@ -564,7 +561,7 @@ const styles = StyleSheet.create({
   container: { padding: 20, paddingBottom: 40, gap: 20 },
 
   // Stat cards
-  latest: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderColor: BORDER, gap: 4 },
+  statDescription: { fontSize: 19, lineHeight: 24, marginBottom: 6 },
   statsRow: { flexDirection: 'row', gap: 12, flexWrap: 'wrap' },
   statCard: {
     flexGrow: 1, flexBasis: 150, backgroundColor: WHITE,
@@ -607,7 +604,7 @@ const styles = StyleSheet.create({
   },
   lovedOneActions:      { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0 },
   lovedOneLeft:         { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 },
-  lovedOneAvatarWrapper:{ position: 'relative', marginBottom: 6 },
+  lovedOneAvatarWrapper:{ position: 'relative', alignSelf: 'flex-start', marginBottom: 6 },
   lovedOneAvatar:       { width: 52, height: 52, borderRadius: 26, backgroundColor: BORDER },
   lovedOneDot: {
     width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: BG,

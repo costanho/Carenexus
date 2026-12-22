@@ -5,7 +5,7 @@ import {
   acceptNextDialog, bookFixVideoAppointment, cancelLeftoverFixAppointments, cleanUpFixAppointment,
   expectCallStatusStays, fixPage, trackApi, trackUrls, type FixPage,
 } from './support/fix-platform';
-import { login } from './support/ui';
+import { login, sectionUrl } from './support/ui';
 
 // Platform fixes: the dashboard role gate (administrators included), the register form's accessibility, 401 on a
 // wrong password, the device check timeout, and that a call starts / ends only through explicit, confirmed actions.
@@ -56,7 +56,9 @@ test.describe('fix-platform', () => {
       p.page.on('response', r => { if (new URL(r.url()).pathname.startsWith('/api/')) statuses.push(r.status()); });
 
       await p.page.goto(target);
-      await expect(p.page).toHaveURL(new RegExp(`${ROLE_HOME[user.role]}$`), { timeout: 20_000 });
+      // Sarah's first linked patient is Thomas. Wait for the scoped home, including its only query parameter.
+      const home = user.role === 'proxy' ? sectionUrl('proxy', 'dashboard', { patient: THOMAS.systemId }) : ROLE_HOME[user.role];
+      await expect(p.page).toHaveURL(home, { timeout: 20_000 });
       await p.page.waitForLoadState('networkidle');
 
       expect(urls.filter(u => u.startsWith('/dashboard/call')), 'never passes through the call route').toEqual([]);

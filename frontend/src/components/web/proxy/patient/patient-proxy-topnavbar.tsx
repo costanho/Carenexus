@@ -117,7 +117,8 @@ function greeting() {
   return 'Good evening';
 }
 
-export function PatientProxyTopNavbar({ onNavigate, onOpenThread, onMenuPress, onNotificationLink }: {
+export function PatientProxyTopNavbar({ onNavigate, onOpenThread, onMenuPress, onNotificationLink, patientName }: {
+  patientName?:  string | null;
   onNavigate?:   (key: string) => void;
   /** Phones: opens the navigation drawer. */
   onMenuPress?:  () => void;
@@ -174,7 +175,11 @@ export function PatientProxyTopNavbar({ onNavigate, onOpenThread, onMenuPress, o
       {/* Left: greeting */}
       <View style={styles.left}>
         <Text style={[styles.greeting, narrow && styles.greetingNarrow]} numberOfLines={narrow ? 2 : undefined}>{greeting()}, {firstName || '…'}!</Text>
-        {!narrow && <Text style={styles.subtitle}>Here's how your loved ones are doing today.</Text>}
+        {!narrow && (
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {patientName ? `Viewing care for ${patientName}` : 'Caregiver account'}
+          </Text>
+        )}
       </View>
 
       {/* Right: profile menu */}
