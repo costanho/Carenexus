@@ -622,6 +622,31 @@ class CaregiverCoreReleaseGateTest extends CommittedIntegrationTest {
     // ==================== ACTIVITY FEED ====================
 
     @Test
+    void selectedPatientScopesBothActivityListsBeforePagination() throws Exception {
+        for (User member : List.of(patient, otherPatient)) {
+            grantAccess(caregiver, member, a -> {
+                a.setCanViewAppointments(true);
+                a.setCanViewConsultations(true);
+            });
+            LocalDateTime at = LocalDateTime.now().minusDays(member == patient ? 2 : 1);
+            consultation(appointment(member, at, "COMPLETED"), "COMPLETED", at);
+        }
+        for (User member : List.of(patient, otherPatient)) {
+            JsonNode body = json(doGet(ACTIVITY + "?size=1&patientSystemId=" + member.getSystemId(), caregiver));
+            for (String key : List.of("appointments", "consultations")) {
+                assertEquals(1, body.path(key).path("totalElements").asInt());
+                assertEquals(member.getSystemId(), body.path(key).at("/content/0/patientSystemId").asText());
+            }
+        }
+        grantAccess(caregiver, patient, a -> a.setIsActive(false));
+        for (String target : List.of(patient.getSystemId(), "PAT-99999", "")) {
+            JsonNode body = json(doGet(ACTIVITY + "?patientSystemId=" + target, caregiver));
+            assertEquals(0, body.at("/appointments/totalElements").asInt(-1));
+            assertEquals(0, body.at("/consultations/totalElements").asInt(-1));
+        }
+    }
+
+    @Test
     void activityFeed_windowAndPaging_inTheDatabase() throws Exception {
         grantAccess(caregiver, patient, a -> {
             a.setCanViewAppointments(true);

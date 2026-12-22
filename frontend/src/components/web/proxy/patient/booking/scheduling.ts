@@ -35,11 +35,6 @@ export function schedulingAccess(dependent: CaregiverDependent, now: Date = new 
   return { allowed: false, reason: 'Your access does not include scheduling appointments.' };
 }
 
-/** True when the caregiver may book, reschedule and cancel for this loved one right now. */
-export function canSchedule(dependent: CaregiverDependent | null | undefined, now: Date = new Date()): boolean {
-  return !!dependent && schedulingAccess(dependent, now).allowed;
-}
-
 /** The loved one's display name, never the raw system id. */
 export function dependentName(dependent: Pick<CaregiverDependent, 'patientName'> | null | undefined): string {
   return dependent?.patientName?.trim() || 'your loved one';

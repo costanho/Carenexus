@@ -30,30 +30,20 @@ export function clinicToday(): string {
   return harareLocal(new Date()).slice(0, 10);
 }
 
-/** Free quarter-hour slots for Dr. Banda and Thomas, 30-90 days ahead, inside clinic hours. */
-export async function freeSlots(james: Api, thomas: Api, count: number): Promise<Slot[]> {
-  const busy = new Set<string>();
-  for (const [api, path] of [[james, `/api/appointments/doctor/${JAMES.systemId}`], [thomas, `/api/appointments/patient/${THOMAS.systemId}`]] as const) {
-    const list = await api.ok(api.get<any[]>(path), `list ${path}`);
-    for (const a of list) {
-      if (a.status === 'SCHEDULED' || a.status === 'RESCHEDULED') busy.add(String(a.scheduledAt).slice(0, 16));
+/** Ask as Thomas so leave, split shifts and both participants' active appointments count. */
+export async function freeSlots(thomas: Api, count: number): Promise<Slot[]> {
+  const out: Slot[] = [];
+  for (let days = 30; days < 90; days++) {
+    const path = `/api/appointments/doctor/${JAMES.systemId}/slots?date=${futureDay(days).iso}&durationMinutes=30`;
+    const day = await thomas.ok(thomas.get<{ slots: { start: string; available: boolean }[] }>(path), 'free slots');
+    for (const slot of day.slots) {
+      if (!slot.available) continue;
+      const [hour24, minute] = slot.start.slice(11, 16).split(':').map(Number);
+      out.push({ days, hour24, minute });
+      if (out.length === count) return out;
     }
   }
-  const out: Slot[] = [];
-  const hours = [9, 10, 11, 14, 15, 16];
-  while (out.length < count) {
-    const s: Slot = {
-      days:   30 + Math.floor(Math.random() * 60),
-      hour24: hours[Math.floor(Math.random() * hours.length)],
-      minute: [0, 15, 30, 45][Math.floor(Math.random() * 4)],
-    };
-    const key = slotKey(s);
-    // An hour apart from every active appointment, so neither 30-minute visit overlaps.
-    const near = (k: string) => Math.abs(new Date(k).getTime() - new Date(key).getTime()) < 60 * 60_000;
-    if (Array.from(busy).some(near) || out.some(o => near(slotKey(o)))) continue;
-    out.push(s);
-  }
-  return out;
+  throw new Error(`Dr. Banda and Thomas do not have ${count} free start times in the test range.`);
 }
 
 /** Thomas books a 30-minute appointment with Dr. Banda at `slot`; returns the appointment id. */
@@ -84,17 +74,6 @@ export function cardOf(page: Page, reason: string, control: Locator): Locator {
 
 /** Selects a day in a CalendarPicker inside `scope` (shared with the smoke suite). */
 export { pickDate } from './smoke';
-
-/** "h:mm AM/PM" as the doctor's reschedule time slots name it. */
-export function slotLabel(s: Slot): string {
-  const h12 = s.hour24 % 12 === 0 ? 12 : s.hour24 % 12;
-  return `${h12}:${String(s.minute).padStart(2, '0')} ${s.hour24 < 12 ? 'AM' : 'PM'}`;
-}
-
-/** Date as the doctor's reschedule confirmation prints it, e.g. "Wed, 18 Nov 2026". */
-export function clinicDateLabel(days: number): string {
-  return futureDay(days).date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-}
 
 /** Patient > My Appointments: reveals (pages through "Show N more") the card for `reason`. */
 export async function revealPatientAppointment(page: Page, reason: string): Promise<Locator> {

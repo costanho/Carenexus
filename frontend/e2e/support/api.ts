@@ -1,5 +1,5 @@
 import { type APIRequestContext, expect, request } from '@playwright/test';
-import { API_URL, type DemoUser, JAMES, SARAH, THOMAS } from './env';
+import { ADMIN, API_URL, type DemoUser, JAMES, SARAH, THOMAS } from './env';
 
 // Thin API client for test setup and server-side assertions. Tokens stay in memory and are
 // never logged or attached to reports.
@@ -172,35 +172,41 @@ export async function cancelLeftoverE2EAppointments(james: Api): Promise<void> {
   }
 }
 
-/**
- * Doctor James books a VIDEO appointment with Thomas that starts within the next few minutes,
- * so the join window (opens 15 min before start) is already open. Waits until the room is READY.
- */
+/** Create a video fixture with its 15-minute join window already open. */
 export async function createLiveableVideoAppointment(james: Api): Promise<number> {
   await cancelLeftoverE2EAppointments(james);
-  const now = Date.now();
-  // First 5-minute boundary at least one minute ahead, then later slots if that one is taken.
-  let start = Math.ceil((now + 60_000) / 300_000) * 300_000;
-  let lastError = '';
-  for (let i = 0; i < 3; i++, start += 300_000) {
-    const r = await james.post('/api/appointments', {
-      patientSystemId: THOMAS.systemId,
-      doctorSystemId:  JAMES.systemId,
-      scheduledAt:     harareLocal(new Date(start)),
-      durationMinutes: 30,
-      type:            'VIDEO',
-      reasonForVisit:  E2E_REASON,
-    });
-    if (r.status === 201 || r.status === 200) {
+  return bookVideoInJoinWindow(james, E2E_REASON);
+}
+
+// Call tests may run at night or during a break. Only the administrator can arrange an off-hours
+// fixture. The API still checks both calendars, and James must see the provisioned room himself.
+export async function bookVideoInJoinWindow(james: Api, reason: string): Promise<number> {
+  const admin = await Api.login(ADMIN);
+  try {
+    expect(admin.role).toBe('admin');
+    const now = Date.now();
+    const first = Math.ceil((now + 60_000) / 300_000) * 300_000;
+    for (let start = first; start <= now + 15 * 60_000; start += 300_000) {
+      const r = await admin.post('/api/appointments', {
+        patientSystemId: THOMAS.systemId,
+        doctorSystemId: JAMES.systemId,
+        scheduledAt: harareLocal(new Date(start)),
+        durationMinutes: 30,
+        type: 'VIDEO',
+        reasonForVisit: reason,
+      });
+      if (r.status === 409 && !r.body?.code) continue;
+      expect(r.status, r.body?.message || 'create video fixture').toBe(201);
       const id = r.body.appointmentId as number;
       expect(r.body.callJoinRoute).toBe(`/dashboard/call/${id}`);
       expect(r.body.videoConsultationLink ?? null).toBeNull();
       await waitForCallStatus(james, id, s => s.callStatus === 'READY', 'room READY');
       return id;
     }
-    lastError = `${r.status} ${r.body?.message ?? ''}`;
+    throw new Error('No free start inside the video join window');
+  } finally {
+    await admin.dispose();
   }
-  throw new Error(`Could not book a video appointment: ${lastError}`);
 }
 
 export async function callStatus(api: Api, appointmentId: number): Promise<ApiResult> {

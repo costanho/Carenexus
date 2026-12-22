@@ -29,6 +29,7 @@ const SECTIONS: Record<Role, Partial<Record<string, string>>> = {
     appointments: 'schedule',
     medications: 'medications',
     'health-summary': 'health-summary',
+    'care-plans': 'care-plans',
   },
 };
 
@@ -39,17 +40,19 @@ export function nativeNotificationTarget(url: string | null | undefined, role: R
   if (!action?.section || action.role !== role) return null;
 
   const { tab, patient } = action.params;
-  const nativeLabs = role === 'proxy' && action.section === 'documents-results' && tab === 'labs';
-  // A web-only tab (such as record corrections or dose logging) is informational on native.
-  if (tab && !nativeLabs) return null;
-  const sections = SECTIONS[role];
-  const section = nativeLabs ? 'documents' : Object.prototype.hasOwnProperty.call(sections, action.section)
-    ? sections[action.section]
-    : null;
-  if (!section) return null;
-  if (patient) {
-    if (role !== 'proxy' || !/^PAT-\d{5,16}$/.test(patient)) return null;
-    return { section, patientSystemId: patient };
+  // Every clinical caregiver notification must identify its own patient. Otherwise keep it informational.
+  if (role === 'proxy' && (!patient || !/^PAT-\d{5,16}$/.test(patient))) return null;
+  if (role !== 'proxy' && patient) return null;
+  if (role === 'proxy' && action.section === 'documents-results') {
+    if (tab === 'labs') return { section: 'documents', patientSystemId: patient };
+    if (tab === 'records') return { section: 'medical-records', patientSystemId: patient };
+    return null;
   }
-  return { section };
+  // A web-only tab (such as record corrections or dose logging) is informational on native.
+  if (tab) return null;
+  const sections = SECTIONS[role];
+  if (!Object.prototype.hasOwnProperty.call(sections, action.section)) return null;
+  const section = sections[action.section];
+  if (!section) return null;
+  return patient ? { section, patientSystemId: patient } : { section };
 }

@@ -3,11 +3,12 @@ import { StyleSheet, View } from 'react-native';
 import {
   EmptyView, ErrorView, LoadingView, ROLE_THEME, type RoleTheme, Screen, space, Tabs, type TabItem,
 } from '@/components/web/ui';
-import { useCaregiverDependents, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
+import { useDependents } from '@/components/web/sections/proxy-dependents';
+import { type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import type { SectionParams, SectionParamsInput, SectionProps } from '@/lib/nav/sections';
 import {
-  type AttachmentRenderer, ConsultationsTab, DependentFilter, type DependentRecordCardActions, ImagingResultsTab,
+  type AttachmentRenderer, ConsultationsTab, type DependentRecordCardActions, ImagingResultsTab,
   KIND_TEXT, LabResultsTab, MedicalRecordsTab, parseId, RECORD_KINDS, type RecordKind, scopeDependents,
 } from './dependent-records';
 
@@ -25,7 +26,7 @@ import {
 
 /** What an extra tab gets to render with. */
 export interface ProxyDocumentsTabContext {
-  /** The loved ones in view: all of them, or the one the `patient` URL param names. */
+  /** The loved ones in view: only the one the `patient` URL param names. */
   dependents:      CaregiverDependent[];
   /** The `patient` URL param when it names a linked loved one, else null. */
   patientSystemId: string | null;
@@ -75,7 +76,7 @@ export default function PatientProxyDocuments({
   const { setParams } = nav;
   const theme = themeProp ?? ROLE_THEME.proxy;
 
-  const { dependents, loading, error, refetch } = useCaregiverDependents();
+  const { dependents, loading, error, refetch } = useDependents();
   const scope = useMemo(() => scopeDependents(dependents, params.patient), [dependents, params.patient]);
 
   const extras = useMemo(
@@ -95,7 +96,6 @@ export default function PatientProxyDocuments({
   // The open record belongs to the tab it was opened in, so changing tab closes it.
   const selectTab = (key: string) => setParams({ tab: key, id: undefined });
   const openRecord = (id: number | null) => setParams({ id: id ?? undefined });
-  const selectPatient = (patientSystemId: string | null) => setParams({ patient: patientSystemId ?? undefined, id: undefined });
 
   let content: ReactNode;
   if (loading) {
@@ -117,7 +117,6 @@ export default function PatientProxyDocuments({
         icon="person-outline"
         title="This person is not one of your loved ones"
         sub="The link may be out of date, or your access to them has ended."
-        action={{ label: 'Show all loved ones', onPress: () => selectPatient(null) }}
       />
     );
   } else {
@@ -146,7 +145,6 @@ export default function PatientProxyDocuments({
     const activeLabel = tabs.find(tab => tab.key === active)?.label;
     content = (
       <>
-        <DependentFilter dependents={dependents} selectedId={scope.selectedId} onChange={selectPatient} />
         <Tabs tabs={tabs} active={active} onChange={selectTab} label="Kinds of records" />
         {/* Keyed by tab: each tab starts with its own filters and lists. */}
         <View key={active} style={styles.panel} role="tabpanel" aria-label={activeLabel}>
@@ -159,7 +157,7 @@ export default function PatientProxyDocuments({
   return (
     <Screen
       title="Documents & Results"
-      subtitle="Lab results, imaging, medical records and consultations your loved ones share with you"
+      subtitle={`Records shared by ${scope.dependents[0]?.patientName ?? 'the selected patient'}`}
       theme={theme}
     >
       {content}

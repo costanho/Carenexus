@@ -46,14 +46,6 @@ function endOf(a: { scheduledAt: string; durationMinutes?: number | null }): str
   return end.toISOString().slice(0, 16);
 }
 
-/** A loved one's grant shares lab results: an active grant with full access or the lab-results flag. */
-function sharesLabs(d: any, now = new Date()): boolean {
-  if (d.accessStatus && d.accessStatus !== 'ACTIVE') return false;
-  if (d.isActive === false || d.revokedAt) return false;
-  if (d.expiresAt && new Date(d.expiresAt).getTime() <= now.getTime()) return false;
-  return d.accessLevel === 'FULL_ACCESS' || d.canViewLabResults === true;
-}
-
 test.describe('smoke clinical records', () => {
   let api: Clients;
   let up: MonitoredPage | undefined;
@@ -99,8 +91,13 @@ test.describe('smoke clinical records', () => {
       await expect(page.getByRole('heading', { name: "Today's schedule" })).toBeVisible();
       // The compact schedule loader has no visible text, so visit() and apiIdle do not wait for it.
       await expect(page.getByRole('status', { name: 'Loading your schedule', exact: true }), "today's schedule loaded").toHaveCount(0);
-      const mark = page.getByRole('button', { name: /^Mark taken, / }).first();
-      if (await mark.isVisible().catch(() => false)) {
+      const doses = await api.thomas.ok(api.thomas.get<{ status: string; markable: boolean }[]>(
+        `/api/medication-schedules/me?date=${clinicNow().slice(0, 10)}`), "today's doses");
+      const markable = doses.filter(d => d.markable && d.status !== 'TAKEN');
+      const buttons = page.getByRole('button', { name: /^Mark taken, / });
+      await expect(buttons).toHaveCount(markable.length);
+      if (markable.length) {
+        const mark = buttons.first();
         // The dose's own context ("Metformin 850mg at 08:00"), so Undo puts back this dose and not an earlier one
         // that is already Taken (seed data, a manual mark or an aborted run).
         const ctx = (await mark.getAttribute('aria-label'))!.replace(/^Mark taken, /, '');
@@ -114,8 +111,12 @@ test.describe('smoke clinical records', () => {
         await undo.click();
         expect((await undone).status(), 'dose put back').toBeLessThan(300);
         await expect(page.getByRole('status').filter({ hasText: new RegExp(`^${escapeRe(ctx)} is now Due$`) })).toHaveCount(1);
+      } else if (doses.length) {
+        const taken = doses.filter(d => d.status === 'TAKEN').length;
+        await expect(page.getByText(new RegExp(`^${taken} of ${doses.length} taken\\b`))).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Undo, / })).toHaveCount(doses.filter(d => d.markable).length);
       } else {
-        await expect(page.getByText(/^No doses scheduled for (today|this day)$/).first()).toBeVisible();
+        await expect(page.getByText('No doses scheduled for today', { exact: true })).toBeVisible();
       }
       await expectNoArtifacts(page, 'prescriptions');
       monitor.expectClean('prescriptions');
@@ -240,7 +241,10 @@ test.describe('smoke clinical records', () => {
   test('caregiver: medications, health summary, documents and appointments match the API', async ({ browser }) => {
     up = await signedInPage(browser, SARAH);
     const { page, monitor } = up;
+    const switcher = page.getByLabel('Viewing patient', { exact: true });
+    await switcher.selectOption(THOMAS.systemId);
     await visit(page, find(PROXY_SECTIONS, 'Medications'));
+    await expect(switcher).toHaveValue(THOMAS.systemId);
     await apiIdle(page);
     const thomasRx = page.locator('div').filter({ has: page.getByText('Amlodipine 5mg Tablets', { exact: true }) }).filter({ has: page.getByText('Thomas Dube', { exact: true }) }).last();
     await expect(thomasRx).toBeVisible();
@@ -255,25 +259,17 @@ test.describe('smoke clinical records', () => {
     await expectNoArtifacts(page, 'caregiver health summary');
     monitor.expectClean('health summary');
 
-    // Documents & Results (Lab results tab): the lab results of each loved one whose grant shares them by the
-    // effective rule (full access counts even without the lab-results flag), from the paged endpoint.
-    const deps = await api.sarah.ok(api.sarah.get<any[]>('/api/caregiver/dependents'), 'dependents');
-    let labs = 0;
-    let firstLab: string | null = null;
-    for (const d of deps.filter(x => sharesLabs(x))) {
-      const pageOfLabs = await api.sarah.ok(api.sarah.page<any>('/api/lab-results', { patientSystemId: d.patientSystemId }, 0, 1), `labs ${d.patientSystemId}`);
-      labs += pageOfLabs.totalElements;
-      firstLab ??= pageOfLabs.content[0]?.testName ?? null;
-    }
+    // Both totals must match this patient alone, even when the caregiver has other grants.
+    const labs = await pagedTotal(api.sarah, '/api/lab-results', { patientSystemId: THOMAS.systemId });
     await visit(page, find(PROXY_SECTIONS, 'Documents & Results'));
+    await expect(switcher).toHaveValue(THOMAS.systemId);
     await apiIdle(page);
     expect(await statValue(page, 'Total'), 'documents total matches the API').toBe(labs);
-    if (firstLab) await expect(page.getByText(firstLab, { exact: true }).first()).toBeVisible();
     await expectNoArtifacts(page, 'caregiver documents');
     monitor.expectClean('documents');
 
-    // Appointments: the loved ones' appointments in the activity window (the last 90 days and everything ahead).
-    const activity = await api.sarah.ok(api.sarah.get<any>('/api/caregiver/dependents/activity?page=0&size=100'), 'activity');
+    // Appointments: the selected patient's appointments in the activity window (the last 90 days and everything ahead).
+    const activity = await api.sarah.ok(api.sarah.get<any>(`/api/caregiver/dependents/activity?page=0&size=100&patientSystemId=${THOMAS.systemId}`), 'activity');
     const total = activity.appointments.totalElements as number;
     const rows = activity.appointments.content as any[];
     expect(total, 'Sarah\'s loved ones have appointments in the window (seed)').toBeGreaterThan(0);
@@ -287,9 +283,31 @@ test.describe('smoke clinical records', () => {
       expect(await statValue(page, 'Upcoming'), 'upcoming count matches the API').toBe(upcoming);
     }
     await expect(page.getByRole('tablist', { name: 'Appointment filter' }).getByRole('tab', { name: /^All/ })).toBeVisible();
-    await expect(page.getByText('Thomas Dube', { exact: true }).first()).toBeVisible();
+    await expect(switcher).toHaveValue(THOMAS.systemId);
     await expectNoArtifacts(page, 'caregiver appointments');
     monitor.expectClean('appointments');
+  });
+
+  test('switching a chart clears its details and rejects a record link for a different patient', async ({ browser }) => {
+    up = await signedInPage(browser, SARAH);
+    const { page, monitor } = up;
+    const deps = await api.sarah.ok(api.sarah.get<any[]>('/api/caregiver/dependents'), 'dependents');
+    const nyasha = deps.find(d => d.patientName === 'Nyasha Moyo').patientSystemId;
+    const mavis = deps.find(d => d.patientName === 'Mavis Ncube').patientSystemId;
+    const records = await api.sarah.ok(api.sarah.get<any>(`/api/medical-records?patientSystemId=${nyasha}`), 'medical records');
+    const id = records.content.find((r: any) => r.title === 'Cancer care follow-up').recordId;
+    await openSectionAt(page, 'proxy', 'documents-results', { tab: 'records', patient: nyasha, id }, 'Documents & Results');
+    await expect(page.getByText('Cancer care follow-up').first()).toBeVisible();
+    await page.getByLabel('Viewing patient', { exact: true }).selectOption(mavis);
+    await expect(page.getByText('Vision loss with cataracts').first()).toBeVisible();
+    await expect(page.getByText('Cancer care follow-up')).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.has('id')).toBe(false);
+
+    // Both grants allow medical records. A stale record ID must still never open under the wrong patient.
+    await openSectionAt(page, 'proxy', 'documents-results', { tab: 'records', patient: mavis, id }, 'Documents & Results');
+    await expect(page.getByText('This record is not available for the selected patient.')).toBeVisible();
+    await expect(page.getByText('Cancer care follow-up')).toHaveCount(0);
+    monitor.expectClean('patient-specific record details');
   });
 
   test('caregiver with lab results but not imaging is told why the imaging tab is empty (gap G7)', async ({ browser }) => {

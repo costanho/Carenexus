@@ -23,30 +23,27 @@ import { escapeRe } from './support/ui';
 
 const section = (nav: string) => PROXY_SECTIONS.find(s => s.nav === nav)!;
 
-/** Waits for the caregiver dashboard and shows every loved one (the list starts collapsed to three). */
+/** Wait for the one-patient overview, including on narrow screens without a visible sidebar. */
 async function openDashboard(page: Page): Promise<void> {
   // At phone width the sidebar is a drawer behind the menu button.
   const menu = page.getByRole('button', { name: 'Open menu' });
   if (await menu.count()) await menu.first().click();
   await navButton(page, 'Dashboard').click();
   await expect(page.getByRole('heading', { name: 'Loved One Overview', exact: true })).toBeVisible();
-  await expect(page.getByText('Loading loved ones')).toHaveCount(0, { timeout: 20_000 });
-  // The Loved One Overview card: the innermost box with its heading and the loved-one rows.
-  const card = page.locator('div')
-    .filter({ has: page.getByRole('heading', { name: 'Loved One Overview', exact: true }) })
-    .filter({ has: page.getByRole('button', { name: /, open profile$/ }) }).last();
-  // The rows render after the dependents load; check for "+N more" only once they are there.
-  await expect(card.getByRole('button', { name: /, open profile$/ }).first()).toBeVisible();
-  const more = card.getByRole('button', { name: /\+\d+ more$/ });
-  if (await more.count()) {
-    await more.first().click();
-    await expect(card.getByRole('button', { name: /Show less$/ })).toBeVisible();
-  }
+  await expect(page.getByRole('button', { name: /, open profile$/ })).toHaveCount(1);
+}
+
+async function viewPatient(page: Page, name: string, systemId: string): Promise<void> {
+  const switcher = page.getByRole('combobox', { name: 'Viewing patient', exact: true });
+  await switcher.selectOption({ label: `${name} · ${systemId}` });
+  await expect(switcher).toHaveValue(systemId);
+  await expect(lovedOneRow(page, name)).toBeVisible();
+  await expect(page.getByRole('button', { name: /, open profile$/ })).toHaveCount(1);
 }
 
 /** A loved one's row on the Loved One Overview: named "<name>, <access>, …, open profile". */
 function lovedOneRow(page: Page, name: string) {
-  return page.getByRole('button', { name: new RegExp(`^${escapeRe(name)}, .*open profile$`) }).first();
+  return page.getByRole('button', { name: new RegExp(`^${escapeRe(name)}, .*open profile$`) });
 }
 
 /** One line of "Messaging and video calls" on a loved one's profile: the label and its status badge. */
@@ -155,10 +152,12 @@ test.describe('fix caregiver', () => {
     const { page, monitor } = sarah;
     await openDashboard(page);
     await apiIdle(page);
-    // Every loved one's health status and blood type is on screen (they used to end past 375 px).
+    // Check each selection separately, including names too long for the old row layout.
     const deps = await api.sarah.ok(api.sarah.get<any[]>('/api/caregiver/dependents'), 'dependents');
-    for (const d of deps) await expect(lovedOneRow(page, d.patientName)).toBeVisible();
-    expect(await pageOverflow(page), 'nothing on the caregiver dashboard runs past 375 px').toEqual([]);
+    for (const d of deps) {
+      await viewPatient(page, d.patientName, d.patientSystemId);
+      expect(await pageOverflow(page), `${d.patientName}'s overview fits 375 px`).toEqual([]);
+    }
     monitor.expectClean('dashboard 375 px');
   });
 
@@ -230,14 +229,14 @@ test.describe('fix caregiver', () => {
     pages.push(sarah);
     const { page, monitor } = sarah;
     await openDashboard(page);
+    await viewPatient(page, THOMAS.name, THOMAS.systemId);
     await expect(page.getByRole('heading', { name: 'Loved One Overview', exact: true })).toBeVisible();
     await visit(page, section('Profile & Settings'));
     await expect(page.getByRole('heading', { name: 'Linked Patients', exact: true })).toBeVisible();
     await visit(page, section('Notification Settings'));
     await expect(page.getByRole('heading', { name: 'Notification Settings', exact: true })).toBeVisible();
     await visit(page, section('Health Summary'));
-    // Each loved one's card has its blocks as level-3 headings, the vitals block among them.
-    await expect(page.getByRole('heading', { name: 'Vitals & Symptoms', exact: true, level: 3 }).first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Vitals & Symptoms', exact: true, level: 3 })).toBeVisible();
     await navButton(page, 'Notifications').click();
     await expect(page.getByRole('heading', { name: 'Notifications', exact: true })).toBeVisible();
     await openDashboard(page);
@@ -322,6 +321,7 @@ test.describe('fix caregiver', () => {
     page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/api/communications/threads')) created.push(r.url()); });
 
     await openDashboard(page);
+    await viewPatient(page, THOMAS.name, THOMAS.systemId);
     const fromDashboard = messageCareTeam(page, THOMAS.name);
     await expect(fromDashboard).toBeEnabled();
     await fromDashboard.click();
@@ -387,10 +387,13 @@ test.describe('fix caregiver', () => {
     page.on('request', r => { if (r.url().includes('/api/communications/threads')) navigatedToMessages = true; });
 
     await openDashboard(page);
+    await viewPatient(page, off.patientName, off.patientSystemId);
+    await expect(messageCareTeam(page, off.patientName, offReason)).toBeDisabled();
+    await viewPatient(page, waiting.patientName, waiting.patientSystemId);
     const waitingBtn = messageCareTeam(page, waiting.patientName, waitingReason);
     await expect(waitingBtn).toBeVisible();
     await expect(waitingBtn).toBeDisabled();
-    await expect(messageCareTeam(page, off.patientName, offReason)).toBeDisabled();
+    await expect(messageCareTeam(page, off.patientName, offReason)).toHaveCount(0);
     await expect(page.getByText(waitingReason, { exact: true }).first()).toBeVisible();
     await waitingBtn.click({ force: true });
     await expect(page.getByRole('heading', { name: 'Loved One Overview', exact: true }), 'a disabled button does nothing').toBeVisible();

@@ -43,7 +43,7 @@ public class CreateAppointmentRequest {
     @Schema(description = "Start in clinic wall-clock time, yyyy-MM-ddTHH:mm:00 without offset", example = "2026-11-20T10:30:00")
     private LocalDateTime scheduledAt;
 
-    @Schema(description = "Length in minutes, 5 to 240 in steps of 5 (default 30 on create)", example = "30")
+    @Schema(description = "Length in minutes, 5 to 240 in steps of 5 (defaults to the doctor's consultation length on create)", example = "30")
     @Min(value = 5, message = "must be between 5 and 240")
     @Max(value = 240, message = "must be between 5 and 240")
     private Integer durationMinutes;

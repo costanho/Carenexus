@@ -1,6 +1,6 @@
 import type { ApiError } from '@/lib/api/errors';
 import { CLINIC_TIME_ZONE, clinicNowLocal, clinicToday, toClinicLocal } from '@/lib/time/clinic';
-import type { AppointmentStatus, AppointmentType, BookingRules } from './types';
+import type { AppointmentStatus, AppointmentType, BookingRules, DoctorSlot, DoctorSlots } from './types';
 
 // Booking rules that the web applies before asking the server: which days a calendar offers, when an
 // appointment counts as over, and how a refused booking is handled. Everything is clinic wall-clock time
@@ -31,13 +31,23 @@ export const APPOINTMENT_TYPE_LABEL: Record<AppointmentType, string> = {
 /** Appointment lengths offered by the booking form, in minutes. */
 const DURATION_CHOICES = [15, 30, 45, 60] as const;
 
-/** The lengths the clinic's rules allow (range and step), never empty. */
-export function durationOptions(rules: BookingRules): number[] {
+/** Include the doctor's default even if it is not one of the standard presets. */
+export function durationOptions(rules: BookingRules, consultationMinutes?: number): number[] {
   const step = rules.slotGranularityMinutes > 0 ? rules.slotGranularityMinutes : 5;
-  const allowed = DURATION_CHOICES.filter(
+  const choices = new Set<number>(DURATION_CHOICES);
+  if (consultationMinutes) choices.add(consultationMinutes);
+  const allowed = [...choices].filter(
     d => d >= rules.minDurationMinutes && d <= rules.maxDurationMinutes && d % step === 0,
   );
-  return allowed.length > 0 ? allowed : [30];
+  return allowed.length > 0 ? allowed.sort((a, b) => a - b) : [30];
+}
+
+/** Recheck the clock at selection and submit, preserving the exact slot strings returned by the server. */
+export function availableClinicSlots(day: DoctorSlots | null, currentStart?: string | null): DoctorSlot[] {
+  if (!day) return [];
+  const now = clinicNowLocal(new Date(), day.timeZone);
+  const current = toClinicLocal(currentStart, day.timeZone)?.slice(0, 16);
+  return day.slots.filter(slot => slot.available && slot.start > now && slot.start.slice(0, 16) !== current);
 }
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;

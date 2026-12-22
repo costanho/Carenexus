@@ -20,7 +20,7 @@ import java.time.LocalTime;
 /**
  * One block of a doctor's weekly working-hours template (table {@code doctor_availability}, V36).
  * {@code dayOfWeek} is the ISO weekday (1 = Monday ... 7 = Sunday); {@code startTime} / {@code endTime} are clinic
- * wall-clock times, the end being exclusive. Every row of one doctor carries the same {@code slotMinutes}.
+ * wall-clock times, the end being exclusive. Every row of one doctor carries the same start interval and default visit length.
  */
 @Entity
 @Table(name = "doctor_availability")
@@ -50,6 +50,9 @@ public class DoctorAvailability {
 
     @Column(name = "slot_minutes", nullable = false)
     private Integer slotMinutes;
+
+    @Column(name = "consultation_minutes")
+    private Integer consultationMinutes;
 
     @Column(name = "is_active", nullable = false)
     @Builder.Default

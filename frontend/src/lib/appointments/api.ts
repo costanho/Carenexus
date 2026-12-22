@@ -24,11 +24,19 @@ export async function getDoctorSlots(
 ): Promise<DoctorSlots> {
   const params: Record<string, string | number> = { date };
   if (query.durationMinutes) params.durationMinutes = query.durationMinutes;
+  if (query.patientSystemId) params.patientSystemId = query.patientSystemId;
   if (query.excludeAppointmentId) params.excludeAppointmentId = query.excludeAppointmentId;
   const { data } = await api.get<DoctorSlots>(
     `/api/appointments/doctor/${encodeURIComponent(doctorSystemId)}/slots`, { params },
   );
-  return { ...data, slots: Array.isArray(data?.slots) ? data.slots : [] };
+  return {
+    ...data,
+    // On older servers, the doctor's interval doubled as their consultation length.
+    consultationMinutes: data.consultationMinutes ?? data.slotMinutes,
+    workingPeriods: data.workingPeriods ?? [],
+    freePeriods: data.freePeriods ?? [],
+    slots: Array.isArray(data.slots) ? data.slots : [],
+  };
 }
 
 /** GET /api/appointments: the canonical paged list (newest first unless `order` is `asc`). */

@@ -192,6 +192,14 @@ test.describe('smoke communications', () => {
         const up = await signedInPage(browser, user);
         pages.push(up);
         const { page, monitor } = up;
+        if (user.role === 'proxy') {
+          // Sarah's home shows one patient's schedule. The initial patient can vary with the order of her grants.
+          const switcher = page.getByRole('combobox', { name: 'Viewing patient', exact: true });
+          await switcher.selectOption(THOMAS.systemId);
+          await expect(switcher).toHaveValue(THOMAS.systemId);
+          await expect(page).toHaveURL(url => url.pathname === '/dashboard/proxy' && url.searchParams.get('patient') === THOMAS.systemId);
+          await expect(page.getByText(`Viewing care for ${THOMAS.name}`, { exact: true })).toBeVisible();
+        }
         let join;
         if (user.role === 'patient') {
           join = page.getByRole('button', { name: `Join video call: video call with ${LABELS.doctor}` }).first();
@@ -203,6 +211,9 @@ test.describe('smoke communications', () => {
             .getByRole('button', { name: /^Join video call: / });
         }
         await expect(join).toBeVisible({ timeout: 20_000 });
+        if (user.role === 'proxy') {
+          await expect(join).toHaveAccessibleName(`Join video call: video call with ${THOMAS.name}`);
+        }
         await join.click();
         await expect(page).toHaveURL(lobby);
         await expect(page.getByRole('heading', { name: 'Video consultation' })).toBeVisible();

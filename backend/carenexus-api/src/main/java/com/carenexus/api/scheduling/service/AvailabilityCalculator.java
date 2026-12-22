@@ -145,6 +145,26 @@ public final class AvailabilityCalculator {
         return false;
     }
 
+    /**
+     * Coverage of the actual bookable visits, in time order. Starting from the candidates means a short gap
+     * or an off-grid start never appears as free. Overlapping alternatives count only once.
+     */
+    public static List<Interval> freePeriods(List<Candidate> candidates, int durationMinutes) {
+        List<Interval> periods = new ArrayList<>();
+        for (Candidate candidate : candidates) {
+            if (!candidate.available()) continue;
+            LocalDateTime start = candidate.start();
+            LocalDateTime end = start.plusMinutes(durationMinutes);
+            int last = periods.size() - 1;
+            if (last >= 0 && !start.isAfter(periods.get(last).end())) {
+                periods.set(last, new Interval(periods.get(last).start(), end));
+            } else {
+                periods.add(new Interval(start, end));
+            }
+        }
+        return periods;
+    }
+
     private static boolean noneOverlaps(List<Interval> intervals, LocalDateTime start, LocalDateTime end) {
         if (intervals == null) {
             return true;

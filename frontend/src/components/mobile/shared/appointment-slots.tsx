@@ -1,16 +1,7 @@
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import type { DoctorSlotsState } from '@/hooks/use-doctor-slots';
-import { slotTime } from '@/lib/appointments/rules';
-import { clinicNowLocal, CLINIC_TIME_ZONE, CLINIC_ZONE_LABEL, toClinicLocal } from '@/lib/time/clinic';
-
-/** Ignore stale responses and keep the API's exact wall-clock values for submission. */
-export function availableClinicSlots(state: DoctorSlotsState, currentStart?: string) {
-  if (!state.enabled || !state.data || state.loading || state.refreshing || state.error) return [];
-  const zone = state.data.timeZone;
-  const now = clinicNowLocal(new Date(), zone);
-  const current = toClinicLocal(currentStart, zone)?.slice(0, 16);
-  return state.slots.filter(slot => slot.available && slot.start > now && slot.start.slice(0, 16) !== current);
-}
+import { availableClinicSlots, slotTime } from '@/lib/appointments/rules';
+import { clinicZoneLabel } from '@/lib/time/clinic';
 
 interface AppointmentSlotsProps {
   state: DoctorSlotsState;
@@ -22,7 +13,7 @@ interface AppointmentSlotsProps {
 }
 
 export function AppointmentSlots({ state, timeZone, value, onChange, currentStart, disabled }: AppointmentSlotsProps) {
-  if (!state.enabled) return <Text style={styles.hint}>Choose a doctor, date and duration to see times.</Text>;
+  if (!state.enabled) return <Text style={styles.hint}>{currentStart ? 'Choose a date to see times.' : 'Choose a doctor and date to see times.'}</Text>;
   if (state.loading || state.refreshing) {
     return (
       <View style={styles.inline}>
@@ -42,11 +33,11 @@ export function AppointmentSlots({ state, timeZone, value, onChange, currentStar
     );
   }
 
-  const slots = availableClinicSlots(state, currentStart);
-  const zone = timeZone === CLINIC_TIME_ZONE ? CLINIC_ZONE_LABEL : timeZone;
+  const slots = availableClinicSlots(state.data, currentStart);
+  const zone = clinicZoneLabel(state.data?.timeZone || timeZone);
   return (
     <View style={styles.status}>
-      <Text style={styles.hint}>Clinic time ({zone})</Text>
+      <Text style={styles.hint}>Clinic time ({zone}) · {state.data?.durationMinutes} min per visit</Text>
       {slots.length === 0 ? (
         <Text style={styles.hint}>No available times on this date. Choose another date.</Text>
       ) : (

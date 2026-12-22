@@ -54,9 +54,9 @@ export function isAfterClinicNow(local: string, timeZone = CLINIC_TIME_ZONE): bo
 }
 
 /** True when the value's clinic calendar day is the clinic's today. */
-export function isClinicToday(value: string | null | undefined): boolean {
-  const clinic = toClinicLocal(value);
-  return !!clinic && clinic.slice(0, 10) === clinicToday();
+export function isClinicToday(value: string | null | undefined, timeZone = CLINIC_TIME_ZONE): boolean {
+  const clinic = toClinicLocal(value, timeZone);
+  return !!clinic && clinic.slice(0, 10) === clinicToday(new Date(), timeZone);
 }
 
 function partsOf(value: string | null | undefined, timeZone: string): { date: Date; hh: string; mm: string } | null {

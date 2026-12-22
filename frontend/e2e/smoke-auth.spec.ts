@@ -1,6 +1,6 @@
 import { type Browser, expect, type Page, test } from '@playwright/test';
 import { ADMIN, JAMES, type LoginRole, ROLE_HOME, ROLE_LOGIN_LABEL, SARAH, THOMAS, throwawayEmail } from './support/env';
-import { LOGIN_PATH, escapeRe, login } from './support/ui';
+import { LOGIN_PATH, escapeRe, login, sectionUrl } from './support/ui';
 import { ADMIN_SECTIONS, PageMonitor, apiIdle, expectNoArtifacts, marker, signedInPage, smokeTag } from './support/smoke';
 
 // Smoke: the sign-in page rejects a wrong password and a wrong role without signing anyone in; the registration
@@ -204,9 +204,11 @@ test.describe('smoke auth pages', () => {
       try {
         const { page, monitor } = up;
         await apiIdle(page);
+        // The seeded proxy's dashboard selects Thomas on a fresh sign-in.
+        const home = user.role === 'proxy' ? sectionUrl('proxy', 'dashboard', { patient: THOMAS.systemId }) : ROLE_HOME[user.role];
         for (const other of (Object.keys(ROLE_HOME) as LoginRole[]).filter(r => r !== user.role)) {
           await page.goto(ROLE_HOME[other]);
-          await expect(page, `${user.role} opening ${ROLE_HOME[other]}`).toHaveURL(new RegExp(`${ROLE_HOME[user.role]}$`), { timeout: 20_000 });
+          await expect(page, `${user.role} opening ${ROLE_HOME[other]}`).toHaveURL(home, { timeout: 20_000 });
           await apiIdle(page);
           // The other role's screens never mounted: their requests would have been refused with 403.
           monitor.expectClean(`goto ${ROLE_HOME[other]}`);

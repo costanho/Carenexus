@@ -61,7 +61,7 @@ import java.util.Set;
 public class CaregiverController {
 
     static final String CREATE_SCOPE = "POST /api/caregiver/dependents";
-    private static final Set<String> ACTIVITY_PARAMETERS = Set.of("from", "to", "page", "size");
+    private static final Set<String> ACTIVITY_PARAMETERS = Set.of("from", "to", "page", "size", "patientSystemId");
 
     private final CaregiverService caregiverService;
     private final AuthorizationService authorizationService;
@@ -85,7 +85,7 @@ public class CaregiverController {
     @Operation(summary = "List appointments and consultations of the caller's dependents",
             description = "CAREGIVER only. Appointments of dependents whose active grant gives appointments (filtered on "
                     + "scheduledAt) and finished consultations of those whose grant gives consultations (filtered on "
-                    + "createdAt), newest first; other dependents are left out. With any of from, to, page, size the "
+                    + "createdAt), newest first; other dependents are left out. With patientSystemId, from, to, page or size the "
                     + "response is CaregiverDependentActivityPageResponse (window default: clinic today minus 90 days, "
                     + "open end). Without parameters the deprecated legacy form is returned: the default window and at "
                     + "most 200 rows per list. Audited as APPOINTMENT and CONSULTATION list reads.")
@@ -95,6 +95,8 @@ public class CaregiverController {
     @StandardErrors
     public ResponseEntity<Object> getDependentActivity(
             @RequestAttribute("systemId") String systemId,
+            @Parameter(description = "Limit both lists to this linked patient before pagination")
+            @RequestParam(required = false) String patientSystemId,
             @Parameter(description = "Window start, clinic date YYYY-MM-DD (inclusive); default today minus 90 days")
             @RequestParam(value = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @Parameter(description = "Window end, clinic date YYYY-MM-DD (inclusive); default open")
@@ -109,7 +111,7 @@ public class CaregiverController {
         if (!paged) {
             return ResponseEntity.ok(caregiverService.getActivityForDependents(systemId));
         }
-        return ResponseEntity.ok(caregiverService.getActivityPage(systemId, from, to, page, size));
+        return ResponseEntity.ok(caregiverService.getActivityPage(systemId, from, to, page, size, patientSystemId));
     }
 
     @PostMapping("/api/caregiver/dependents")

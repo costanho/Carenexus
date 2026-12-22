@@ -7,13 +7,17 @@ import com.carenexus.api.common.exception.BadRequestException;
 import com.carenexus.api.common.exception.ResourceNotFoundException;
 import com.carenexus.api.common.service.AuditService;
 import com.carenexus.api.common.service.AuthorizationService;
+import com.carenexus.api.common.service.DoctorBookingEligibility;
 import com.carenexus.api.common.service.PatientPermission;
+import com.carenexus.api.common.service.ScheduleLock;
+import com.carenexus.api.common.spi.ConsultationDurationProvider;
 import com.carenexus.api.scheduling.config.ClinicSchedule;
 import com.carenexus.api.scheduling.dto.request.CreateTimeOffRequest;
 import com.carenexus.api.scheduling.dto.request.SlotLength;
 import com.carenexus.api.scheduling.dto.request.UpdateDoctorAvailabilityRequest;
 import com.carenexus.api.scheduling.dto.response.AvailabilityBlockResponse;
 import com.carenexus.api.scheduling.dto.response.DoctorAvailabilityResponse;
+import com.carenexus.api.scheduling.dto.response.DoctorPeriodResponse;
 import com.carenexus.api.scheduling.dto.response.DoctorSlotResponse;
 import com.carenexus.api.scheduling.dto.response.DoctorSlotsResponse;
 import com.carenexus.api.scheduling.dto.response.TimeOffResponse;
@@ -55,14 +59,14 @@ import java.util.Map;
  * - A doctor with at least one stored block (active or not) books by the template ({@code TEMPLATE}); a doctor with
  *   none books by clinic hours ({@code CLINIC_HOURS}, 30-minute slots).
  * - Slots and the booking constraint share {@link #workingHours(String, LocalDate)}, so both apply the same windows.
- * - Nothing here changes or cancels appointments, and nothing reads or returns patient data.
+ * - Nothing here changes or cancels appointments, and no slot response lists patient details.
  *
  * Audit (resource AVAILABILITY, actor = target = the doctor): AVAILABILITY_UPDATE, TIME_OFF_CREATE, TIME_OFF_DELETE.
  */
 @Service
 @RequiredArgsConstructor
 @Transactional
-public class DoctorAvailabilityService {
+public class DoctorAvailabilityService implements ConsultationDurationProvider {
 
     static final String RESOURCE = "AVAILABILITY";
 
@@ -82,12 +86,14 @@ public class DoctorAvailabilityService {
     private final DoctorAvailabilityRepository availabilityRepository;
     private final DoctorTimeOffRepository timeOffRepository;
     private final SchedulingAppointmentRepository appointmentQueries;
+    private final ScheduleLock scheduleLock;
+    private final DoctorBookingEligibility eligibility;
     private final ClinicSchedule clinic;
     private final AuthorizationService authorizationService;
     private final AuditService auditService;
 
     /** The working hours of one doctor on one clinic day. */
-    public record WorkingHours(String source, int slotMinutes, List<Window> windows) {
+    public record WorkingHours(String source, int slotMinutes, int consultationMinutes, List<Window> windows) {
 
         public boolean fromTemplate() {
             return SOURCE_TEMPLATE.equals(source);
@@ -119,6 +125,10 @@ public class DoctorAvailabilityService {
         if (!SlotLength.Validator.allowed(slotMinutes)) {
             throw invalid("slotMinutes", SlotLength.MESSAGE);
         }
+        Integer requestedMinutes = request.getConsultationMinutes();
+        if (requestedMinutes != null && !SlotLength.Validator.allowed(requestedMinutes)) {
+            throw invalid("consultationMinutes", SlotLength.MESSAGE);
+        }
         List<UpdateDoctorAvailabilityRequest.Block> requested = request.getBlocks();
         if (requested == null) {
             throw invalid("blocks", "is required");
@@ -127,13 +137,22 @@ public class DoctorAvailabilityService {
             throw invalid("blocks", "must contain at most 42 blocks");
         }
 
+        scheduleLock.doctor(doctorSystemId);
+        // Legacy editors omit the duration. Preserve an explicit choice, leaving null to follow the new interval.
+        Integer configuredMinutes;
+        if (requestedMinutes == null && !requested.isEmpty()) {
+            List<DoctorAvailability> current = loadTemplate(doctorSystemId);
+            configuredMinutes = current.isEmpty() ? null : current.get(0).getConsultationMinutes();
+        } else {
+            configuredMinutes = requestedMinutes;
+        }
+        int consultationMinutes = configuredMinutes == null ? slotMinutes : configuredMinutes;
         List<ParsedBlock> blocks = new ArrayList<>(requested.size());
         for (int i = 0; i < requested.size(); i++) {
-            blocks.add(validateBlock(i, requested.get(i), slotMinutes));
+            blocks.add(validateBlock(i, requested.get(i), consultationMinutes));
         }
         validateDays(blocks);
 
-        availabilityRepository.lockTemplate(doctorSystemId);
         availabilityRepository.deleteAllOfDoctor(doctorSystemId);
         LocalDateTime now = clinic.now().truncatedTo(ChronoUnit.MICROS);
         List<DoctorAvailability> rows = blocks.stream()
@@ -143,6 +162,7 @@ public class DoctorAvailabilityService {
                         .startTime(b.start())
                         .endTime(b.end())
                         .slotMinutes(slotMinutes)
+                        .consultationMinutes(configuredMinutes)
                         .isActive(b.active())
                         .createdAt(now)
                         .updatedAt(now)
@@ -167,7 +187,7 @@ public class DoctorAvailabilityService {
     }
 
     /** Service rules 1 to 6 for one block, in the contract's order. */
-    private ParsedBlock validateBlock(int i, UpdateDoctorAvailabilityRequest.Block block, int slotMinutes) {
+    private ParsedBlock validateBlock(int i, UpdateDoctorAvailabilityRequest.Block block, int consultationMinutes) {
         String prefix = "blocks[" + i + "]";
         if (block == null) {
             throw invalid(prefix, "is required");
@@ -195,9 +215,9 @@ public class DoctorAvailabilityService {
         }
         int startMinute = AvailabilityCalculator.minuteOfDay(start);
         int endMinute = AvailabilityCalculator.minuteOfDay(end);
-        // Rule 3: at least one slot long.
-        if (endMinute - startMinute < slotMinutes) {
-            throw invalid(prefix + ".endTime", "block must be at least as long as the slot length");
+        // Rule 3: at least one consultation long.
+        if (endMinute - startMinute < consultationMinutes) {
+            throw invalid(prefix + ".endTime", "block must fit one consultation");
         }
         // Rule 4: weekends closed.
         if (!clinic.isOpenOn(DayOfWeek.of(day))) {
@@ -259,20 +279,32 @@ public class DoctorAvailabilityService {
     private DoctorAvailabilityResponse toAvailabilityResponse(String doctorSystemId, List<DoctorAvailability> rows) {
         if (rows.isEmpty()) {
             return new DoctorAvailabilityResponse(doctorSystemId, clinic.zone().getId(), SOURCE_CLINIC_HOURS,
-                    ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES, List.of());
+                    ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES, ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES, List.of());
         }
         List<AvailabilityBlockResponse> blocks = rows.stream()
                 .map(r -> new AvailabilityBlockResponse(r.getDayOfWeek(), r.getStartTime().format(HH_MM),
                         r.getEndTime().format(HH_MM), Boolean.TRUE.equals(r.getIsActive())))
                 .toList();
         return new DoctorAvailabilityResponse(doctorSystemId, clinic.zone().getId(), SOURCE_TEMPLATE,
-                templateSlotMinutes(rows), blocks);
+                templateSlotMinutes(rows), consultationMinutes(rows), blocks);
     }
 
     /** All rows of one doctor carry the same slot length (PUT writes it to each); read it from the first. */
     private static int templateSlotMinutes(List<DoctorAvailability> rows) {
         Integer value = rows.get(0).getSlotMinutes();
         return value != null && SlotLength.Validator.allowed(value) ? value : ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public int defaultDurationMinutes(String doctorSystemId) {
+        return consultationMinutes(loadTemplate(doctorSystemId));
+    }
+
+    private static int consultationMinutes(List<DoctorAvailability> rows) {
+        if (rows.isEmpty()) return ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES;
+        Integer minutes = rows.get(0).getConsultationMinutes();
+        return minutes == null ? templateSlotMinutes(rows) : minutes;
     }
 
     // ==================== TIME OFF ====================
@@ -324,6 +356,7 @@ public class DoctorAvailabilityService {
             throw invalid("endsAt", "time off can be at most 366 days long");
         }
 
+        scheduleLock.doctor(doctorSystemId);
         DoctorTimeOff saved = timeOffRepository.saveAndFlush(DoctorTimeOff.builder()
                 .doctorSystemId(doctorSystemId)
                 .startsAt(startsAt)
@@ -339,6 +372,7 @@ public class DoctorAvailabilityService {
     /** Removes one of the caller's ranges (hard delete). Another doctor's row is reported as not found. */
     public void deleteTimeOff(Integer timeOffId) {
         String doctorSystemId = requireDoctor();
+        scheduleLock.doctor(doctorSystemId);
         DoctorTimeOff row = timeOffId == null ? null
                 : timeOffRepository.findByTimeOffIdAndDoctorSystemId(timeOffId, doctorSystemId).orElse(null);
         if (row == null) {
@@ -369,14 +403,14 @@ public class DoctorAvailabilityService {
 
     /**
      * Start times of a doctor on one clinic day, each flagged available or not (section 3.2 of the contract).
-     * Any signed-in user may ask; the answer is the same for every role and discloses no appointment or time-off
+     * Patient and authorized caregiver views also account for the selected patient, without disclosing appointment or leave
      * detail. {@code excludeAppointmentId} is honoured only when that appointment belongs to this doctor and the
      * caller may manage its patient's appointments; otherwise it is silently ignored.
      */
     @Transactional(readOnly = true)
     public DoctorSlotsResponse getSlots(String doctorSystemId, LocalDate date, Integer durationMinutes,
-                                        Integer excludeAppointmentId) {
-        authorizationService.currentSystemId();
+                                        Integer excludeAppointmentId, String patientSystemId) {
+        String caller = authorizationService.currentSystemId();
         if (date == null) {
             throw new BadRequestException("Missing required parameter 'date'");
         }
@@ -384,39 +418,51 @@ public class DoctorAvailabilityService {
             throw invalid("durationMinutes", SlotLength.MESSAGE);
         }
         String doctor = doctorSystemId == null ? null : doctorSystemId.trim();
-        if (doctor == null || doctor.isEmpty() || appointmentQueries.countDoctors(doctor) == 0) {
+        if (doctor == null || doctor.isEmpty()) {
             throw new ResourceNotFoundException("Doctor not found");
         }
 
+        boolean bookable = eligibility.isBookable(doctor);
         WorkingHours hours = workingHours(doctor, date);
-        int duration = durationMinutes != null ? durationMinutes : hours.slotMinutes();
+        int duration = durationMinutes != null ? durationMinutes : hours.consultationMinutes();
+        String patient = null;
+        String role = authorizationService.currentRole();
+        if (AuthorizationService.PATIENT.equals(role)) {
+            patient = caller;
+        } else if (AuthorizationService.CAREGIVER.equals(role) && patientSystemId != null) {
+            patient = patientSystemId.trim();
+            if (patient.isBlank()) throw invalid("patientSystemId", "is required");
+            authorizationService.requirePatientAccess(patient, PatientPermission.MANAGE_APPOINTMENTS);
+        }
 
         LocalDateTime dayStart = date.atStartOfDay();
         LocalDateTime dayEnd = date.plusDays(1).atStartOfDay();
-        // An appointment or time off that starts the day before can still reach into this day, and a slot at the
-        // end of the day can reach into the next one: look one day around the asked day.
-        LocalDateTime from = dayStart.minusDays(1);
-        LocalDateTime to = dayEnd.plusDays(1);
-
-        List<Interval> timeOff = timeOffRepository.findOverlapping(doctor, from, to).stream()
+        // Both queries use interval overlap, including visits and leave that began before midnight.
+        List<Interval> timeOff = timeOffRepository.findOverlapping(doctor, dayStart, dayEnd).stream()
                 .map(t -> new Interval(t.getStartsAt(), t.getEndsAt()))
                 .toList();
-        int exclude = honouredExclusion(doctor, excludeAppointmentId);
+        int exclude = honouredExclusion(doctor, patient, excludeAppointmentId);
         List<Interval> busy = new ArrayList<>();
-        for (Object[] row : appointmentQueries.findActiveIntervals(doctor, from, to, exclude)) {
+        for (Object[] row : appointmentQueries.findActiveIntervals(doctor, patient, dayStart, dayEnd, exclude)) {
             LocalDateTime start = toLocalDateTime(row[0]);
             int minutes = ((Number) row[1]).intValue();
             busy.add(new Interval(start, start.plusMinutes(minutes)));
         }
 
         LocalDateTime now = clinic.now();
-        List<Candidate> candidates = AvailabilityCalculator.slots(date, hours.windows(), hours.slotMinutes(), duration,
+        List<Window> windows = bookable ? hours.windows() : List.of();
+        List<Candidate> candidates = AvailabilityCalculator.slots(date, windows, hours.slotMinutes(), duration,
                 now, now.plusDays(clinic.maxAdvanceDays()), timeOff, busy);
+        List<DoctorPeriodResponse> working = windows.stream()
+                .map(w -> new DoctorPeriodResponse(dayStart.plusMinutes(w.startMinute()), dayStart.plusMinutes(w.endMinute())))
+                .toList();
+        List<DoctorPeriodResponse> free = AvailabilityCalculator.freePeriods(candidates, duration).stream()
+                .map(i -> new DoctorPeriodResponse(i.start(), i.end())).toList();
         List<DoctorSlotResponse> slots = candidates.stream()
                 .map(c -> new DoctorSlotResponse(c.start(), c.available()))
                 .toList();
         return new DoctorSlotsResponse(doctor, date, clinic.zone().getId(), hours.source(), hours.slotMinutes(),
-                duration, slots);
+                hours.consultationMinutes(), duration, working, free, slots);
     }
 
     /**
@@ -430,18 +476,19 @@ public class DoctorAvailabilityService {
         boolean open = clinic.isOpenOn(date);
         if (rows.isEmpty()) {
             return new WorkingHours(SOURCE_CLINIC_HOURS, ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES,
+                    ClinicSchedule.CLINIC_HOURS_SLOT_MINUTES,
                     AvailabilityCalculator.clinicWindows(clinic.openMinute(), clinic.closeMinute(), open));
         }
         List<Block> blocks = rows.stream()
                 .map(r -> new Block(r.getDayOfWeek(), AvailabilityCalculator.minuteOfDay(r.getStartTime()),
                         AvailabilityCalculator.minuteOfDay(r.getEndTime()), Boolean.TRUE.equals(r.getIsActive())))
                 .toList();
-        return new WorkingHours(SOURCE_TEMPLATE, templateSlotMinutes(rows),
+        return new WorkingHours(SOURCE_TEMPLATE, templateSlotMinutes(rows), consultationMinutes(rows),
                 AvailabilityCalculator.templateWindows(blocks, date, clinic.openMinute(), clinic.closeMinute(), open));
     }
 
     /** The appointment id to leave out of the taken times, or -1 when the parameter is absent or not honoured. */
-    private int honouredExclusion(String doctorSystemId, Integer excludeAppointmentId) {
+    private int honouredExclusion(String doctorSystemId, String patient, Integer excludeAppointmentId) {
         if (excludeAppointmentId == null) {
             return -1;
         }
@@ -451,7 +498,7 @@ public class DoctorAvailabilityService {
         }
         String appointmentDoctor = (String) participants.get(0)[0];
         String patientSystemId = (String) participants.get(0)[1];
-        if (!doctorSystemId.equals(appointmentDoctor)) {
+        if (!doctorSystemId.equals(appointmentDoctor) || (patient != null && !patient.equals(patientSystemId))) {
             return -1;
         }
         return authorizationService.canAccessPatient(patientSystemId, PatientPermission.MANAGE_APPOINTMENTS)

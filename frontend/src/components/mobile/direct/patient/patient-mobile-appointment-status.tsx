@@ -15,10 +15,10 @@ import { useAction } from '@/hooks/use-action';
 import { useBookingRules, useDoctorSlots } from '@/hooks/use-doctor-slots';
 import { doctorInitial, tidyDoctorName } from '@/hooks/use-doctors';
 import { moveAppointment } from '@/lib/appointments/api';
-import { bookingFailureKind, dayClosedReason, isActiveStatus } from '@/lib/appointments/rules';
+import { availableClinicSlots, bookingFailureKind, dayClosedReason, isActiveStatus } from '@/lib/appointments/rules';
 import { clinicNowLocal, clinicToday, formatClinicDate, formatClinicTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 import { confirmAction, showMessage } from '@/lib/ui/dialogs';
-import { AppointmentSlots, availableClinicSlots } from '../../shared/appointment-slots';
+import { AppointmentSlots } from '../../shared/appointment-slots';
 import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { CalendarPicker } from './patient-mobile-appointment';
 import { MessageDoctorButton } from '../../messages/messaging-actions';
@@ -105,7 +105,7 @@ function ReschedulePanel({
 
   async function handleSave() {
     setError('');
-    if (!availableClinicSlots(slots, appt.scheduled_at).some(slot => slot.start === start)) {
+    if (!availableClinicSlots(slots.data, appt.scheduled_at).some(slot => slot.start === start)) {
       setError('Choose a currently available time.');
       return;
     }

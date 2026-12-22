@@ -28,7 +28,10 @@ async function askToJoin(page: Page, opts: { caregiver?: boolean } = {}) {
   const ask = page.getByRole('button', { name: 'Ask to join', exact: true });
   await expect(ask).toBeVisible({ timeout: 20_000 }); // waiting area polls every 5 s
   if (opts.caregiver) {
-    await page.getByRole('radio', { name: `Attending with ${THOMAS.name}` }).click();
+    // A direct call link must identify the appointment's patient, independent of Sarah's dashboard selection.
+    const attending = page.getByRole('radio', { name: `Attending with ${THOMAS.name}` });
+    await attending.click();
+    await expect(attending).toHaveAttribute('aria-checked', 'true');
   }
   await ask.click();
   await expect(page.getByText('Waiting for the doctor to let you in...')).toBeVisible();

@@ -56,7 +56,7 @@ public class DoctorAvailabilityController {
     @GetMapping
     @Operation(summary = "Get my weekly working hours",
             description = "DOCTOR only (own template). A doctor without stored blocks gets source CLINIC_HOURS, "
-                    + "slotMinutes 30 and no blocks (patients then book against clinic hours). No side effects.")
+                    + "slotMinutes and consultationMinutes 30 and no blocks (patients then book against clinic hours). No side effects.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "The weekly template"),
             @ApiResponse(responseCode = "401", description = "Missing, invalid or expired access token",
@@ -71,8 +71,8 @@ public class DoctorAvailabilityController {
     @PutMapping
     @Operation(summary = "Replace my weekly working hours",
             description = "DOCTOR only (own template). Deletes every stored block and stores the given ones with the "
-                    + "given slot length, in one transaction; an empty list removes the template. Blocks must lie on "
-                    + "5-minute boundaries inside clinic hours, last at least one slot and not overlap on a weekday. "
+                    + "given interval and consultation length in one transaction. An empty list removes the template. Blocks must lie on "
+                    + "5-minute boundaries inside clinic hours, last at least one consultation and not overlap on a weekday. "
                     + "Existing appointments are never changed. Writes one audit row (AVAILABILITY_UPDATE / AVAILABILITY).")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "The template as stored"),

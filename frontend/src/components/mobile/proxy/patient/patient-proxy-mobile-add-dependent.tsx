@@ -269,7 +269,7 @@ export default function PatientProxyMobileAddDependent({
   onDone,
   onCancel,
 }: {
-  onDone:   () => void;
+  onDone:   (patientSystemId: string) => void;
   onCancel: () => void;
 }) {
   const { s } = useScale();
@@ -290,7 +290,7 @@ export default function PatientProxyMobileAddDependent({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitErr, setSubmitErr] = useState('');
-  const [created, setCreated] = useState<CreateDependentBody | null>(null);
+  const [created, setCreated] = useState<(CreateDependentBody & { patientSystemId: string }) | null>(null);
   const [retryBody, setRetryBody] = useState<CreateDependentBody | null>(null);
   const [pwVisible, setPwVisible] = useState(false);
   const busy = useRef(false);
@@ -299,7 +299,7 @@ export default function PatientProxyMobileAddDependent({
 
   const goBack = useCallback(async () => {
     if (busy.current) return;
-    if (created) { onDone(); return; }
+    if (created) { onDone(created.patientSystemId); return; }
     if (step > 0 && !retryBody) { setStep(step - 1); return; }
     if (retryBody) {
       const confirmed = await confirmAction(
@@ -390,10 +390,10 @@ export default function PatientProxyMobileAddDependent({
     setSubmitting(true);
     setSubmitErr('');
     try {
-      await createDependent(body, key.current());
+      const grant = await createDependent(body, key.current());
       setRetryBody(null);
       setPwVisible(false);
-      setCreated(body);
+      setCreated({ ...body, patientSystemId: grant.patientSystemId });
       setPersonal(p => ({ ...p, password: '' }));
     } catch (err) {
       const failure = apiError(err, 'Could not add your loved one. Please try again.');
@@ -506,7 +506,7 @@ export default function PatientProxyMobileAddDependent({
 
           <TouchableOpacity
             style={[styles.primaryBtn, { borderRadius: s(12), paddingVertical: s(14), marginTop: s(4) }]}
-            onPress={onDone}
+            onPress={() => onDone(created.patientSystemId)}
             activeOpacity={0.8}
             accessibilityRole="button"
           >

@@ -1,6 +1,6 @@
 import { type Browser, type BrowserContext, type BrowserContextOptions, expect, type Page } from '@playwright/test';
-import { type Api, callStatus, harareLocal, waitForCallStatus } from './api';
-import { type DemoUser, JAMES, THOMAS } from './env';
+import { type Api, bookVideoInJoinWindow, callStatus } from './api';
+import { type DemoUser, JAMES } from './env';
 import { login, mediaPermissions } from './ui';
 
 // Helpers for fix-platform.spec.ts (dashboard role gate, register form, device check timeout, call safety).
@@ -55,30 +55,8 @@ export function trackApi(page: Page): string[] {
   return paths;
 }
 
-/**
- * Dr James books a VIDEO appointment with Thomas starting in the next few minutes (join window already open)
- * and waits until the room is READY. Tries later 5-minute slots when one is taken.
- */
-export async function bookFixVideoAppointment(james: Api): Promise<number> {
-  let start = Math.ceil((Date.now() + 60_000) / 300_000) * 300_000;
-  let lastError = '';
-  for (let i = 0; i < 8; i++, start += 300_000) {
-    const r = await james.post('/api/appointments', {
-      patientSystemId: THOMAS.systemId,
-      doctorSystemId:  JAMES.systemId,
-      scheduledAt:     harareLocal(new Date(start)),
-      durationMinutes: 30,
-      type:            'VIDEO',
-      reasonForVisit:  FIX_REASON,
-    });
-    if (r.status === 201 || r.status === 200) {
-      const id = r.body.appointmentId as number;
-      await waitForCallStatus(james, id, s => s.callStatus === 'READY', 'room READY');
-      return id;
-    }
-    lastError = `${r.status} ${r.body?.message ?? ''}`;
-  }
-  throw new Error(`Could not book a video appointment: ${lastError}`);
+export function bookFixVideoAppointment(james: Api): Promise<number> {
+  return bookVideoInJoinWindow(james, FIX_REASON);
 }
 
 /** Ends the call if it is live and cancels the appointment (afterAll cleanup). */

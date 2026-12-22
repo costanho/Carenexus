@@ -1,17 +1,17 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { api } from '@/lib/auth/auth.interceptor';
 import {
   caregiverErrorMessage,
   parseList,
-  useCaregiverDependents,
   type CaregiverDependent,
 } from '@/hooks/use-caregiver-dependents';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import type { SectionProps } from '@/lib/nav/sections';
-import { ariaLevel, decorative, Icon, NoAccessView, UiThemeProvider } from '@/components/web/ui';
+import { ariaLevel, decorative, Icon, NoAccessView } from '@/components/web/ui';
 import { effectivePermission } from '@/lib/caregiver/permissions';
-import { DependentFilter, scopeDependents } from './dependent-records';
+import { useDependents } from '@/components/web/sections/proxy-dependents';
+import { scopeDependents } from './dependent-records';
 import { EmptyState, ErrorState, LoadingState } from './proxy-states';
 
 const WHITE  = '#FFFFFF';
@@ -258,16 +258,14 @@ export default function PatientProxyHealthSummary({ params: paramsProp, vitalsSl
   // The registry may render this screen without props; the dashboard's navigation is then read from context.
   const nav = useSectionNav();
   const params = paramsProp ?? nav.params;
-  const { setParams } = nav;
-  const { dependents, loading, error, refetch } = useCaregiverDependents();
+  const { dependents, loading, error, refetch } = useDependents();
   const scope = useMemo(() => scopeDependents(dependents, params.patient), [dependents, params.patient]);
-  const selectPatient = (patientSystemId: string | null) => setParams({ patient: patientSystemId ?? undefined });
 
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.container} showsVerticalScrollIndicator={false} focusable>
       <View style={styles.pageHeader}>
         <Text style={styles.pageTitle} accessibilityRole="header" {...ariaLevel(1)}>Health Summary</Text>
-        <Text style={styles.pageSub}>Health overview for your linked patients</Text>
+        <Text style={styles.pageSub}>Health overview for {scope.dependents[0]?.patientName ?? 'the selected patient'}</Text>
       </View>
 
       {loading ? (
@@ -283,25 +281,9 @@ export default function PatientProxyHealthSummary({ params: paramsProp, vitalsSl
             title="This person is not one of your linked patients"
             sub="The link may be out of date, or your access to them has ended."
           />
-          <TouchableOpacity
-            style={styles.showAllBtn}
-            onPress={() => selectPatient(null)}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-          >
-            <Text style={styles.showAllText}>Show all linked patients</Text>
-          </TouchableOpacity>
         </View>
       ) : (
         <>
-          <UiThemeProvider role="proxy">
-            <DependentFilter
-              label="Show health summary for"
-              dependents={dependents}
-              selectedId={scope.selectedId}
-              onChange={selectPatient}
-            />
-          </UiThemeProvider>
           {scope.dependents.map(dep => <PatientHealthCard key={dep.accessId} dep={dep} vitalsSlot={vitalsSlot} />)}
         </>
       )}
@@ -317,8 +299,6 @@ const styles = StyleSheet.create({
   pageSub:    { fontSize: 13, color: GRAY, marginTop: 3 },
 
   unknown:     { alignItems: 'center' },
-  showAllBtn:  { borderWidth: 1, borderColor: PURPLE, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 9, backgroundColor: WHITE },
-  showAllText: { fontSize: 13, color: PURPLE, fontWeight: '600' },
 
   card:        { backgroundColor: WHITE, borderRadius: 14, borderWidth: 1, borderColor: BORDER, padding: 20, gap: 20 },
   patHeader:   { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },

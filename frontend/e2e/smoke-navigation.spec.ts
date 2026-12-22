@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { Api } from './support/api';
+import { Api, harareLocal, pagedTotal } from './support/api';
 import { ADMIN, type DemoUser, JAMES, type LoginRole, ROLE_HOME, SARAH, THOMAS } from './support/env';
 import { LOGIN_PATH, escapeRe, login, type SectionParamsInput } from './support/ui';
 import {
@@ -48,19 +48,23 @@ const ROLES: RoleCase[] = [
       await expect(page.getByText('Aspirin').first()).toBeVisible();                // allergy
       // Current Prescriptions: the newest active prescriptions, read from the server because flow specs issue
       // (and later cancel) prescriptions for Thomas, so which seed rows are among the newest three varies.
-      const current = await newestActivePrescriptions();
-      expect(current.length, 'Thomas has active prescriptions (seed V6)').toBeGreaterThan(0);
+      const { current, upcoming } = await patientLandingData();
       const rx = page.getByRole('heading', { name: 'Current Prescriptions', exact: true });
       await expect(rx).toBeVisible();
+      await expect(page.getByRole('button', { name: /\. Open prescription$/ })).toHaveCount(current.length);
+      if (!current.length) await expect(page.getByText('You have no active prescriptions.', { exact: true })).toBeVisible();
       for (const p of current) {
         const name = `${p.medicationName}${p.dosage ? ` ${p.dosage}` : ''}`;
         await expect(page.getByRole('button', { name: new RegExp(`^${escapeRe(name)}, .*\\. Open prescription$`) }).first(),
           `current prescription "${name}"`).toBeVisible();
       }
       // Upcoming appointment cards are named "<doctor>, <date>, <time> CAT, open appointment".
-      await expect(page.getByRole('button', {
+      const cards = page.getByRole('button', {
         name: /^Dr\. .+, \w{3} \d{1,2} \w{3} \d{4}, \d{2}:\d{2} CAT, open appointment$/,
-      }).first()).toBeVisible();
+      });
+      await expect(cards).toHaveCount(Math.min(upcoming, 3));
+      if (upcoming) await expect(cards.first()).toBeVisible();
+      else await expect(page.getByText('You have no upcoming appointments.', { exact: true })).toBeVisible();
     },
     profile: async page => {
       await page.getByRole('button', { name: 'Thomas Dube, open profile and settings' }).click();
@@ -109,8 +113,9 @@ const ROLES: RoleCase[] = [
     landing: async page => {
       await expect(page.getByText(/^Good (morning|afternoon|evening), Sarah!$/)).toBeVisible();
       await expect(page.getByText('Loved One Overview')).toBeVisible();
-      await expect(page.getByText('Linked to your account')).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Elias Dube, .*open profile$/ })).toBeVisible();
+      await expect(page.getByText('Latest consultation', { exact: true })).toBeVisible();
+      await page.getByLabel('Viewing patient', { exact: true }).selectOption(THOMAS.systemId);
+      await expect(page.getByRole('button', { name: /^Thomas Dube, .*open profile$/ })).toBeVisible();
     },
     profile: async page => {
       const menu = page.getByRole('button', { name: /Sarah Dube/ });
@@ -157,15 +162,18 @@ const ROLES: RoleCase[] = [
 ];
 
 /**
- * Thomas's newest active prescriptions as his landing card asks for them (newest first, effective status ACTIVE,
- * three rows). Read through an API sign-in (no device fields, so no sign-in alert).
+ * Seed prescriptions expire and appointments pass. Check both cards against the current clinic day and time.
  */
-async function newestActivePrescriptions(): Promise<{ medicationName: string; dosage?: string | null }[]> {
+async function patientLandingData() {
   const api = await Api.login(THOMAS);
   try {
-    const body = await api.ok(api.page('/api/prescriptions', { patientSystemId: THOMAS.systemId, status: 'ACTIVE' }, 0, 3),
+    const body = await api.ok(api.page<{ medicationName: string; dosage?: string | null }>('/api/prescriptions',
+      { patientSystemId: THOMAS.systemId, status: 'ACTIVE' }, 0, 3),
       'Thomas\'s newest active prescriptions');
-    return body.content;
+    const upcoming = await pagedTotal(api, '/api/appointments', {
+      patientSystemId: THOMAS.systemId, status: 'SCHEDULED,RESCHEDULED', from: harareLocal(new Date(Date.now() + 60_000)),
+    });
+    return { current: body.content, upcoming };
   } finally {
     await api.dispose();
   }

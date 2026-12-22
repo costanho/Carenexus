@@ -2,13 +2,16 @@ import { useIsFocused } from 'expo-router';
 import { useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
-import { SectionNavContext, useSectionNav } from '@/hooks/use-section-nav';
+import { SectionNavContext } from '@/hooks/use-section-nav';
+import { effectivePermissions } from '@/lib/caregiver/permissions';
 import { ROLE_THEME } from '@/lib/nav/sections';
 import { NavDrawer } from '../layout/nav-drawer';
 import { SectionHost } from '../layout/section-host';
 import { MENU_FOCUS_KEY, rememberNavFocus, useNotificationActions, useShellLayout } from '../layout/shell-support';
 import { DependentsLoader } from '../sections/proxy-dependents';
-import { openPatientProfile, registry } from '../sections/proxy.sections';
+import { openPatientProfile } from '../sections/proxy.sections';
+import { EmptyView, ErrorView, LoadingView, SelectField, UiThemeProvider } from '../ui';
+import { usePatientView } from './use-patient-view';
 import { PatientProxySidebar } from './patient/patient-proxy-sidebar';
 import { PatientProxyTopNavbar } from './patient/patient-proxy-topnavbar';
 
@@ -28,7 +31,7 @@ export function PatientProxyDashboardWeb() {
 }
 
 function ProxyShell() {
-  const nav = useSectionNav(registry);
+  const { nav, scoped, patients, selected, switchPatient, loading, error, refetch, needsPatient } = usePatientView();
   const layout = useShellLayout();
   const notifications = useNotificationActions(nav);
   const { navigate } = nav;
@@ -47,6 +50,35 @@ function ProxyShell() {
     openPatientProfile(navigate, dep);
   }, [closeDrawer, navigate]);
 
+  // Remount all patient-owned state, including dialogs and in-flight lookups, on a switch or grant change.
+  const patientKey = scoped && selected ? [
+    selected.patientSystemId, selected.accessId, selected.accessLevel, selected.guardianVerificationStatus,
+    ...Object.values(effectivePermissions(selected)),
+  ].join('/') : nav.section;
+  let content = <SectionHost key={patientKey} nav={nav} theme={THEME} />;
+  if (scoped && !selected) {
+    if (loading) content = <LoadingView label="Loading linked patients" />;
+    else if (error) content = <ErrorView message={error} onRetry={refetch} />;
+    else if (patients.length === 0) {
+      content = (
+        <EmptyView
+          icon="people-outline"
+          title="No linked patients yet."
+          sub="Add a loved one or request access to their records."
+          action={{ label: 'Add a loved one', onPress: () => navigate('add-dependent') }}
+        />
+      );
+    } else {
+      content = (
+        <EmptyView
+          icon="person-outline"
+          title={needsPatient ? 'Choose a patient' : 'Patient not available'}
+          sub="Select a linked patient above to continue."
+        />
+      );
+    }
+  }
+
   return (
     <SectionNavContext.Provider value={nav}>
       {/* Loads the linked patients for the sidebar (both the rail and the drawer read the same list). */}
@@ -56,24 +88,45 @@ function ProxyShell() {
           <PatientProxySidebar
             collapsed={layout.isCollapsed}
             activeKey={nav.section}
+            selectedPatientId={scoped ? selected?.patientSystemId : undefined}
             onNavigate={navigate}
             onSelectPatient={selectPatient}
           />
         )}
         <View style={styles.main}>
           <PatientProxyTopNavbar
+            patientName={scoped ? selected?.patientName : null}
             onNavigate={navigate}
             onOpenThread={notifications.onOpenThread}
             onNotificationLink={notifications.onNavigate}
             onMenuPress={layout.isSmall ? layout.openDrawer : undefined}
           />
-          <SectionHost nav={nav} theme={THEME} />
+          <UiThemeProvider role="proxy">
+            {scoped && patients.length > 0 && (
+              <View style={styles.switcher}>
+                <View style={styles.field}>
+                  <SelectField
+                    label="Viewing patient"
+                    value={selected?.patientSystemId}
+                    onChange={switchPatient}
+                    placeholder="Choose a patient"
+                    options={patients.map(d => ({
+                      value: d.patientSystemId,
+                      label: [d.patientName, d.patientSystemId].filter(Boolean).join(' · '),
+                    }))}
+                  />
+                </View>
+              </View>
+            )}
+            {content}
+          </UiThemeProvider>
         </View>
         {/* Phones: the sidebar is a drawer behind the menu button, so pages get the full width. */}
         <NavDrawer open={layout.drawerOpen} onClose={closeDrawer}>
           <PatientProxySidebar
             collapsed={false}
             activeKey={nav.section}
+            selectedPatientId={scoped ? selected?.patientSystemId : undefined}
             onNavigate={navigateFromDrawer}
             onSelectPatient={selectPatientFromDrawer}
           />
@@ -85,5 +138,7 @@ function ProxyShell() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, flexDirection: 'row', backgroundColor: '#F9FAFB' },
+  switcher:  { paddingHorizontal: 20, paddingVertical: 10, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E5E7EB' },
+  field:     { width: '100%', maxWidth: 400, minWidth: 0 },
   main:      { flex: 1, flexDirection: 'column', minWidth: 0 },
 });

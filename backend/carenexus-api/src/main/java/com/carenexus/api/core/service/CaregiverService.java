@@ -178,7 +178,7 @@ public class CaregiverService {
      * future rows), at most {@value #LIST_CAP} rows per list, newest first.
      */
     public CaregiverDependentActivityResponse getActivityForDependents(String caregiverSystemId) {
-        Activity activity = loadActivity(caregiverSystemId, defaultWindowStart(), null, PageRequest.of(0, LIST_CAP));
+        Activity activity = loadActivity(caregiverSystemId, defaultWindowStart(), null, PageRequest.of(0, LIST_CAP), null);
         return CaregiverDependentActivityResponse.builder()
                 .appointments(activity.appointments().getContent())
                 .consultations(activity.consultations().getContent())
@@ -195,12 +195,12 @@ public class CaregiverService {
      * @param size page size, clamped to 1..100 (default 20)
      */
     public CaregiverDependentActivityPageResponse getActivityPage(String caregiverSystemId, LocalDate from, LocalDate to,
-                                                                  Integer page, Integer size) {
+                                                                  Integer page, Integer size, String patientSystemId) {
         LocalDate start = from != null ? from : defaultWindowStart();
         if (to != null && to.isBefore(start)) {
             throw new BadRequestException(WINDOW_ORDER_MESSAGE);
         }
-        Activity activity = loadActivity(caregiverSystemId, start, to, PageParams.of(page, size, Sort.unsorted()));
+        Activity activity = loadActivity(caregiverSystemId, start, to, PageParams.of(page, size, Sort.unsorted()), patientSystemId);
         return CaregiverDependentActivityPageResponse.builder()
                 .from(start)
                 .to(to)
@@ -775,9 +775,14 @@ public class CaregiverService {
     }
 
     /** Window [from 00:00, to + 1 day 00:00) in clinic wall-clock time; filter, order and page in the database. */
-    private Activity loadActivity(String caregiverSystemId, LocalDate from, LocalDate to, Pageable pageable) {
+    private Activity loadActivity(String caregiverSystemId, LocalDate from, LocalDate to, Pageable pageable,
+                                  String patientSystemId) {
         List<DependentAccess> grants =
                 dependentAccessRepository.findActiveForCaregiver(caregiverSystemId, PageRequest.of(0, LIST_CAP));
+        // An unknown, blank or revoked selection returns empty pages. Never widen a scoped query.
+        if (patientSystemId != null) {
+            grants = grants.stream().filter(g -> patientSystemId.trim().equals(g.getPatientSystemId())).toList();
+        }
         List<String> appointmentPatients = patientsGranted(grants, PatientPermission.APPOINTMENTS);
         List<String> consultationPatients = patientsGranted(grants, PatientPermission.CONSULTATIONS);
 

@@ -45,3 +45,17 @@ test('native notifications leave external, wrong-role and web-only pages informa
     assert.equal(nativeNotificationTarget(action, 'patient'), null, action);
   }
 });
+
+test('caregiver links cannot silently reuse the open patient when a notification omits the patient', () => {
+  for (const target of ['appointments&id=8', 'medications', 'health-summary', 'care-plans', 'documents-results&tab=labs', 'documents-results&tab=records']) {
+    assert.equal(nativeNotificationTarget('/dashboard/proxy?section=' + target, 'proxy'), null, target);
+  }
+  assert.deepEqual(nativeNotificationTarget('/dashboard/proxy?section=documents-results&tab=records&patient=PAT-00042&id=8', 'proxy'), {
+    section: 'medical-records', patientSystemId: 'PAT-00042',
+  });
+  assert.deepEqual(nativeNotificationTarget('/dashboard/proxy?section=care-plans&patient=PAT-00042', 'proxy'), {
+    section: 'care-plans', patientSystemId: 'PAT-00042',
+  });
+  assert.equal(nativeNotificationTarget('/dashboard/proxy?section=documents-results&tab=records&patient=DOC-00001', 'proxy'), null);
+  assert.equal(nativeNotificationTarget('/dashboard/proxy?section=documents-results&tab=corrections&patient=PAT-00042', 'proxy'), null);
+});

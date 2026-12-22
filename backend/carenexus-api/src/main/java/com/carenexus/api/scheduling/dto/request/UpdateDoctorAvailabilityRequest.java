@@ -34,12 +34,18 @@ public class UpdateDoctorAvailabilityRequest {
 
     public static final int MAX_BLOCKS = 42;
 
-    @Schema(description = "Slot length in minutes for every block: 5 to 240 in steps of 5. Validated but unused "
+    @Schema(description = "Interval between starts in minutes for every block: 5 to 240 in steps of 5. Validated but unused "
             + "when blocks is empty", example = "30", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotNull(message = "is required")
     @SlotLength
     @JsonDeserialize(using = StrictJson.WholeNumber.class)
     private Integer slotMinutes;
+
+    @Schema(description = "Default consultation length in minutes, 5 to 240 in steps of 5. If omitted, keeps the "
+            + "previously configured length or follows slotMinutes when no length has been configured.")
+    @SlotLength
+    @JsonDeserialize(using = StrictJson.WholeNumber.class)
+    private Integer consultationMinutes;
 
     @ArraySchema(arraySchema = @Schema(description = "Working blocks, at most 42 and at most 6 per weekday; may be "
             + "empty", requiredMode = Schema.RequiredMode.REQUIRED), maxItems = MAX_BLOCKS)
@@ -71,7 +77,7 @@ public class UpdateDoctorAvailabilityRequest {
         private String startTime;
 
         @Schema(description = "Exclusive end, HH:mm; an appointment must end by it. After startTime, at least one "
-                + "slot long, same day (latest 23:55)", example = "13:00",
+                + "consultation long, same day (latest 23:55)", example = "13:00",
                 requiredMode = Schema.RequiredMode.REQUIRED, pattern = ValidationPatterns.TIME_HH_MM)
         @NotBlank(message = "is required")
         @Pattern(regexp = ValidationPatterns.TIME_HH_MM, message = "must be a time in HH:mm format")

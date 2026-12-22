@@ -19,11 +19,11 @@ import java.util.List;
 public interface SchedulingAppointmentRepository extends org.springframework.data.repository.Repository<Appointment, Integer> {
 
     /**
-     * {@code [scheduled_at, duration_minutes]} of the doctor's active appointments that overlap {@code [from, to)},
+     * {@code [scheduled_at, duration_minutes]} of active appointments in either selected calendar that overlap {@code [from, to)},
      * ascending by start, ignoring {@code excludeAppointmentId} (pass -1 to ignore none).
      */
     @Query(value = "SELECT scheduled_at, duration_minutes FROM appointments "
-            + "WHERE doctor_system_id = :doctorSystemId "
+            + "WHERE (doctor_system_id = :doctorSystemId OR patient_system_id = :patientSystemId) "
             + "AND status IN ('SCHEDULED','RESCHEDULED') "
             + "AND appointment_id <> :excludeAppointmentId "
             + "AND scheduled_at < :to "
@@ -31,6 +31,7 @@ public interface SchedulingAppointmentRepository extends org.springframework.dat
             + "ORDER BY scheduled_at ASC, appointment_id ASC",
             nativeQuery = true)
     List<Object[]> findActiveIntervals(@Param("doctorSystemId") String doctorSystemId,
+                                       @Param("patientSystemId") String patientSystemId,
                                        @Param("from") LocalDateTime from,
                                        @Param("to") LocalDateTime to,
                                        @Param("excludeAppointmentId") Integer excludeAppointmentId);
@@ -53,8 +54,4 @@ public interface SchedulingAppointmentRepository extends org.springframework.dat
     @Query(value = "SELECT doctor_system_id, patient_system_id FROM appointments WHERE appointment_id = :appointmentId",
             nativeQuery = true)
     List<Object[]> findParticipants(@Param("appointmentId") Integer appointmentId);
-
-    /** 1 when a doctor profile with this system id exists, else 0. */
-    @Query(value = "SELECT COUNT(*) FROM doctors WHERE system_id = :doctorSystemId", nativeQuery = true)
-    long countDoctors(@Param("doctorSystemId") String doctorSystemId);
 }

@@ -326,9 +326,9 @@ class AppointmentReleaseGateTest extends CommittedIntegrationTest {
         book(otherPatient, booking(null, doctor.getSystemId(), clinicDay(2, 10, 30), "IN_PERSON"));
     }
 
-    @ParameterizedTest(name = "{0} competing requests for one slot")
+    @ParameterizedTest(name = "{0} competing requests for overlapping slots")
     @ValueSource(ints = {2, 12})
-    void competingBookingsOfOneSlotGiveExactlyOne201(int requests) throws Exception {
+    void competingBookingsIncludingPartialOverlapsGiveExactlyOne201(int requests) throws Exception {
         LocalDateTime at = clinicDay(3, 9, 0);
         CountDownLatch ready = new CountDownLatch(requests);
         CountDownLatch start = new CountDownLatch(1);
@@ -337,10 +337,13 @@ class AppointmentReleaseGateTest extends CommittedIntegrationTest {
             List<Future<Integer>> results = new ArrayList<>();
             for (int i = 0; i < requests; i++) {
                 User who = i % 2 == 0 ? patient : otherPatient;
+                LocalDateTime proposed = requests == 2 ? at : at.plusMinutes((i % 2) * 30);
                 Callable<Integer> task = () -> {
                     ready.countDown();
                     assertTrue(start.await(10, TimeUnit.SECONDS), "the competing requests must start together");
-                    return status(doPost(BASE, who, booking(null, doctor.getSystemId(), at, "IN_PERSON")));
+                    Map<String, Object> request = booking(null, doctor.getSystemId(), proposed, "IN_PERSON");
+                    request.put("durationMinutes", 60);
+                    return status(doPost(BASE, who, request));
                 };
                 results.add(pool.submit(task));
             }
@@ -780,9 +783,11 @@ class AppointmentReleaseGateTest extends CommittedIntegrationTest {
         assertError(doGet(BASE + "/doctor/" + doctor.getSystemId(), otherDoctor), 403,
                 "You can only access your own doctor data");
 
+        book(admin, booking(patient.getSystemId(), doctor.getSystemId(), clinicDay(3, 0, 0), "IN_PERSON"));
         MvcResult busy = doGet(BASE + "/doctor/" + doctor.getSystemId() + "/busy?date=" + clinicDay(2, 0, 0).toLocalDate(),
                 otherPatient);
         assertEquals(200, status(busy), text(busy));
+        assertEquals(1, json(busy).size(), "Midnight belongs to the next day");
         JsonNode slot = json(busy).get(0);
         assertEquals(clinicDay(2, 9, 0), LocalDateTime.parse(slot.path("start").asText()));
         assertEquals(clinicDay(2, 9, 30), LocalDateTime.parse(slot.path("end").asText()));

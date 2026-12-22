@@ -186,6 +186,68 @@ public class DoctorSlotsApiTest extends CommittedIntegrationTest {
     }
 
     @Test
+    void consultLengthDrivesSlotsAndBookingAndFreePeriodsOnlyCoverUsableTime() throws Exception {
+        LocalDate day = futureDay(DayOfWeek.MONDAY);
+        var request = template(15, List.of(block(1, "09:00", "12:00"), block(1, "13:00", "14:00", false)));
+        request.put("consultationMinutes", 40);
+        assertEquals(200, doPut(AVAILABILITY_URL, doctor, request).getResponse().getStatus());
+        insertTimeOff(jdbc, doctor.getSystemId(), day.atTime(10, 10), day.atTime(10, 55), "Private reason");
+        JsonNode body = slots(patient, doctor.getSystemId(), day, null);
+        assertEquals(15, body.path("slotMinutes").asInt());
+        assertEquals(40, body.path("durationMinutes").asInt());
+        assertEquals(List.of("09:00", "09:15", "09:30", "11:00", "11:15"), availableTimes(body));
+        assertEquals(1, body.path("workingPeriods").size());
+        assertEquals(day + "T12:00:00", body.at("/workingPeriods/0/end").asText());
+        assertEquals(2, body.path("freePeriods").size());
+        assertEquals(day + "T10:10:00", body.at("/freePeriods/0/end").asText());
+        assertEquals(day + "T11:00:00", body.at("/freePeriods/1/start").asText());
+        assertEquals(day + "T11:55:00", body.at("/freePeriods/1/end").asText());
+        assertFalse(body.toString().contains("Private reason"));
+
+        var booking = java.util.Map.of("doctorSystemId", doctor.getSystemId(), "scheduledAt", day + "T09:15:00");
+        MvcResult booked = doPost("/api/appointments", patient, booking);
+        assertEquals(201, booked.getResponse().getStatus(), booked.getResponse().getContentAsString());
+        assertEquals(40, json(booked).path("durationMinutes").asInt());
+        assertEquals(List.of("11:00", "11:15"), availableTimes(slots(doctor, doctor.getSystemId(), day, null)));
+        assertEquals(List.of("09:00", "11:00", "11:15", "11:30", "11:45"),
+                availableTimes(slots(patient, doctor.getSystemId(), day, "&durationMinutes=15")));
+    }
+
+    @Test
+    void anotherDoctorsVisitBlocksOnlyThePatientAndAuthorizedProxy() throws Exception {
+        LocalDate day = futureDay(DayOfWeek.MONDAY);
+        insertAppointment(jdbc, patient.getSystemId(), otherDoctor.getSystemId(), day.atTime(10, 15), 30, "RESCHEDULED");
+        String forPatient = "&patientSystemId=" + patient.getSystemId();
+        assertEquals(403, doGet(slotsUrl(doctor.getSystemId(), day, forPatient), caregiver).getResponse().getStatus());
+        grantAccess(caregiver, patient, a -> a.setCanScheduleAppointments(true));
+        for (User as : List.of(patient, caregiver)) {
+            JsonNode body = slots(as, doctor.getSystemId(), day, as == caregiver ? forPatient : null);
+            assertFalse(availableTimes(body).contains("10:00"));
+            assertFalse(availableTimes(body).contains("10:30"));
+            assertTrue(availableTimes(body).contains("11:00"));
+            assertFalse(body.toString().contains(patient.getSystemId()));
+        }
+        // A different patient cannot query the target patient's calendar by supplying an id.
+        assertTrue(availableTimes(slots(otherPatient, doctor.getSystemId(), day, forPatient)).contains("10:00"));
+        assertTrue(availableTimes(slots(doctor, doctor.getSystemId(), day, null)).contains("10:00"));
+        grantAccess(caregiver, patient, a -> a.setCanViewAppointments(true));
+        assertEquals(403, doGet(slotsUrl(doctor.getSystemId(), day, forPatient), caregiver).getResponse().getStatus());
+        jdbc.update("UPDATE doctors SET is_active = FALSE WHERE system_id = ?", doctor.getSystemId());
+        assertTrue(availableTimes(slots(patient, doctor.getSystemId(), day, null)).isEmpty());
+    }
+
+    @Test
+    void unapprovedDoctorsCannotBeBookedEvenWithAnActiveAccountAndProfile() throws Exception {
+        LocalDate day = futureDay(DayOfWeek.WEDNESDAY);
+        jdbc.update("UPDATE doctors SET verification_status = 'PENDING' WHERE system_id = ?", doctor.getSystemId());
+        assertTrue(availableTimes(slots(patient, doctor.getSystemId(), day, null)).isEmpty());
+        MvcResult rejected = doPost("/api/appointments", patient,
+                java.util.Map.of("doctorSystemId", doctor.getSystemId(), "scheduledAt", day + "T10:00:00"));
+        assertEquals(400, rejected.getResponse().getStatus());
+        assertEquals("This doctor is not accepting appointments at the moment", message(rejected));
+    }
+
+    @Test
     void parameterErrors_andUnknownDoctor() throws Exception {
         LocalDate day = futureDay(DayOfWeek.WEDNESDAY);
 

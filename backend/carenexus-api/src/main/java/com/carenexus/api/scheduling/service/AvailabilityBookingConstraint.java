@@ -13,15 +13,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 
 /**
- * Doctor availability rules for patient-side bookings, called by AppointmentService inside the booking transaction
+ * Doctor availability rules for bookings, called by AppointmentService inside the booking transaction
  * (create, reschedule and edit) after its built-in checks.
  *
- * - DOCTOR and ADMIN bookings are exempt (a doctor may book a follow-up outside their hours or during time off).
- * - For every other actor (PATIENT, CAREGIVER):
- *   1. when the doctor has a template, the appointment must lie completely inside one working window of its day
- *      (active blocks, touching blocks merged, clipped to clinic hours); a doctor without a template is bounded by
- *      clinic hours, which AppointmentService already enforces;
- *   2. the appointment must not overlap any time-off range of the doctor.
+ * Administrators retain their existing override. Doctors, caregivers and patients must respect saved working
+ * windows, start intervals and leave. Doctors without a template may still arrange visits outside clinic hours.
  * Refusals are {@code 400} with code {@link #DOCTOR_UNAVAILABLE}. The appointment id, type and patient are ignored.
  */
 @Component
@@ -43,7 +39,7 @@ public class AvailabilityBookingConstraint implements BookingConstraint {
             return;
         }
         String role = ctx.actorRole() == null ? "" : ctx.actorRole().trim().toUpperCase(Locale.ROOT);
-        if (AuthorizationService.DOCTOR.equals(role) || AuthorizationService.ADMIN.equals(role)) {
+        if (AuthorizationService.ADMIN.equals(role)) {
             return;
         }
         LocalDateTime start = ctx.start().truncatedTo(ChronoUnit.MINUTES);
@@ -51,11 +47,18 @@ public class AvailabilityBookingConstraint implements BookingConstraint {
         LocalDateTime end = start.plusMinutes(duration);
 
         DoctorAvailabilityService.WorkingHours hours = availabilityService.workingHours(ctx.doctorSystemId(), start.toLocalDate());
-        if (hours.fromTemplate() && !AvailabilityCalculator.fitsInsideOneWindow(hours.windows(), start, duration)) {
+        boolean enforceHours = hours.fromTemplate() || !AuthorizationService.DOCTOR.equals(role);
+        if (enforceHours && !AvailabilityCalculator.fitsInsideOneWindow(hours.windows(), start, duration)) {
             throw new BadRequestException(DOCTOR_UNAVAILABLE, OUTSIDE_HOURS_MESSAGE);
         }
         if (timeOffRepository.countOverlapping(ctx.doctorSystemId(), start, end) > 0) {
             throw new BadRequestException(DOCTOR_UNAVAILABLE, TIME_OFF_MESSAGE);
+        }
+        if (enforceHours) {
+            int minute = AvailabilityCalculator.minuteOfDay(start.toLocalTime());
+            boolean offered = hours.windows().stream().anyMatch(w -> minute >= w.startMinute()
+                    && minute < w.endMinute() && (minute - w.startMinute()) % hours.slotMinutes() == 0);
+            if (!offered) throw new BadRequestException(DOCTOR_UNAVAILABLE, OUTSIDE_HOURS_MESSAGE);
         }
     }
 }

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { apiErrorMessage } from '@/lib/api/errors';
 import { getBookingRules, getDoctorSlots } from '@/lib/appointments/api';
-import { DEFAULT_BOOKING_RULES } from '@/lib/appointments/rules';
-import type { BookingRules, DoctorSlot, DoctorSlots } from '@/lib/appointments/types';
+import { DEFAULT_BOOKING_RULES, durationOptions } from '@/lib/appointments/rules';
+import type { BookingRules, DoctorSlot, DoctorSlots, DoctorSlotsQuery } from '@/lib/appointments/types';
+import { clinicToday } from '@/lib/time/clinic';
 import { isKnownTimeZone } from '@/lib/settings/time-zones';
 import { useResource } from './use-resource';
 
@@ -98,18 +99,14 @@ export function useBookingRules(): BookingRulesState {
 
 // ─── Slots of one doctor on one day ───────────────────────────────────────────
 
-export interface DoctorSlotsOptions {
+export interface DoctorSlotsOptions extends DoctorSlotsQuery {
   doctorSystemId:        string | null | undefined;
   /** Clinic calendar day, "yyyy-MM-dd". */
   date:                  string | null | undefined;
-  /** Appointment length the times are computed for. */
-  durationMinutes:       number;
-  /** The appointment being rescheduled, so it does not block its own time. */
-  excludeAppointmentId?: number | null;
 }
 
 export interface DoctorSlotsState {
-  /** The whole response, or null until loaded. */
+  /** Only the current, successfully loaded response. An old response cannot be booked during a refresh. */
   data:       DoctorSlots | null;
   /** Every start time of the day in order; entries with `available: false` are shown disabled. */
   slots:      DoctorSlot[];
@@ -128,25 +125,60 @@ const NO_SLOTS: DoctorSlot[] = [];
  * Bookable start times from GET /api/appointments/doctor/{id}/slots. Loads again whenever the doctor, the date,
  * the duration or the excluded appointment changes; nothing is requested until a doctor and a date are set.
  */
-export function useDoctorSlots({ doctorSystemId, date, durationMinutes, excludeAppointmentId }: DoctorSlotsOptions): DoctorSlotsState {
+export function useDoctorSlots({
+  doctorSystemId, date, durationMinutes, excludeAppointmentId, patientSystemId,
+}: DoctorSlotsOptions): DoctorSlotsState {
   const doctor = (doctorSystemId ?? '').trim();
   const day = (date ?? '').trim();
   const exclude = excludeAppointmentId ?? null;
-  const enabled = !!doctor && /^\d{4}-\d{2}-\d{2}$/.test(day) && durationMinutes > 0;
+  const enabled = !!doctor && /^\d{4}-\d{2}-\d{2}$/.test(day) && (durationMinutes === undefined || durationMinutes > 0);
 
   const state = useResource<DoctorSlots>(
-    () => getDoctorSlots(doctor, day, { durationMinutes, excludeAppointmentId: exclude }),
-    [doctor, day, durationMinutes, exclude],
+    () => getDoctorSlots(doctor, day, { durationMinutes, excludeAppointmentId: exclude, patientSystemId }),
+    [doctor, day, durationMinutes, exclude, patientSystemId],
     { enabled, errorMessage: 'Could not load the available times.' },
   );
 
+  const data = state.refreshing || state.error ? null : state.data;
   return {
-    data:       state.data,
-    slots:      state.data?.slots ?? NO_SLOTS,
+    data,
+    slots:      data?.slots ?? NO_SLOTS,
     enabled,
     loading:    state.loading,
     refreshing: state.refreshing,
     error:      state.error,
     refetch:    state.refetch,
+  };
+}
+
+/**
+ * Read the doctor's usual length as soon as they are selected. Until a date is chosen, today supplies only the
+ * default and its slots stay hidden. Omit durationMinutes until someone explicitly chooses a different length.
+ */
+export function useBookingSlots(
+  rules: BookingRules, doctorSystemId: string, date: string, patientSystemId?: string,
+) {
+  const [length, setLength] = useState<{ doctor: string; usual?: number; chosen?: number }>({ doctor: doctorSystemId });
+  const slots = useDoctorSlots({
+    doctorSystemId,
+    patientSystemId,
+    date: date || clinicToday(new Date(), rules.timeZone),
+    durationMinutes: date ? length.chosen : undefined,
+  });
+
+  // Retain the usual length while loading another day, but never carry a choice over to a different doctor.
+  const usual = slots.data?.consultationMinutes;
+  if (length.doctor !== doctorSystemId) {
+    setLength({ doctor: doctorSystemId });
+  } else if (usual !== undefined && usual !== length.usual) {
+    setLength({ ...length, usual });
+  }
+
+  return {
+    slots: date ? slots : { ...slots, enabled: false, data: null, slots: NO_SLOTS },
+    consultationMinutes: length.usual,
+    duration: length.chosen ?? length.usual,
+    durations: durationOptions(rules, length.usual),
+    chooseDuration: (minutes: number) => setLength({ ...length, chosen: minutes }),
   };
 }

@@ -76,6 +76,7 @@ export async function fetchActivityPage(page: number, size: number, query: Activ
   const params: Record<string, string | number> = { ...paging };
   if (query.from) params.from = query.from;
   if (query.to)   params.to   = query.to;
+  if (query.patientSystemId != null) params.patientSystemId = query.patientSystemId;
   const { data } = await api.get<unknown>(`${DEPENDENTS}/activity`, { params });
   const body = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
   return {

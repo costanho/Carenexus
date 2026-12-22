@@ -41,9 +41,9 @@ const VISUALLY_HIDDEN = {
 
 // ─── Stat Card ────────────────────────────────────────────────────────────────
 
-function StatCard({ icon, iconBg, iconColor, label, value, sub, subColor = GRAY }: {
+function StatCard({ icon, iconBg, iconColor, label, value, sub, description = false }: {
   icon: IoniconsName; iconBg: string; iconColor: string;
-  label: string; value: string; sub: string; subColor?: string;
+  label: string; value: string; sub: string; description?: boolean;
 }) {
   return (
     <View style={styles.statCard}>
@@ -51,8 +51,8 @@ function StatCard({ icon, iconBg, iconColor, label, value, sub, subColor = GRAY 
         <Icon name={icon} size={22} color={iconColor} />
       </View>
       <Text style={styles.statLabel}>{label}</Text>
-      <Text style={styles.statValue}>{value}</Text>
-      <Text style={[styles.statSub, { color: subColor }]}>{sub}</Text>
+      <Text style={[styles.statValue, description && styles.statDescription]} numberOfLines={2}>{value}</Text>
+      {!!sub && <Text style={styles.statSub}>{sub}</Text>}
     </View>
   );
 }
@@ -295,7 +295,6 @@ function LiveLovedOneRow({ dep, onSelect, compact, message }: {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-const SHOW_LIMIT = 3;
 const UPDATES_LIMIT = 4;
 
 export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenThread }: {
@@ -312,15 +311,20 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
   const [errorFor, setErrorFor] = useState<number | null>(null);
   const messageCareTeam = (dep: CaregiverDependent) => { setErrorFor(dep.accessId); careTeam.open(dep); };
   // The list the dashboard shell already loaded for the sidebar (reloaded when stale), not a request of its own.
-  const { dependents, loading: lovedLoading, error: lovedError, refetch: refetchLoved } = useDependents();
+  const { dependents: linked, loading: lovedLoading, error: lovedError, refetch: refetchLoved } = useDependents();
   const nav = useSectionNav();
+  const selected = linked.find(d => d.patientSystemId === nav.params.patient);
+  const dependents = useMemo(() => selected ? [selected] : [], [selected]);
+  const canSeeVisits = effectivePermission(selected, 'canViewAppointments');
+  const canSeeConsultations = effectivePermission(selected, 'canViewConsultations');
   /** Opens a section with its params (a loved one, a tab, a record); without the prop through the dashboard's own navigation. */
   const open = (key: string, params?: SectionParamsInput) => {
     if (onNavigate) onNavigate(key, params);
     else nav.navigate(key, params);
   };
-  const { appointments, consultations, loading: actLoading, error: actError, refetch: refetchActivity } = useCaregiverActivity();
-  const [lovedExpanded, setLovedExpanded] = useState(false);
+  const { appointments, consultations, loading: actLoading, error: actError, refetch: refetchActivity } = useCaregiverActivity({
+    patientSystemId: selected?.patientSystemId, enabled: canSeeVisits || canSeeConsultations,
+  });
 
   const nameFor = (patientSystemId: string | null, fallback: string | null) =>
     dependents.find(d => d.patientSystemId === patientSystemId)?.patientName ?? fallback ?? 'Your loved one';
@@ -335,7 +339,7 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
     const today  = active.filter(a => isClinicToday(a.scheduledAt));
     const sub = future.length > 0
       ? `Next: ${formatClinicDateTime(future[0].scheduledAt, 'time to be confirmed')}`
-      : 'No upcoming';
+      : 'No upcoming appointments';
     return { upcoming: future.length, todays: today, nextSub: sub };
   }, [appointments]);
 
@@ -348,6 +352,7 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
     [consultations],
   );
 
+  const latest = canSeeConsultations && !actLoading && !actError ? recentConsultations[0] : undefined;
   const consultTitle = (c: CaregiverConsultation) =>
     c.status === 'COMPLETED' ? 'Consultation completed' : 'Consultation recorded';
 
@@ -362,14 +367,16 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
         <StatCard
           icon="calendar-outline" iconBg="#EDE9FE" iconColor={PURPLE}
           label="Upcoming Appointments"
-          value={actLoading ? '…' : actError ? '—' : String(upcoming)}
-          sub={actLoading ? '' : actError ? 'Unavailable' : nextSub}
+          value={!canSeeVisits || actError ? '—' : actLoading ? '…' : String(upcoming)}
+          sub={!canSeeVisits ? 'Not shared' : actLoading ? '' : actError ? 'Unavailable' : nextSub}
         />
         <StatCard
-          icon="people-outline" iconBg="#D1FAE5" iconColor={GREEN}
-          label="Loved Ones"
-          value={lovedLoading ? '…' : lovedError ? '—' : String(dependents.length)}
-          sub={lovedLoading ? '' : lovedError ? 'Unavailable' : 'Linked to your account'}
+          icon="document-text-outline" iconBg="#D1FAE5" iconColor={GREEN}
+          label="Latest consultation"
+          description
+          value={!canSeeConsultations ? 'Not shared' : actLoading ? '…' : actError ? 'Unavailable'
+            : latest ? latest.chiefComplaint || latest.diagnosis || consultTitle(latest) : 'No recent visits'}
+          sub={latest ? [formatShortDate(consultationWhen(latest)), latest.doctorName].filter(Boolean).join(' · ') : ''}
         />
       </View>
 
@@ -385,7 +392,7 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
             <Text style={{ fontSize: 13, color: GRAY, padding: 8 }}>No linked patients yet.</Text>
           ) : (
             <>
-              {(lovedExpanded ? dependents : dependents.slice(0, SHOW_LIMIT)).map((dep, i) => (
+              {dependents.map((dep, i) => (
                 <View key={dep.accessId}>
                   {i > 0 && <View style={styles.sep} />}
                   <LiveLovedOneRow
@@ -400,19 +407,10 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
                   />
                 </View>
               ))}
-              {dependents.length > SHOW_LIMIT && (
-                <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingTop: 12 }}
-                  activeOpacity={0.7}
-                  onPress={() => setLovedExpanded(e => !e)}
-                  accessibilityRole="button"
-                  // react-native-web ignores accessibilityState; the state is announced through aria-expanded.
-                  aria-expanded={lovedExpanded}
-                >
-                  <Icon name={lovedExpanded ? 'chevron-up' : 'chevron-down'} size={14} color={PURPLE} />
-                  <Text style={styles.viewAllText}>
-                    {lovedExpanded ? 'Show less' : `+${dependents.length - SHOW_LIMIT} more`}
-                  </Text>
+              {effectivePermission(selected, 'canViewRecords') && (
+                <TouchableOpacity style={styles.viewAllBtn} accessibilityRole="button"
+                  onPress={() => open('documents-results', { tab: 'records' })}>
+                  <Text style={styles.viewAllText}>View medical records</Text>
                 </TouchableOpacity>
               )}
             </>
@@ -437,7 +435,9 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
           onAction={() => open('appointments')}
           style={[styles.colNarrow, !isLarge && styles.colFull]}
         >
-          {actLoading ? (
+          {!canSeeVisits ? (
+            <Text style={styles.statLabel}>Appointments are not shared with you.</Text>
+          ) : actLoading ? (
             <LoadingState compact label="Loading schedule" />
           ) : actError ? (
             <ErrorState compact message={actError} onRetry={refetchActivity} />
@@ -455,15 +455,17 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
               </View>
             ))
           )}
-          <TouchableOpacity
-            style={styles.viewAllBtn}
-            activeOpacity={0.7}
-            onPress={() => open('appointments')}
-            accessibilityRole="button"
-            accessibilityLabel="View all appointments"
-          >
-            <Text style={styles.viewAllText}>View all appointments →</Text>
-          </TouchableOpacity>
+          {effectivePermission(selected, 'canScheduleAppointments') && (
+            <TouchableOpacity
+              style={styles.viewAllBtn}
+              activeOpacity={0.7}
+              onPress={() => open('appointments', { mode: 'book' })}
+              accessibilityRole="button"
+              accessibilityLabel={`Book appointment for ${selected?.patientName ?? 'this patient'}`}
+            >
+              <Text style={styles.viewAllText}>Book appointment →</Text>
+            </TouchableOpacity>
+          )}
         </Card>
       </View>
 
@@ -479,7 +481,9 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
       {/* Bottom row: Recent Updates (consultations) + quick links */}
       <View style={[styles.row, isMedium && styles.rowHorizontal]}>
         <Card title="Recent Consultations" style={[styles.colWide, !isMedium && styles.colFull]}>
-          {actLoading ? (
+          {!canSeeConsultations ? (
+            <Text style={styles.statLabel}>Consultations are not shared with you.</Text>
+          ) : actLoading ? (
             <LoadingState compact label="Loading recent consultations" />
           ) : actError ? (
             <ErrorState compact message={actError} onRetry={refetchActivity} />
@@ -533,12 +537,10 @@ export function PatientProxyMainDashboard({ onNavigate, onSelectPatient, onOpenT
         </View>
         <View style={styles.bannerText}>
           <Text style={styles.bannerTitle}>
-            {dependents.length === 1
-              ? `You are a ${accessLabel(dependents[0].accessLevel)} proxy for ${dependents[0].patientName ?? 'your loved one'}`
-              : `You are a proxy for ${dependents.length} loved ones`}
+            {accessLabel(dependents[0].accessLevel)} access for {dependents[0].patientName ?? 'your loved one'}
           </Text>
           <Text style={styles.bannerSub}>
-            Depending on the permissions each loved one has granted, you can view their appointments, medications, lab and imaging results, medical records, consultations and health profile.
+            You can only see information this patient has shared with you.
           </Text>
         </View>
         <TouchableOpacity style={styles.manageBtn} activeOpacity={0.8} onPress={() => open('profile-settings')} accessibilityRole="button">
@@ -559,6 +561,7 @@ const styles = StyleSheet.create({
   container: { padding: 20, paddingBottom: 40, gap: 20 },
 
   // Stat cards
+  statDescription: { fontSize: 19, lineHeight: 24, marginBottom: 6 },
   statsRow: { flexDirection: 'row', gap: 12, flexWrap: 'wrap' },
   statCard: {
     flexGrow: 1, flexBasis: 150, backgroundColor: WHITE,
@@ -601,7 +604,7 @@ const styles = StyleSheet.create({
   },
   lovedOneActions:      { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0 },
   lovedOneLeft:         { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 },
-  lovedOneAvatarWrapper:{ position: 'relative', marginBottom: 6 },
+  lovedOneAvatarWrapper:{ position: 'relative', alignSelf: 'flex-start', marginBottom: 6 },
   lovedOneAvatar:       { width: 52, height: 52, borderRadius: 26, backgroundColor: BORDER },
   lovedOneDot: {
     width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: BG,
