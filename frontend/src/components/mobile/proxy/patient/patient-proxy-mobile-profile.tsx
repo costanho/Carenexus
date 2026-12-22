@@ -15,12 +15,12 @@ import {
 import { caregiverSaveErrorMessage, parseList, type CaregiverDependent } from '@/hooks/use-caregiver-dependents';
 import { MobileMessageCareTeamButton } from '../../messages/messaging-actions';
 import { useCurrentUser } from '@/hooks/use-current-user';
-import { useResource } from '@/hooks/use-resource';
+import { usePatientProfile } from './use-patient-access';
 import {
   ACCESS_LEVEL_OPTIONS, COMM_FLAGS, COMM_LABELS, isLockedByManage, keepableDataFlags, lockedBy, narrowingDraftOf, narrowingExpiryError,
   narrowingLevels, PERMISSION_OPTIONS, planNarrowing, VIEW_HELD_BY_MANAGE_NOTE,
 } from '@/lib/caregiver/access';
-import { fetchDependentProfile, inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
+import { inviteDependent, narrowDependentAccess, updateDependentProfile } from '@/lib/caregiver/api';
 import {
   effectivePermission, guardianClaimNotice, hasCaregiverPermission, inviteBlockedNote, isGrantActive,
 } from '@/lib/caregiver/permissions';
@@ -311,13 +311,14 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-export type ProxyRecordKey = 'schedule' | 'medications' | 'documents' | 'health-summary';
+export type ProxyRecordKey = 'schedule' | 'medications' | 'documents' | 'health-summary' | 'medical-records';
 
 // Record screens reachable from this profile; `flag` is the permission the loved one must share (none: always shown).
 const QUICK_ACTIONS: { key: ProxyRecordKey; label: string; icon: IoniconsName; flag?: DataFlag }[] = [
   { key: 'schedule',       label: 'View Appointments', icon: 'calendar-outline',   flag: 'canViewAppointments' },
   { key: 'medications',    label: 'View Medications',  icon: 'medical-outline',    flag: 'canViewMedications' },
   { key: 'documents',      label: 'View Lab Results',  icon: 'flask-outline',      flag: 'canViewLabResults' },
+  { key: 'medical-records', label: 'Medical Records',  icon: 'document-text-outline', flag: 'canViewRecords' },
   { key: 'health-summary', label: 'Health Summary',    icon: 'heart-outline' },
 ];
 
@@ -344,11 +345,8 @@ export default function PatientProxyMobileProfile({
   useEffect(() => { setDependent(initialDependent); }, [initialDependent]);
 
   const grantActive = isGrantActive(dependent);
-  const profile = useResource(
-    () => fetchDependentProfile(dependent.patientSystemId), [dependent.patientSystemId],
-    { enabled: grantActive, errorMessage: 'Could not load this profile.' },
-  );
-  const accessActive = grantActive && profile.errorStatus !== 403 && profile.errorStatus !== 404;
+  const profile = usePatientProfile(dependent.patientSystemId, grantActive);
+  const accessActive = !profile.unavailable;
   const patient = accessActive ? profile.data : null;
   const loading = profile.loading;
   const fetchError = profile.error;
@@ -513,8 +511,8 @@ export default function PatientProxyMobileProfile({
   const memberSince = dateOnlyParts(createdAt) ? String(dateOnlyParts(createdAt)!.y) : '—';
 
   const recordsShared = accessActive && hasCaregiverPermission(dependent, 'RECORDS');
-  const status = recordsShared ? patient?.healthStatus ?? dependent.patientHealthStatus ?? null : null;
-  const bloodType = recordsShared ? patient ? patient.bloodType : dependent.patientBloodType : null;
+  const status = recordsShared ? patient?.healthStatus ?? null : null;
+  const bloodType = recordsShared ? patient?.bloodType ?? null : null;
   const allergies = recordsShared ? parseList(patient?.allergies) : [];
   const conditions = recordsShared ? parseList(patient?.chronicConditions) : [];
   const canEditProfile = accessActive && hasCaregiverPermission(dependent, 'MANAGE_PROFILE');

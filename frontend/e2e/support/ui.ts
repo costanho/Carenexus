@@ -65,7 +65,7 @@ export async function finishSignIn(page: Page, user: DemoUser, landing: (url: UR
 }
 
 function homeOf(role: LoginRole): (url: URL) => boolean {
-  return url => url.pathname === ROLE_HOME[role] && url.search === '';
+  return url => url.pathname === ROLE_HOME[role] && (url.search === '' || (role === 'proxy' && /^\?patient=PAT-\d+$/.test(url.search)));
 }
 
 /** Accepts each document /auth/accept-terms shows (Terms, then Privacy) until the page moves on. */

@@ -10,16 +10,16 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { goBackOr } from '../../shared/navigation';
-import { AppointmentSlots, availableClinicSlots } from '../../shared/appointment-slots';
+import { AppointmentSlots } from '../../shared/appointment-slots';
 import { z } from 'zod';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useAction } from '@/hooks/use-action';
-import { useBookingRules, useDoctorSlots } from '@/hooks/use-doctor-slots';
+import { useBookingRules, useBookingSlots } from '@/hooks/use-doctor-slots';
 import { doctorInitial, tidyDoctorName, useDoctors } from '@/hooks/use-doctors';
 import { invalidateAppointments } from '@/hooks/use-appointments';
 import { useIdempotencyKey } from '@/lib/api/idempotency';
 import { createAppointment } from '@/lib/appointments/api';
-import { bookingFailureKind, bookingWindow, dayClosedReason, durationOptions, formatLongDate } from '@/lib/appointments/rules';
+import { availableClinicSlots, bookingFailureKind, bookingWindow, dayClosedReason, formatLongDate } from '@/lib/appointments/rules';
 import type { BookingRules, CreateAppointmentBody } from '@/lib/appointments/types';
 import { clinicToday } from '@/lib/time/clinic';
 import { APPOINTMENT_LIMITS, PHONE_PATTERN } from '@/lib/validation/appointment';
@@ -45,7 +45,6 @@ const appointmentSchema = z.object({
   doctor_id:        z.string().min(1, 'Please select a doctor'),
   scheduled_date:   z.string().min(1, 'Please select a date'),
   scheduled_time:   z.string().min(1, 'Please select a time'),
-  duration_minutes: z.string().min(1, 'Please select a duration'),
   type:             z.enum(['IN_PERSON', 'VIDEO', 'PHONE']),
   reason_for_visit: z.string().trim().min(5, 'Please describe the reason (min 5 characters)').max(APPOINTMENT_LIMITS.reasonMaxLength),
   notes:            z.string().max(APPOINTMENT_LIMITS.notesMaxLength),
@@ -228,7 +227,7 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
     resolver: zodResolver(appointmentSchema),
     defaultValues: {
       doctor_id: '', scheduled_date: '', scheduled_time: '',
-      duration_minutes: '30', type: 'IN_PERSON',
+      type: 'IN_PERSON',
       reason_for_visit: '', notes: '', contact_phone: '',
     },
   });
@@ -241,15 +240,10 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
   const { rules } = rulesState;
   const rulesReady = rulesState.loaded && !rulesState.error;
   const today = clinicToday(new Date(), rules.timeZone);
-  const durations = durationOptions(rules);
-  const chosenDuration = Number(watch('duration_minutes'));
-  const duration = durations.includes(chosenDuration) ? chosenDuration : durations[0];
   const dateError = watchedDate ? dayClosedReason(watchedDate, rules, today) : null;
-  const slots = useDoctorSlots({
-    doctorSystemId: watchedDoctor,
-    date: rulesReady && !dateError ? watchedDate : null,
-    durationMinutes: duration,
-  });
+  const { slots, duration, durations, consultationMinutes, chooseDuration } = useBookingSlots(
+    rules, rulesReady ? watchedDoctor : '', dateError ? '' : watchedDate,
+  );
   const videoAvailable = rulesReady && rules.videoCallsAvailable === true;
   const bookingKey = useIdempotencyKey();
   const lastBody = useRef('');
@@ -284,7 +278,7 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
       setAuthError('Video appointments are unavailable. Choose another appointment type.');
       return;
     }
-    if (!availableClinicSlots(slots).some(slot => slot.start === data.scheduled_time)) {
+    if (!slots.data || !availableClinicSlots(slots.data).some(slot => slot.start === data.scheduled_time)) {
       setError('scheduled_time', { message: 'Choose a currently available time.' });
       return;
     }
@@ -293,7 +287,7 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
       doctorSystemId: data.doctor_id,
       facilityId: null,
       scheduledAt: data.scheduled_time,
-      durationMinutes: duration,
+      durationMinutes: slots.data.durationMinutes,
       type: data.type,
       reasonForVisit: data.reason_for_visit,
       notes: data.notes.trim() || null,
@@ -537,6 +531,42 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
           {!!errors.doctor_id && <FieldError message={errors.doctor_id.message} s={s} />}
         </View>
 
+        {watchedDoctor ? (
+          <View style={{ gap: s(8) }}>
+            <Text style={[styles.sectionTitle, { fontSize: s(12) }]}>Duration</Text>
+            {consultationMinutes ? (
+              <Text style={{ color: GRAY, fontSize: s(13) }}>The usual consultation lasts {consultationMinutes} minutes.</Text>
+            ) : null}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: s(8) }}>
+              {durations.map(minutes => {
+                const on = duration === minutes;
+                return (
+                  <TouchableOpacity
+                    key={minutes}
+                    style={[
+                      styles.durationBtn,
+                      { flexGrow: 1, minWidth: s(72), minHeight: 44, justifyContent: 'center', borderRadius: s(10) },
+                      on && styles.durationBtnActive,
+                    ]}
+                    onPress={() => {
+                      if (on) return;
+                      setValue('scheduled_time', '');
+                      chooseDuration(minutes);
+                    }}
+                    disabled={loading || !rulesReady}
+                    activeOpacity={0.8}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`${minutes} minutes`}
+                    accessibilityState={{ checked: on }}
+                  >
+                    <Text style={[styles.durationLabel, { fontSize: s(12) }, on && styles.durationLabelActive]}>{minutes} min</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
         {/* Date & Time — stacked vertically on mobile */}
         <View style={{ gap: s(16) }}>
           <Text style={[styles.sectionTitle, { fontSize: s(12) }]}>Date &amp; Time</Text>
@@ -585,41 +615,6 @@ export function PatientMobileAppointment({ onBack }: { onBack?: () => void }) {
             />
             {!!errors.scheduled_time && <FieldError message={errors.scheduled_time.message} s={s} />}
           </View>
-        </View>
-
-        {/* Duration */}
-        <View>
-          <Text style={[styles.sectionTitle, { fontSize: s(12), marginBottom: s(10) }]}>Duration</Text>
-          <Controller control={control} name="duration_minutes"
-            render={({ field: { onChange } }) => (
-              <View style={[styles.twoCol, { gap: s(8) }]}>
-                {durations.map(minutes => {
-                  const on = duration === minutes;
-                  return (
-                    <TouchableOpacity
-                      key={minutes}
-                      style={[
-                        styles.durationBtn,
-                        { flex: 1, borderRadius: s(10), paddingVertical: s(10) },
-                        on && styles.durationBtnActive,
-                      ]}
-                      onPress={() => {
-                        if (!on) setValue('scheduled_time', '');
-                        onChange(String(minutes));
-                      }}
-                      disabled={loading || !rulesReady}
-                      activeOpacity={0.8}
-                      accessibilityRole="radio"
-                      accessibilityLabel={`${minutes} minutes`}
-                      accessibilityState={{ checked: on }}
-                    >
-                      <Text style={[styles.durationLabel, { fontSize: s(12) }, on && styles.durationLabelActive]}>{minutes} min</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            )}
-          />
         </View>
 
         {watchedType === 'PHONE' && (
@@ -755,7 +750,6 @@ const styles = StyleSheet.create({
   doctorName:       { fontWeight: '600', color: TEXT },
   doctorSpec:       { color: GRAY, marginTop: 2 },
 
-  twoCol: { flexDirection: 'row' },
 
   inputRow:      { flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: BORDER, backgroundColor: WHITE },
   inputRowError: { borderColor: RED },

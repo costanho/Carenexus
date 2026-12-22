@@ -64,19 +64,33 @@ export interface DoctorSlot {
   available: boolean;
 }
 
+/** A half-open period in clinic wall-clock time. */
+export interface DoctorPeriod {
+  start: string;
+  end:   string;
+}
+
 /** `GET /api/appointments/doctor/{doctorSystemId}/slots`. */
 export interface DoctorSlots {
   doctorSystemId:  string;
   date:            string;
   timeZone:        string;
   source:          AvailabilitySource;
-  slotMinutes:     number;
-  durationMinutes: number;
+  /** Spacing between starts, independent of the length of a visit. */
+  slotMinutes:         number;
+  /** The doctor's usual consultation length. */
+  consultationMinutes: number;
+  /** Actual length used to calculate these slots. */
+  durationMinutes:     number;
+  workingPeriods:      DoctorPeriod[];
+  freePeriods:         DoctorPeriod[];
   slots:           DoctorSlot[];
 }
 
 export interface DoctorSlotsQuery {
   durationMinutes?:      number;
+  /** Set by a caregiver scheduling for a specific dependent. */
+  patientSystemId?:      string | null;
   /** The appointment being moved, so it does not block its own neighbourhood. */
   excludeAppointmentId?: number | null;
 }

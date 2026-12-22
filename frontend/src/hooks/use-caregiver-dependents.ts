@@ -103,6 +103,7 @@ export function useCaregiverDependents(): State {
 // ─── Activity (appointments + consultations across all dependents) ────────────
 
 export interface CaregiverActivityOptions extends ActivityQuery {
+  enabled?: boolean;
   /** Rows per request for each list, 1 to 100. Default 100. */
   pageSize?: number;
 }
@@ -133,6 +134,7 @@ const ACTIVITY_PAGE_SIZE = 100;
 const ACTIVITY_ERROR = 'Failed to load appointments and activity.';
 
 interface ActivityInner {
+  scope: string;
   appointments:  CaregiverAppointment[];
   consultations: CaregiverConsultation[];
   from:          string | null;
@@ -145,6 +147,7 @@ interface ActivityInner {
 }
 
 const EMPTY_ACTIVITY: ActivityInner = {
+  scope: '',
   appointments: [], consultations: [], from: null, to: null, page: -1, totalPages: 0,
   totalAppointments: 0, totalConsultations: 0,
 };
@@ -174,9 +177,9 @@ function appendUnique<T>(existing: T[], incoming: T[], keyOf: (row: T) => number
 }
 
 /**
- * Appointments and consultations of every loved one whose grant shares them, read page by page from
- * GET /api/caregiver/dependents/activity. Without options the window is the server default (the last 90 days
- * plus everything in the future); pass `from` / `to` (clinic dates) to choose another. A screen that lists the
+ * Appointments and consultations of the selected patient whose grant shares them, read page by page from
+ * GET /api/caregiver/dependents/activity. Without a patient the hook is idle. The default window covers the last 90 days
+ * plus everything in the future. Pass `from` / `to` (clinic dates) to choose another. A screen that lists the
  * rows shows a "Load more" control while `hasMore` is true.
  */
 export function useCaregiverActivity(options: CaregiverActivityOptions = {}): ActivityState {
@@ -185,7 +188,12 @@ export function useCaregiverActivity(options: CaregiverActivityOptions = {}): Ac
   const to   = options.to?.trim() || undefined;
   const pageSize = Math.min(100, Math.max(1, Math.floor(options.pageSize ?? ACTIVITY_PAGE_SIZE)));
 
-  const [data,        setData]        = useState<ActivityInner>(EMPTY_ACTIVITY);
+  const patientSystemId = options.patientSystemId?.trim();
+  const enabled = options.enabled !== false && !!patientSystemId;
+  const scope = JSON.stringify([user?.system_id, patientSystemId, from, to, pageSize]);
+  const [resultData, setData] = useState<ActivityInner>(EMPTY_ACTIVITY);
+  // Hide the last patient's rows and counts synchronously, even before the next effect starts.
+  const data = enabled && resultData.scope === scope ? resultData : EMPTY_ACTIVITY;
   const [loading,     setLoading]     = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error,       setError]       = useState<string | null>(null);
@@ -198,11 +206,12 @@ export function useCaregiverActivity(options: CaregiverActivityOptions = {}): Ac
   dataRef.current = data;
 
   const load = useCallback(async (page: number, gen: number) => {
-    const result = await fetchActivityPage(page, pageSize, { from, to });
+    const result = await fetchActivityPage(page, pageSize, { from, to, patientSystemId });
     if (gen !== generation.current) return;
-    const appointments  = nameDoctors(result.appointments.content);
-    const consultations = nameDoctors(result.consultations.content);
+    const appointments = nameDoctors(result.appointments.content.filter(row => row.patientSystemId === patientSystemId));
+    const consultations = nameDoctors(result.consultations.content.filter(row => row.patientSystemId === patientSystemId));
     setData(prev => ({
+      scope,
       appointments:  page === 0 ? appointments  : appendUnique(prev.appointments, appointments, a => a.appointmentId),
       consultations: page === 0 ? consultations : appendUnique(prev.consultations, consultations, c => c.consultationId),
       from:          result.from,
@@ -227,12 +236,18 @@ export function useCaregiverActivity(options: CaregiverActivityOptions = {}): Ac
         consultations: applyDoctorNames(prev.consultations, names),
       }));
     });
-  }, [from, to, pageSize]);
+  }, [from, to, pageSize, patientSystemId, scope]);
 
   useEffect(() => {
     const gen = ++generation.current;
     busy.current = false;
     setLoadingMore(false);
+    if (!enabled) {
+      setData(EMPTY_ACTIVITY);
+      setLoading(false);
+      setError(null);
+      return;
+    }
     if (!user) {
       if (userLoading) {
         setLoading(true);
@@ -252,7 +267,8 @@ export function useCaregiverActivity(options: CaregiverActivityOptions = {}): Ac
         busy.current = false;
         setLoading(false);
       });
-  }, [user?.system_id, userLoading, userError, tick, load]);
+    return () => { generation.current += 1; };
+  }, [user?.system_id, userLoading, userError, tick, load, enabled]);
 
   const hasMore = data.page >= 0 && data.page + 1 < data.totalPages;
 

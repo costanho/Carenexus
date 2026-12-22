@@ -1,11 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { DoctorDayAvailability, useMyDaySlots } from '@/components/shared/doctor-day-availability';
+import { CalendarPicker } from '@/components/web/appointments/calendar-picker';
+import { DoctorReschedulePanel } from '@/components/web/direct/doctor/doctor-reschedule-panel';
+import { Button, Card, IconButton, UiThemeProvider } from '@/components/web/ui';
+import { canReschedule } from '@/hooks/use-doctor-appointment-actions';
+import { showMessage } from '@/lib/ui/dialogs';
 import { useBookingRules } from '@/hooks/use-doctor-slots';
 import { addDays } from '@/lib/appointments/rules';
-import { clinicNowLocal, formatClinicDate, formatClinicTime, toClinicLocal } from '@/lib/time/clinic';
+import { clinicNowLocal, formatClinicDate, formatClinicDateTime, formatClinicTime, toClinicLocal } from '@/lib/time/clinic';
 import { ClinicalListProgress } from '../../shared/clinical-list-progress';
-import { type ScheduleEntry, useDoctorSchedule } from '@/hooks/use-doctor-schedule';
+import { clinicDayStart, clinicWeekStart, type ScheduleEntry, useDoctorSchedule } from '@/hooks/use-doctor-schedule';
 
 const NAVY   = '#0D1B2E';
 const WHITE  = '#FFFFFF';
@@ -21,7 +27,7 @@ const PURPLE = '#6D28D9';
 const TEAL   = '#0F766E';
 
 type IoniconsName = React.ComponentProps<typeof Ionicons>['name'];
-type DateFilter   = 'today' | 'week' | 'all';
+type DateFilter   = 'day' | 'week' | 'all';
 type AppStatus    = ScheduleEntry['status'];
 /** ACTIVE (the default) hides cancelled appointments, like the dashboard's Today count. */
 type StatusFilter = 'ACTIVE' | 'ALL' | AppStatus;
@@ -96,7 +102,10 @@ function StatCard({ icon, iconBg, iconColor, label, value, s }: {
 
 // ─── Appointment Card ─────────────────────────────────────────────────────────
 
-function AppCard({ entry, s, clinicDay, timeZone }: { entry: ScheduleEntry; s: (n: number) => number; clinicDay: string; timeZone: string }) {
+function AppCard({ entry, s, clinicDay, timeZone, refresh }: {
+  entry: ScheduleEntry; s: (n: number) => number; clinicDay: string; timeZone: string; refresh: () => void;
+}) {
+  const [rescheduling, setRescheduling] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const sc    = statusConfig(entry.status);
   const tc    = typeConfig(entry.type);
@@ -189,50 +198,87 @@ function AppCard({ entry, s, clinicDay, timeZone }: { entry: ScheduleEntry; s: (
           ))}
         </View>
       )}
+      {rescheduling ? (
+        <DoctorReschedulePanel
+          entry={entry}
+          onClose={() => setRescheduling(false)}
+          onDone={(updated, refusal) => {
+            setRescheduling(false);
+            refresh();
+            showMessage(refusal ? 'Appointment changed' : 'Appointment moved',
+              refusal ?? `The new time is ${formatClinicDateTime(updated.scheduledAt, '', timeZone)}.`);
+          }}
+        />
+      ) : canReschedule(entry, new Date(), timeZone) && (
+        <Button label="Reschedule" icon="calendar-outline" variant="secondary" fullWidth
+          accessibilityLabel={`Reschedule appointment with ${entry.patient_name}`} onPress={() => setRescheduling(true)} />
+      )}
     </View>
   );
 }
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function DoctorMobileSchedule() {
+interface DoctorMobileScheduleProps {
+  initialDate?: string;
+  onEditAvailability?: () => void;
+}
+
+export default function DoctorMobileSchedule(props: DoctorMobileScheduleProps) {
+  return (
+    <UiThemeProvider role="doctor">
+      <ScheduleContent {...props} />
+    </UiThemeProvider>
+  );
+}
+
+function ScheduleContent({ initialDate, onEditAvailability }: DoctorMobileScheduleProps) {
   const { s, sh } = useScale();
-  const { entries, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorSchedule();
   const { rules: { timeZone } } = useBookingRules();
-  const [dateFilter,   setDateFilter]   = useState<DateFilter>('today');
+  const [dateFilter, setDateFilter] = useState<DateFilter>('day');
+  const [selectedDay, setSelectedDay] = useState(initialDate);
+  const [showCalendar, setShowCalendar] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ACTIVE');
 
   const now = clinicNowLocal(new Date(), timeZone);
   const today = now.slice(0, 10);
-  const weekEnd = addDays(today, 7);
+  const day = selectedDay ?? today;
+  const start = dateFilter === 'day' ? day : clinicWeekStart(today);
+  const end = addDays(start, dateFilter === 'day' ? 1 : 7);
+  const { entries, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorSchedule(
+    dateFilter === 'all' ? {} : { source: 'window', from: clinicDayStart(start), to: clinicDayStart(end), order: 'asc' },
+  );
+  const daySlots = useMyDaySlots(dateFilter === 'day' ? day : null, refetch);
+
+  function refresh() {
+    refetch();
+    if (dateFilter === 'day') daySlots.refetch();
+  }
+
+  function chooseDay(date: string) {
+    setSelectedDay(date === today ? undefined : date);
+    setShowCalendar(false);
+  }
 
   const stats = useMemo(() => ({
     total:     entries.length,
-    today:     entries.filter(e =>
-      e.status !== 'CANCELLED' && toClinicLocal(e.scheduled_at, timeZone)?.slice(0, 10) === today,
-    ).length,
+    active:    entries.filter(e => e.status !== 'CANCELLED').length,
     completed: entries.filter(e => e.status === 'COMPLETED').length,
     // Booked or moved and still ahead in clinic time; past ones never closed out are not upcoming.
     upcoming:  entries.filter(e => (e.status === 'SCHEDULED' || e.status === 'RESCHEDULED') && (toClinicLocal(e.scheduled_at, timeZone) ?? '') > now).length,
-  }), [entries, today, now, timeZone]);
+  }), [entries, now, timeZone]);
 
   const filtered = useMemo(() => {
     return entries
-      .filter(e => {
-        const date = toClinicLocal(e.scheduled_at, timeZone)?.slice(0, 10) ?? '';
-        if (dateFilter === 'today') return date === today;
-        if (dateFilter === 'week')  return date >= today && date <= weekEnd;
-        return true;
-      })
       .filter(e => statusFilter === 'ALL'
         || (statusFilter === 'ACTIVE' ? e.status !== 'CANCELLED' : e.status === statusFilter))
       .sort((a, b) => (toClinicLocal(a.scheduled_at, timeZone) ?? '').localeCompare(toClinicLocal(b.scheduled_at, timeZone) ?? ''));
-  }, [entries, dateFilter, statusFilter, today, weekEnd, timeZone]);
+  }, [entries, statusFilter, timeZone]);
 
   const groups = useMemo(() => groupByDate(filtered, today, timeZone), [filtered, today, timeZone]);
 
   const dateFilters: { key: DateFilter; label: string }[] = [
-    { key: 'today', label: 'Today'     },
+    { key: 'day',   label: 'Day'       },
     { key: 'week',  label: 'This Week' },
     { key: 'all',   label: 'All Time'  },
   ];
@@ -256,7 +302,7 @@ export default function DoctorMobileSchedule() {
           <Text style={[styles.headerSub, { fontSize: s(12), marginTop: s(2) }]}>Appointments & Consultations</Text>
         </View>
         <TouchableOpacity
-          onPress={refetch}
+          onPress={refresh}
           style={[styles.refreshBtn, { width: s(36), height: s(36), borderRadius: s(18) }]}
           activeOpacity={0.7}
           accessibilityRole="button"
@@ -271,6 +317,46 @@ export default function DoctorMobileSchedule() {
         contentContainerStyle={{ padding: s(16), paddingBottom: sh(80) }}
         showsVerticalScrollIndicator={false}
       >
+        {/* Date filter tabs */}
+        <View style={[styles.dateTabs, { borderRadius: s(10), padding: s(4), marginBottom: s(12) }]} accessibilityRole="tablist">
+          {dateFilters.map(f => (
+            <TouchableOpacity
+              key={f.key}
+              style={[
+                styles.dateTab,
+                { flex: 1, borderRadius: s(8), paddingVertical: s(8) },
+                dateFilter === f.key && styles.dateTabActive,
+              ]}
+              onPress={() => setDateFilter(f.key)}
+              activeOpacity={0.7}
+              accessibilityRole="tab"
+              accessibilityLabel={f.label}
+              accessibilityState={{ selected: dateFilter === f.key }}
+            >
+              <Text style={[styles.dateTabText, { fontSize: s(12) }, dateFilter === f.key && styles.dateTabTextActive]} numberOfLines={1}>
+                {f.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {dateFilter === 'day' && (
+          <Card style={{ gap: 12, marginBottom: s(16) }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <IconButton label="Previous day" icon="chevron-back" onPress={() => chooseDay(addDays(day, -1))} />
+              <Button label={formatClinicDate(clinicDayStart(day), day, timeZone)} variant="ghost" icon="calendar-outline"
+                onPress={() => setShowCalendar(open => !open)} style={{ flexShrink: 1 }} />
+              <IconButton label="Next day" icon="chevron-forward" onPress={() => chooseDay(addDays(day, 1))} />
+            </View>
+            {showCalendar && <CalendarPicker value={day} timeZone={timeZone} minDate="1900-01-01" onChange={chooseDay} />}
+            <DoctorDayAvailability key={day} day={daySlots} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {day !== today && <Button label="Today" variant="secondary" onPress={() => chooseDay(today)} />}
+              {onEditAvailability && <Button label="Edit availability" variant="secondary" onPress={onEditAvailability} />}
+            </View>
+          </Card>
+        )}
+
         {/* Full-screen states only before the first load; a refetch keeps the list (and scroll position) in place. */}
         {loading && entries.length === 0 ? (
           <View style={[styles.center, { paddingVertical: s(60) }]}>
@@ -282,7 +368,7 @@ export default function DoctorMobileSchedule() {
             <Text style={[styles.errorText, { fontSize: s(14) }]}>{error}</Text>
             <TouchableOpacity
               style={[styles.retryBtn, { borderRadius: s(8), paddingHorizontal: s(20), paddingVertical: s(10) }]}
-              onPress={refetch}
+              onPress={refresh}
               activeOpacity={0.8}
               accessibilityRole="button"
               accessibilityLabel="Retry loading schedule"
@@ -300,33 +386,10 @@ export default function DoctorMobileSchedule() {
               contentContainerStyle={{ gap: s(10) }}
             >
               <StatCard icon="calendar-outline"         iconBg="#EEF2FF" iconColor={BLUE}  label="Total"     value={stats.total}     s={s} />
-              <StatCard icon="today-outline"            iconBg="#D1FAE5" iconColor={GREEN} label="Today"     value={stats.today}     s={s} />
+              <StatCard icon="today-outline"            iconBg="#D1FAE5" iconColor={GREEN} label="Active"    value={stats.active}     s={s} />
               <StatCard icon="checkmark-circle-outline" iconBg="#D1FAE5" iconColor={GREEN} label="Completed" value={stats.completed} s={s} />
               <StatCard icon="time-outline"             iconBg="#EEF2FF" iconColor={BLUE}  label="Upcoming"  value={stats.upcoming}  s={s} />
             </ScrollView>
-
-            {/* Date filter tabs */}
-            <View style={[styles.dateTabs, { borderRadius: s(10), padding: s(4), marginBottom: s(12) }]} accessibilityRole="tablist">
-              {dateFilters.map(f => (
-                <TouchableOpacity
-                  key={f.key}
-                  style={[
-                    styles.dateTab,
-                    { flex: 1, borderRadius: s(8), paddingVertical: s(8) },
-                    dateFilter === f.key && styles.dateTabActive,
-                  ]}
-                  onPress={() => setDateFilter(f.key)}
-                  activeOpacity={0.7}
-                  accessibilityRole="tab"
-                  accessibilityLabel={f.label}
-                  accessibilityState={{ selected: dateFilter === f.key }}
-                >
-                  <Text style={[styles.dateTabText, { fontSize: s(12) }, dateFilter === f.key && styles.dateTabTextActive]} numberOfLines={1}>
-                    {f.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
 
             {/* Status pills */}
             <ScrollView
@@ -376,13 +439,13 @@ export default function DoctorMobileSchedule() {
               groups.map(g => (
                 <View key={g.label} style={{ marginBottom: s(16) }}>
                   <Text style={[styles.groupLabel, { fontSize: s(11), marginBottom: s(8) }]} accessibilityRole="header">{g.label}</Text>
-                  {g.items.map(e => <AppCard key={e.appointment_id} entry={e} s={s} clinicDay={today} timeZone={timeZone} />)}
+                  {g.items.map(e => <AppCard key={e.appointment_id} entry={e} s={s} clinicDay={today} timeZone={timeZone} refresh={refresh} />)}
                 </View>
               ))
             )}
           </>
         )}
-        <ClinicalListProgress hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} refetch={refetch} />
+        <ClinicalListProgress hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} refetch={refresh} />
       </ScrollView>
     </View>
   );

@@ -4,9 +4,9 @@ import {
   ariaLevel, colors, fontSize, FormActions, FormError, FormField, radius, type RoleTheme, space, UiThemeProvider,
 } from '@/components/web/ui';
 import { useAction } from '@/hooks/use-action';
-import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { useBookingRules, useDoctorSlots } from '@/hooks/use-doctor-slots';
 import { getAppointment, moveAppointment } from '@/lib/appointments/api';
-import { bookingFailureKind, bookingWindow, dayClosedReason, isActiveStatus } from '@/lib/appointments/rules';
+import { availableClinicSlots, bookingFailureKind, bookingWindow, dayClosedReason, isActiveStatus } from '@/lib/appointments/rules';
 import type { AppointmentDto } from '@/lib/appointments/types';
 import { formatClinicDateTime, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 import { rescheduleFormSchema } from '@/lib/validation/appointment';
@@ -17,6 +17,8 @@ import { SlotPicker } from './slot-picker';
 export interface RescheduleTarget {
   appointmentId:   number;
   doctorSystemId:  string;
+  /** Provided for a caregiver moving a dependent's appointment. */
+  patientSystemId?: string | null;
   /** Current start, clinic wall clock. */
   scheduledAt:     string;
   durationMinutes: number;
@@ -24,6 +26,7 @@ export interface RescheduleTarget {
 
 export interface ReschedulePanelProps {
   appointment: RescheduleTarget;
+  headingLevel?: 3 | 4;
   /**
    * Called with the appointment the server returned. `changed` is false when its start time is the one it
    * already had (the server then changes nothing), so the caller does not announce a move that did not happen.
@@ -50,7 +53,7 @@ function canStillMove(a: AppointmentDto, timeZone: string): boolean {
   return isActiveStatus(a.status) && isAfterClinicNow(a.scheduledAt, timeZone);
 }
 
-function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<ReschedulePanelProps, 'theme'>) {
+function ReschedulePanelBody({ appointment, onDone, onClose, onStale, headingLevel = 3 }: Omit<ReschedulePanelProps, 'theme'>) {
   const { rules } = useBookingRules();
   const { timeZone } = rules;
   const bookable = bookingWindow(rules);
@@ -61,7 +64,14 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
   const [dateError, setDateError] = useState<string | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [slotRefresh, setSlotRefresh] = useState(0);
+  const slots = useDoctorSlots({
+    doctorSystemId: appointment.doctorSystemId,
+    patientSystemId: appointment.patientSystemId,
+    date,
+    durationMinutes: appointment.durationMinutes,
+    excludeAppointmentId: appointment.appointmentId,
+  });
+  const canMove = availableClinicSlots(slots.data, appointment.scheduledAt).some(slot => slot.start === slotStart);
 
   const move = useAction(
     (scheduledAt: string) => moveAppointment(appointment.appointmentId, scheduledAt),
@@ -93,6 +103,10 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
       return;
     }
     setDateError(null);
+    if (!canMove) {
+      setSlotError('Please choose a currently available time.');
+      return;
+    }
     setSlotError(null);
 
     const result = await move.run(parsed.data.slotStart);
@@ -122,7 +136,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
       // Taken in the meantime, or outside the doctor's hours: show why and offer the day's current times.
       setSlotStart('');
       setSlotError(failure.message);
-      setSlotRefresh(n => n + 1);
+      slots.refetch();
     } else {
       setFormError(failure.message);
     }
@@ -131,7 +145,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
   return (
     <View style={styles.panel}>
       <View style={styles.heading}>
-        <Text style={styles.title} accessibilityRole="header" {...ariaLevel(3)}>Choose a new date and time</Text>
+        <Text style={styles.title} accessibilityRole="header" {...ariaLevel(headingLevel)}>Choose a new date and time</Text>
         <Text style={styles.sub}>
           Currently {formatClinicDateTime(appointment.scheduledAt, 'not set', timeZone)}, {appointment.durationMinutes} minutes.
           The length of the appointment stays the same.
@@ -159,14 +173,10 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
             <SlotPicker
               label="New time"
               timeZone={timeZone}
-              doctorSystemId={appointment.doctorSystemId}
-              date={date}
-              durationMinutes={appointment.durationMinutes}
+              state={slots}
               value={slotStart}
               onChange={chooseSlot}
-              excludeAppointmentId={appointment.appointmentId}
               currentStart={appointment.scheduledAt}
-              refreshToken={slotRefresh}
               error={slotError}
               disabled={move.pending}
             />
@@ -174,6 +184,11 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
         </View>
       </View>
 
+      {canMove ? (
+        <Text style={styles.title} accessibilityLiveRegion="polite">
+          New time {formatClinicDateTime(slotStart, '', timeZone)}
+        </Text>
+      ) : null}
       <FormError message={formError} />
       <FormActions
         submitLabel="Confirm new time"
@@ -181,6 +196,7 @@ function ReschedulePanelBody({ appointment, onDone, onClose, onStale }: Omit<Res
         onCancel={onClose}
         cancelLabel="Keep current time"
         submitting={move.pending}
+        disabled={!canMove}
       />
     </View>
   );

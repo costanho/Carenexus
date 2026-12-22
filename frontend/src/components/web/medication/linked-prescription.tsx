@@ -9,8 +9,8 @@ import { REVEAL_TARGET_PROPS, useReveal } from './use-reveal';
 export interface LinkedPrescriptionProps {
   /** The prescription a link named (`id` in the URL). */
   prescriptionId: number;
-  /** Name of the patient a prescription belongs to, by PAT-... id (a caregiver has several loved ones). */
-  patientNameOf?: (patientSystemId: string) => string | null | undefined;
+  /** A caregiver may have access to several patients. Only open a link for the active one. */
+  patientSystemId?: string;
   /** Removes the prescription from view (clears `id` from the URL). */
   onClose: () => void;
 }
@@ -19,13 +19,12 @@ export interface LinkedPrescriptionProps {
  * The prescription a notification or link points at, shown at the top of the screen so it is found whatever page
  * of the list it is on; it is scrolled into view and focused when it has loaded. It is read by id; the server decides whether the viewer may see it.
  */
-export function LinkedPrescription({ prescriptionId, patientNameOf, onClose }: LinkedPrescriptionProps) {
+export function LinkedPrescription({ prescriptionId, patientSystemId, onClose }: LinkedPrescriptionProps) {
   const { data, loading, error, errorStatus, refetch } = useResource(
     () => fetchPrescription(prescriptionId),
-    [prescriptionId],
+    [prescriptionId, patientSystemId],
     { errorMessage: 'This prescription could not be loaded.' },
   );
-  const patientName = data && patientNameOf ? patientNameOf(data.patient_system_id)?.trim() : null;
   // Opened from a notification: bring the prescription into view and move focus to it once it has loaded (or
   // failed), so it is not left below the fold.
   const regionRef = useRef<View>(null);
@@ -36,14 +35,15 @@ export function LinkedPrescription({ prescriptionId, patientNameOf, onClose }: L
   else if (errorStatus === 403) body = <NoAccessView compact message="You don't have access to this prescription." />;
   else if (errorStatus === 404) body = <ErrorView compact message="This prescription could not be found. It may have been removed." />;
   else if (error || !data) body = <ErrorView compact message={error ?? 'This prescription could not be loaded.'} onRetry={refetch} />;
+  else if (patientSystemId && data.patient_system_id !== patientSystemId) {
+    body = <NoAccessView compact message="This prescription is unavailable for the selected patient." />;
+  }
   else body = <PrescriptionCard item={data} highlighted />;
 
   return (
     <View ref={regionRef} style={styles.wrap} role="region" aria-label="Prescription from your link" {...REVEAL_TARGET_PROPS}>
       <View style={styles.head}>
-        <Text style={styles.title}>
-          {patientName ? `The prescription you opened, for ${patientName}` : 'The prescription you opened'}
-        </Text>
+        <Text style={styles.title}>The prescription you opened</Text>
         <Button label="Close" accessibilityLabel="Close the opened prescription" variant="ghost" size="sm" icon="close" onPress={onClose} />
       </View>
       {body}

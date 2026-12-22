@@ -37,13 +37,16 @@ export interface DoctorAvailability {
   timeZone:       string;
   /** CLINIC_HOURS = no block is stored and patients book against clinic hours. */
   source:         AvailabilitySource;
-  /** One slot length for all blocks, 5 to 240 in steps of 5. */
+  /** Minutes between bookable starts. */
   slotMinutes:    number;
+  /** Default consultation length. Older servers used the start interval. */
+  consultationMinutes?: number;
   blocks:         AvailabilityBlock[];
 }
 
 export interface UpdateDoctorAvailabilityRequest {
   slotMinutes: number;
+  consultationMinutes: number;
   blocks:      Array<{ dayOfWeek: number; startTime: string; endTime: string; isActive?: boolean }>;
 }
 
@@ -183,26 +186,42 @@ export function blocksOfDay(blocks: readonly BlockDraft[], day: number): BlockDr
 }
 
 /**
- * A sensible next block for a weekday: after the day's last block (with a gap of one slot where it fits), or the
- * clinic's opening hours for an empty day. Null when nothing fits before closing time.
+ * Suggest a shift after the last one (leaving an hour's break if possible), or clinic hours for an empty day.
  */
-export function suggestBlock(blocks: readonly BlockDraft[], day: number, slotMinutes: number, clinic: ClinicHours | null): BlockDraft | null {
+export function suggestBlock(blocks: readonly BlockDraft[], day: number, consultationMinutes: number, clinic: ClinicHours | null): BlockDraft | null {
   const open = (clinic?.openHour ?? 8) * 60;
   const close = Math.min((clinic?.closeHour ?? 18) * 60, 23 * 60 + 55);
   const existing = blocksOfDay(blocks, day).filter(b => TIME_HH_MM.test(b.endTime));
   if (existing.length === 0) {
-    return close - open >= slotMinutes ? newBlockDraft(day, timeOfMinutes(open), timeOfMinutes(close)) : null;
+    return close - open >= consultationMinutes ? newBlockDraft(day, timeOfMinutes(open), timeOfMinutes(close)) : null;
   }
   const lastEnd = Math.max(...existing.map(b => minutesOf(b.endTime)));
-  const length = Math.max(slotMinutes, 60);
+  const length = Math.max(consultationMinutes, 60);
   const withGap = Math.ceil((lastEnd + 60) / TIME_STEP_MINUTES) * TIME_STEP_MINUTES;
-  const start = withGap + slotMinutes <= close ? withGap : lastEnd;
-  if (start + slotMinutes > close) return null;
+  const start = withGap + consultationMinutes <= close ? withGap : lastEnd;
+  if (start + consultationMinutes > close) return null;
   return newBlockDraft(day, timeOfMinutes(start), timeOfMinutes(Math.min(close, start + length)));
+}
+
+/** Copy a day's shifts, including protected work periods, only into empty Monday–Friday days. */
+export function copyToEmptyWeekdays(blocks: readonly BlockDraft[], day: number): BlockDraft[] {
+  const source = blocksOfDay(blocks, day);
+  const empty = WEEKDAYS.filter(d => d.day <= 5 && !blocks.some(b => b.dayOfWeek === d.day));
+  return blocks.concat(empty.flatMap(d =>
+    source.map(b => newBlockDraft(d.day, b.startTime, b.endTime, b.isActive))));
+}
+
+/** A 30-minute break near the midpoint, with room for a full consultation on either side. */
+export function breakStart(block: BlockDraft, consultationMinutes: number): number | null {
+  if (!TIME_HH_MM.test(block.startTime) || !TIME_HH_MM.test(block.endTime) || slotIssue(consultationMinutes)) return null;
+  const start = minutesOf(block.startTime), end = minutesOf(block.endTime);
+  if (end - start < 2 * consultationMinutes + 30) return null;
+  return Math.floor((start + end - 30) / 2 / TIME_STEP_MINUTES) * TIME_STEP_MINUTES;
 }
 
 export interface AvailabilityIssues {
   slotMinutes?: string;
+  consultationMinutes?: string;
   /** Messages per block, keyed by the draft's id. */
   blocks:       Record<string, { startTime?: string; endTime?: string }>;
   /** Messages per weekday (1 to 7). */
@@ -221,12 +240,12 @@ function slotIssue(slotMinutes: number): string | undefined {
 
 /**
  * The rules the server applies to the weekly template, in the same order: times are HH:mm on a 5-minute
- * boundary, the end is after the start, a block is at least one slot long, blocks lie inside clinic hours (and
+ * boundary, the end is after the start, a block fits a consultation, blocks lie inside clinic hours (and
  * on open days), a weekday has at most six blocks, and two blocks of a weekday do not overlap (touching is
  * allowed). `clinic` null skips the clinic-hours rules; the server still applies them on save.
  */
 export function validateAvailability(
-  slotMinutes: number, blocks: readonly BlockDraft[], clinic: ClinicHours | null,
+  slotMinutes: number, consultationMinutes: number, blocks: readonly BlockDraft[], clinic: ClinicHours | null,
 ): AvailabilityIssues {
   const issues: AvailabilityIssues = { blocks: {}, days: {}, valid: true };
   const flag = (id: string, field: 'startTime' | 'endTime', message: string) => {
@@ -237,6 +256,8 @@ export function validateAvailability(
 
   const slot = slotIssue(slotMinutes);
   if (slot) { issues.slotMinutes = slot; issues.valid = false; }
+  const consultation = slotIssue(consultationMinutes);
+  if (consultation) { issues.consultationMinutes = consultation; issues.valid = false; }
 
   const sound: BlockDraft[] = [];
   for (const b of blocks) {
@@ -251,8 +272,8 @@ export function validateAvailability(
     const start = minutesOf(b.startTime);
     const end = minutesOf(b.endTime);
     if (end <= start) { flag(b.id, 'endTime', 'Must be after the start time'); continue; }
-    if (!slot && end - start < slotMinutes) {
-      flag(b.id, 'endTime', `The block must be at least as long as the slot length (${slotMinutes} minutes)`);
+    if (!consultation && end - start < consultationMinutes) {
+      flag(b.id, 'endTime', `Allow at least ${consultationMinutes} minutes for one consultation`);
       continue;
     }
     if (clinic) {
@@ -290,7 +311,7 @@ export function validateAvailability(
 }
 
 /** The PUT body for the drafts, ordered by weekday and start time (the order the server reports errors in). */
-export function toAvailabilityRequest(slotMinutes: number, blocks: readonly BlockDraft[]): {
+export function toAvailabilityRequest(slotMinutes: number, consultationMinutes: number, blocks: readonly BlockDraft[]): {
   body: UpdateDoctorAvailabilityRequest; order: BlockDraft[];
 } {
   const order = WEEKDAYS.flatMap(({ day }) => blocksOfDay(blocks, day));
@@ -298,6 +319,7 @@ export function toAvailabilityRequest(slotMinutes: number, blocks: readonly Bloc
     order,
     body: {
       slotMinutes,
+      consultationMinutes,
       blocks: order.map(b => ({ dayOfWeek: b.dayOfWeek, startTime: b.startTime, endTime: b.endTime, isActive: b.isActive })),
     },
   };
@@ -312,7 +334,7 @@ const SERVER_FIELD = /^blocks\[(\d+)\]\.(startTime|endTime|dayOfWeek)$/;
 
 /**
  * Puts a refused save onto the editor: `blocks[i].startTime: ...` lands on the block that was sent at index `i`
- * (`order` is the array of that request), `slotMinutes: ...` on the slot length. Anything else is returned as
+ * (`order` is the array of that request), timing errors on the respective fields. Anything else is returned as
  * `formMessage`.
  */
 export function availabilityServerIssues(error: ApiError, order: readonly BlockDraft[]): {
@@ -321,7 +343,7 @@ export function availabilityServerIssues(error: ApiError, order: readonly BlockD
   const issues: AvailabilityIssues = { blocks: {}, days: {}, valid: false };
   let placed = 0;
   const place = (field: string, message: string): boolean => {
-    if (field === 'slotMinutes') { issues.slotMinutes = issues.slotMinutes ?? sentence(message); return true; }
+    if (field === 'slotMinutes' || field === 'consultationMinutes') { issues[field] ??= sentence(message); return true; }
     const m = SERVER_FIELD.exec(field);
     const draft = m ? order[Number(m[1])] : undefined;
     if (!m || !draft) return false;
@@ -391,7 +413,7 @@ export function timeOffRange(values: TimeOffFormValues): { startsAt: string; end
 }
 
 /** Same rules as the server: the end is after the start, in the future (clinic time), and at most 366 days later. */
-export const timeOffSchema = z.object({
+export const timeOffSchema = (timeZone: string) => z.object({
   allDay:    z.boolean(),
   startDate: z.string().refine(realDate, 'Choose the first day'),
   startTime: z.string(),
@@ -408,7 +430,7 @@ export const timeOffSchema = z.object({
   const endField = values.allDay || values.endDate !== values.startDate ? 'endDate' : 'endTime';
   if (range.endsAt <= range.startsAt) {
     ctx.addIssue({ code: 'custom', path: [endField], message: values.allDay ? 'Must not be before the first day' : 'Must be after the start' });
-  } else if (range.endsAt <= clinicNowLocal()) {
+  } else if (range.endsAt <= clinicNowLocal(new Date(), timeZone)) {
     ctx.addIssue({ code: 'custom', path: [endField], message: 'Must be in the future' });
   } else if (wallClockMs(range.endsAt) - wallClockMs(range.startsAt) > MAX_TIME_OFF_DAYS * 86_400_000) {
     ctx.addIssue({ code: 'custom', path: [endField], message: `Time off can be at most ${MAX_TIME_OFF_DAYS} days long` });

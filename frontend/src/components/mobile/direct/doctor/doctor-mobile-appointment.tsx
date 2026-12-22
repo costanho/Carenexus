@@ -10,9 +10,9 @@ import {
   ACTION_LABELS, availableActions, canReschedule, useDoctorAppointmentActions,
   type DoctorAppointmentAction,
 } from '@/hooks/use-doctor-appointment-actions';
-import { type ScheduleEntry, useDoctorSchedule } from '@/hooks/use-doctor-schedule';
+import { type ApiAppointment, type ScheduleEntry, useDoctorSchedule } from '@/hooks/use-doctor-schedule';
 import { MessagePatientButton } from '../../messages/messaging-actions';
-// Plain React Native (no DOM), shared with web: same clinic-hours slots, busy check and server validation.
+import { Banner, type BannerProps } from '@/components/web/ui';
 import { DoctorReschedulePanel } from '@/components/web/direct/doctor/doctor-reschedule-panel';
 import { useBookingRules } from '@/hooks/use-doctor-slots';
 import { addDays } from '@/lib/appointments/rules';
@@ -124,7 +124,7 @@ function AppCard({ entry, s, busy, onAction, onRescheduled, timeZone, now }: {
   timeZone: string;
   now:      Date;
   onAction: (entry: ScheduleEntry, action: DoctorAppointmentAction) => void;
-  onRescheduled: (entry: ScheduleEntry, date: string, time: string) => void;
+  onRescheduled: (entry: ScheduleEntry, updated: ApiAppointment, refusal?: string) => void;
 }) {
   const router = useRouter();
   const [expanded, setExpanded] = useState(false);
@@ -263,7 +263,7 @@ function AppCard({ entry, s, busy, onAction, onRescheduled, timeZone, now }: {
           <DoctorReschedulePanel
             entry={entry}
             onClose={() => setRescheduling(false)}
-            onDone={(date, time) => { setRescheduling(false); onRescheduled(entry, date, time); }}
+            onDone={(updated, refusal) => { setRescheduling(false); onRescheduled(entry, updated, refusal); }}
           />
         </View>
       )}
@@ -320,11 +320,14 @@ export default function DoctorMobileAppointment() {
   const { entries, loading, error, refetch, hasMore, loadingMore, loadMore } = useDoctorSchedule();
   const { rules: { timeZone } } = useBookingRules();
   const { run, pendingId } = useDoctorAppointmentActions(refetch, timeZone);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<BannerProps | null>(null);
   const listRef = useRef<ScrollView>(null);
 
-  function handleRescheduled(entry: ScheduleEntry, date: string, time: string) {
-    setNotice(`Appointment with ${entry.patient_name} moved to ${formatClinicDateTime(date + "T" + time, "", timeZone)}.`);
+  function handleRescheduled(entry: ScheduleEntry, updated: ApiAppointment, refusal?: string) {
+    setNotice({
+      tone: refusal ? 'warning' : 'success',
+      text: refusal ?? `Appointment with ${entry.patient_name} moved to ${formatClinicDateTime(updated.scheduledAt, '', timeZone)}.`,
+    });
     // The notice sits above the list; bring it into view (the moved card may also have re-sorted elsewhere).
     listRef.current?.scrollTo({ y: 0, animated: true });
     refetch();
@@ -428,12 +431,8 @@ export default function DoctorMobileAppointment() {
         ) : (
           <>
             {!!notice && (
-              <View style={[styles.notice, { gap: s(8), marginBottom: s(12), borderRadius: s(10), paddingHorizontal: s(12), paddingVertical: s(10) }]} accessibilityRole="alert">
-                <Ionicons name="checkmark-circle-outline" size={s(16)} color={GREEN} />
-                <Text style={[styles.noticeText, { fontSize: s(12) }]}>{notice}</Text>
-                <TouchableOpacity onPress={() => setNotice('')} activeOpacity={0.7} accessibilityRole="button" accessibilityLabel="Dismiss message" hitSlop={8}>
-                  <Ionicons name="close" size={s(16)} color={GRAY} />
-                </TouchableOpacity>
+              <View style={{ marginBottom: s(12) }}>
+                <Banner {...notice} onDismiss={() => setNotice(null)} />
               </View>
             )}
 
@@ -583,8 +582,6 @@ const styles = StyleSheet.create({
 
   errorText:    { color: GRAY, textAlign: 'center' },
   inlineError:  { color: RED },
-  notice:       { flexDirection: 'row', alignItems: 'center', backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0' },
-  noticeText:   { flex: 1, color: '#065F46', fontWeight: '500' },
   retryBtn:     { backgroundColor: BLUE },
   retryBtnText: { color: WHITE, fontWeight: '600' },
   emptyTitle:   { fontWeight: '600', color: TEXT },

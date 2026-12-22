@@ -1,5 +1,7 @@
 import { type ReactNode, useCallback, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { DoctorDayAvailability, useMyDaySlots } from '@/components/shared/doctor-day-availability';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
 import { isActiveAppointment } from '@/hooks/use-doctor-appointment-actions';
 import {
   addClinicDays, clinicDayStart, clinicMonthStart, clinicNextMonthStart, clinicWeekStart, useDoctorSchedule,
@@ -11,7 +13,7 @@ import {
   NoAccessView, Screen, space, Tabs,
 } from '@/components/web/ui';
 import type { SectionProps } from '@/lib/nav/sections';
-import { clinicToday, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
+import { clinicToday, clinicZoneLabel, isAfterClinicNow, toClinicLocal } from '@/lib/time/clinic';
 import {
   AppointmentCard, type AppointmentChange, FilterPill, StatTile, useAppointmentController,
 } from './doctor-web-appointment';
@@ -77,10 +79,10 @@ function rangeTitle(view: RangeView, range: { from: string; to: string }, today:
   return `${shortDate(range.from)} to ${shortDate(last)} ${last.slice(0, 4)}`;
 }
 
-function groupByDate(entries: ScheduleEntry[], today: string): { key: string; label: string; items: ScheduleEntry[] }[] {
+function groupByDate(entries: ScheduleEntry[], today: string, timeZone: string): { key: string; label: string; items: ScheduleEntry[] }[] {
   const map = new Map<string, ScheduleEntry[]>();
   for (const e of entries) {
-    const key = (toClinicLocal(e.scheduled_at) ?? String(e.scheduled_at)).slice(0, 10);
+    const key = (toClinicLocal(e.scheduled_at, timeZone) ?? String(e.scheduled_at)).slice(0, 10);
     const bucket = map.get(key);
     if (bucket) bucket.push(e);
     else map.set(key, [e]);
@@ -122,7 +124,8 @@ export default function DoctorWebSchedule(props: Partial<SectionProps> & {
   const openThread = props.openThread ?? props.onOpenThread ?? (nav.hasSection('messages') ? nav.openThread : undefined);
   const { setParams } = nav;
 
-  const today = clinicToday();
+  const { rules: { timeZone } } = useBookingRules();
+  const today = clinicToday(new Date(), timeZone);
   const view: RangeView = (RANGE_VIEWS as readonly string[]).includes(params.tab ?? '') ? (params.tab as RangeView) : 'day';
   const anchor = isRealDate(params.date) ? params.date : today;
   const requestedStatus = (params.status ?? '').toUpperCase().replace(/-/g, '_');
@@ -136,30 +139,38 @@ export default function DoctorWebSchedule(props: Partial<SectionProps> & {
     pageSize: 100, pagesPerLoad: 5,
   });
   const { updateEntry } = list;
+  const daySlots = useMyDaySlots(view === 'day' ? anchor : null, list.refetch);
+  const { refetch: refetchDay } = daySlots;
+
+  function refresh() {
+    list.refetch();
+    if (view === 'day') refetchDay();
+  }
 
   const onChanged = useCallback((updated: ScheduleEntry, change: AppointmentChange) => {
-    const day = (toClinicLocal(updated.scheduled_at) ?? '').slice(0, 10);
+    const day = (toClinicLocal(updated.scheduled_at, timeZone) ?? '').slice(0, 10);
     // An appointment moved out of the range on screen leaves it; everything else is updated in place.
     const outside = change === 'rescheduled' && !!day && (day < range.from || day >= range.to);
     updateEntry(updated.appointment_id, outside ? null : updated);
-  }, [updateEntry, range.from, range.to]);
+    if (view === 'day' && change !== 'reminder') refetchDay();
+  }, [updateEntry, range.from, range.to, view, refetchDay, timeZone]);
 
-  const controller = useAppointmentController({ navigate, onOpenThread: openThread, onChanged });
+  const controller = useAppointmentController({ timeZone, navigate, onOpenThread: openThread, onChanged });
 
   const stats = useMemo(() => ({
     // Same rule as the dashboard's "Today's Appointments": cancelled appointments do not count.
     active:       list.entries.filter(e => e.status !== 'CANCELLED').length,
     completed:    list.entries.filter(e => e.status === 'COMPLETED').length,
-    upcoming:     list.entries.filter(e => isActiveAppointment(e) && isAfterClinicNow(e.scheduled_at)).length,
+    upcoming:     list.entries.filter(e => isActiveAppointment(e) && isAfterClinicNow(e.scheduled_at, timeZone)).length,
     needsOutcome: list.entries.filter(e => e.needs_outcome).length,
-  }), [list.entries]);
+  }), [list.entries, timeZone]);
 
   const filtered = useMemo(() => list.entries
     .filter(e => matches(e, statusFilter))
     .slice()
     .sort((a, b) => String(a.scheduled_at).localeCompare(String(b.scheduled_at)) || a.appointment_id - b.appointment_id),
   [list.entries, statusFilter]);
-  const groups = useMemo(() => groupByDate(filtered, today), [filtered, today]);
+  const groups = useMemo(() => groupByDate(filtered, today, timeZone), [filtered, today, timeZone]);
 
   const goTo = (date: string) => setParams({ date: date === today ? undefined : date });
   const selectStatus = (key: StatusFilter) => setParams({ status: key === 'ACTIVE' ? undefined : key.toLowerCase().replace(/_/g, '-') });
@@ -182,7 +193,7 @@ export default function DoctorWebSchedule(props: Partial<SectionProps> & {
       <EmptyView
         icon="calendar-clear-outline"
         title={view === 'day' ? 'No appointments on this day' : `No appointments in this ${view}`}
-        sub="Choose another date, or check your availability if patients should be able to book you here."
+        sub="Choose another date to see other appointments."
       />
     ) : (
       <EmptyView icon="calendar-outline" title="No appointments found" sub="Try adjusting your date range or status filter" />
@@ -218,7 +229,7 @@ export default function DoctorWebSchedule(props: Partial<SectionProps> & {
           {nav.hasSection('availability') && (
             <Button label="Edit availability" icon="time-outline" variant="secondary" size="sm" onPress={() => navigate('availability')} />
           )}
-          <Button label="Refresh" icon="refresh-outline" variant="secondary" size="sm" onPress={list.refetch} loading={list.refreshing} />
+          <Button label="Refresh" icon="refresh-outline" variant="secondary" size="sm" onPress={refresh} loading={list.refreshing || daySlots.refreshing} />
         </>
       )}
     >
@@ -239,7 +250,15 @@ export default function DoctorWebSchedule(props: Partial<SectionProps> & {
         <View style={styles.dateField}>
           <DateField label="Go to date" value={anchor} onChange={value => { if (isRealDate(value)) goTo(value); }} />
         </View>
-        <Text style={styles.note}>Times are clinic time (CAT).</Text>
+        {view === 'day' ? (
+          <DoctorDayAvailability
+            key={anchor}
+            day={daySlots}
+            onBook={nav.hasSection('appointments') ? () => navigate('appointments', { mode: 'book', date: anchor }) : undefined}
+          />
+        ) : (
+          <Text style={styles.note}>Times are clinic time ({clinicZoneLabel(timeZone)}). Choose Day to check free times.</Text>
+        )}
       </Card>
 
       <View style={styles.statsRow}>

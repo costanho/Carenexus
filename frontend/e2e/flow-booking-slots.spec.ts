@@ -87,12 +87,56 @@ test.describe('flow: booking from a doctor\'s availability', () => {
     await Promise.all([thomas?.dispose(), doctorApi?.dispose(), otherApi?.dispose()]);
   });
 
+  test('the editor saves split shifts, independent visit lengths and inclusive leave dates', async ({ browser }) => {
+    const signedIn = await signedInPage(browser, doctor);
+    pages.push(signedIn);
+    const { page, monitor } = signedIn;
+    await openAt(page, 'doctor', 'availability', 'Availability');
+    const main = sectionMain(page, 'Availability');
+    const reset = main.getByRole('button', { name: 'Restore clinic hours' });
+    if (await reset.isVisible()) await reset.click();
+    await main.getByRole('button', { name: 'Add hours on Monday' }).click();
+    await main.getByRole('combobox', { name: /Consultation length/ }).selectOption('40');
+    await main.getByRole('combobox', { name: /Start interval/ }).selectOption('15');
+    await main.getByRole('button', { name: /Add 30-minute break on Monday/ }).click();
+    const saved = apiResponse(page, 'PUT', /^\/api\/doctors\/availability$/);
+    await main.getByRole('button', { name: 'Save weekly hours' }).click();
+    const hours = await (await saved).json();
+    expect(hours).toMatchObject({ slotMinutes: 15, consultationMinutes: 40 });
+    expect(hours.blocks).toHaveLength(2);
+    await expect(main.getByText('Weekly hours saved.')).toBeVisible();
+
+    const offset = 14 + (8 - isoWeekday(clinicDayPlus(0))) % 7;
+    const monday = clinicDayPlus(offset);
+    const slots = () => thomas.ok(thomas.get(`/api/appointments/doctor/${doctor.systemId}/slots?date=${monday}`), 'slots for Monday');
+    const before = await slots();
+    expect(before.workingPeriods).toHaveLength(2);
+    expect(before.durationMinutes).toBe(40);
+    expect(before.freePeriods.length).toBeGreaterThan(0);
+
+    await main.getByRole('tab', { name: 'Time off' }).click();
+    await main.getByRole('button', { name: 'Add time off' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add time off' });
+    await dialog.getByLabel(/First day/).fill(monday);
+    await dialog.getByLabel(/Last day/).fill(clinicDayPlus(offset + 1));
+    await dialog.getByLabel(/Reason/).fill(`${tag} leave`);
+    const leave = apiResponse(page, 'POST', /^\/api\/doctors\/availability\/time-off$/);
+    await dialog.getByRole('button', { name: 'Add time off' }).click();
+    const off = await (await leave).json();
+    expect(off).toMatchObject({ startsAt: `${monday}T00:00:00`, endsAt: `${clinicDayPlus(offset + 2)}T00:00:00` });
+    expect((await slots()).freePeriods).toEqual([]);
+    await doctorApi.ok(doctorApi.del(`/api/doctors/availability/time-off/${off.timeOffId}`), 'remove leave');
+    expect((await slots()).freePeriods).toEqual(before.freePeriods);
+    monitor.expectClean('doctor availability editor');
+  });
+
   test('the doctor\'s weekly hours and time off decide which times can be booked', async () => {
     await test.step('the doctor saves weekly hours and a time-off range', async () => {
       const blocks = [1, 2, 3, 4, 5].map(dayOfWeek => ({ dayOfWeek, startTime: hhmm(start), endTime: hhmm(start + 180), isActive: true }));
-      const saved = await doctorApi.ok(doctorApi.put('/api/doctors/availability', { slotMinutes: SLOT, blocks }), 'save weekly hours');
+      const saved = await doctorApi.ok(doctorApi.put('/api/doctors/availability', { slotMinutes: SLOT, consultationMinutes: 20, blocks }), 'save weekly hours');
       expect(saved.source).toBe('TEMPLATE');
       expect(saved.slotMinutes).toBe(SLOT);
+      expect(saved.consultationMinutes).toBe(20);
       expect(saved.blocks).toHaveLength(5);
 
       const off = await doctorApi.ok(doctorApi.postIdempotent('/api/doctors/availability/time-off', {
@@ -213,6 +257,7 @@ test.describe('flow: booking from a doctor\'s availability', () => {
       await card.click();
       await expect(card).toHaveAttribute('aria-pressed', 'true');
 
+      await expect(main.getByRole('button', { name: '20 min', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await pickCalendarDay(main, day);
       await expect(main.getByRole('button', { name: hhmm(start + 30), exact: true })).toBeEnabled();
       await expect(main.getByRole('button', { name: `${hhmm(start + 60)}, not available`, exact: true })).toBeDisabled();
@@ -244,6 +289,7 @@ test.describe('flow: booking from a doctor\'s availability', () => {
       const booked = mine.find(a => a.reasonForVisit === reason);
       expect(booked, 'the booked appointment').toBeTruthy();
       expect(booked.type).toBe('PHONE');
+      expect(booked.durationMinutes).toBe(20);
       expect(booked.status).toBe('SCHEDULED');
       expect(String(booked.scheduledAt).slice(0, 16)).toBe(at(30).slice(0, 16));
       expect(booked.contactPhone).toBe(PHONE_IN_FORM);

@@ -1,29 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { BookingForm } from '@/components/web/appointments';
+import { useDependents } from '@/components/web/sections/proxy-dependents';
 import {
   Banner, type BannerTone, Button, Card, colors, decorative, EmptyView, ErrorView, fontSize, Icon, type IoniconsName,
-  LoadingView, ROLE_THEME, Screen, SelectField, space, STATUS_TONES, type StatusToneName, Tabs,
+  LoadingView, NoAccessView, ROLE_THEME, Screen, space, STATUS_TONES, type StatusToneName, Tabs,
 } from '@/components/web/ui';
-import { useCaregiverActivity, useCaregiverDependents } from '@/hooks/use-caregiver-dependents';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { useCaregiverActivity } from '@/hooks/use-caregiver-dependents';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import type { AppointmentDto } from '@/lib/appointments/types';
 import { effectivePermission } from '@/lib/caregiver/permissions';
-import type { CaregiverAppointment, CaregiverDependent } from '@/lib/caregiver/types';
+import type { CaregiverAppointment } from '@/lib/caregiver/types';
 import type { SectionProps } from '@/lib/nav/sections';
 import { clinicNowLocal, formatClinicDate, formatClinicDateTime } from '@/lib/time/clinic';
 import { CancelAppointmentDialog } from './booking/cancel-appointment-dialog';
 import { ProxyAppointmentCard } from './booking/proxy-appointment-card';
-import { ProxyBookingPanel } from './booking/proxy-booking-panel';
 import {
-  type AppointmentPhase, appointmentPhase, canSchedule, compareForList, dependentName,
+  type AppointmentPhase, appointmentPhase, compareForList, dependentName, schedulingAccess,
 } from './booking/scheduling';
 import { useSchedulingRefusal } from './booking/use-scheduling-refusal';
 
-// Caregiver Appointments (proxy section `appointments`). Lists the loved ones' appointments from the activity
-// feed (paged) and lets the caregiver book, reschedule and cancel for every loved one whose grant allows
-// scheduling. URL params: `patient` (PAT id) limits the list to one loved one and preselects them for booking;
-// `mode=book` opens the booking form (the dependent profile links here); `tab` picks the filter; `date` is the
-// clinic day the booking calendar starts on.
+// The dashboard selects one dependent. Booking and calendar access are independent permissions for that person.
 
 type Filter = 'all' | 'upcoming' | 'awaiting-outcome' | 'completed' | 'cancelled';
 
@@ -56,13 +54,13 @@ function inFilter(filter: Filter, phase: AppointmentPhase): boolean {
 }
 
 /** The clinic's wall clock, refreshed every minute so an appointment moves from Upcoming on time. */
-function useClinicMinute(): string {
-  const [now, setNow] = useState(() => clinicNowLocal());
+function useClinicMinute(timeZone: string): string {
+  const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const id = setInterval(() => setNow(clinicNowLocal()), 60_000);
+    const id = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(id);
   }, []);
-  return now;
+  return clinicNowLocal(now, timeZone);
 }
 
 function StatTile({ value, label, icon, tone }: { value: string; label: string; icon: IoniconsName; tone: StatusToneName }) {
@@ -80,12 +78,11 @@ function StatTile({ value, label, icon, tone }: { value: string; label: string; 
   );
 }
 
-type Props = Partial<Pick<SectionProps, 'navigate' | 'params' | 'theme'>>;
+type Props = Partial<Pick<SectionProps, 'params' | 'theme'>>;
 
 export default function PatientProxyAppointments(props: Props) {
   const nav = useSectionNav();
   const params = props.params ?? nav.params;
-  const navigate = props.navigate ?? nav.navigate;
   const theme = props.theme ?? ROLE_THEME.proxy;
 
   const patientParam = params.patient?.trim() || '';
@@ -93,92 +90,63 @@ export default function PatientProxyAppointments(props: Props) {
   const filter: Filter = isFilter(params.tab) ? params.tab : 'all';
   const initialDate = params.date?.trim() || null;
 
-  const people = useCaregiverDependents();
-  const activity = useCaregiverActivity();
-  const now = useClinicMinute();
+  const { rules: { timeZone } } = useBookingRules();
+  const now = useClinicMinute(timeZone);
+  const people = useDependents();
+  const selected = people.dependents.find(d => d.patientSystemId === patientParam);
+  const name = dependentName(selected);
+  const access = selected && !people.loading && !people.error ? schedulingAccess(selected) : null;
+  const bookable = access?.allowed === true;
+  const readable = !people.loading && !people.error && effectivePermission(selected, 'canViewAppointments');
+  const activity = useCaregiverActivity({ patientSystemId: patientParam, enabled: readable && !booking });
 
   const [notice, setNotice] = useState<{ tone: BannerTone; text: string } | null>(null);
   const [cancelling, setCancelling] = useState<CaregiverAppointment | null>(null);
-
-  const byPatient = useMemo(
-    () => new Map(people.dependents.map(d => [d.patientSystemId, d] as const)),
-    [people.dependents],
-  );
-  const filteredDependent = patientParam ? byPatient.get(patientParam) ?? null : null;
-  const anyBookable = people.dependents.some(d => canSchedule(d));
-
-  const nameOf = useCallback((patientSystemId: string | null, fallback?: string | null) => {
-    const dependent = patientSystemId ? byPatient.get(patientSystemId) : undefined;
-    return dependent ? dependentName(dependent) : fallback?.trim() || 'your loved one';
-  }, [byPatient]);
-
-  // ── A refusal because the caregiver's permission was removed while the screen was open ────────────────────
-
-  // The loved one the last booking, reschedule or cancel was for; names them in the message.
-  const actingFor = useRef<string | null>(null);
   const { refetch: refetchPeople } = people;
   const { refetch: refetchActivity } = activity;
 
-  const onForbidden = useCallback((patientSystemId?: string | null) => {
-    const who = nameOf(patientSystemId ?? actingFor.current);
-    setNotice({
-      tone: 'danger',
-      text: `Your access no longer allows you to book or change appointments for ${who}. `
-        + 'The change was not made. Your loved ones and their appointments have been reloaded.',
-    });
+  function onForbidden() {
+    setNotice({ tone: 'danger', text: `Your access no longer allows you to book or change appointments for ${name}.` });
     setCancelling(null);
     refetchPeople();
-    refetchActivity();
-  }, [nameOf, refetchPeople, refetchActivity]);
-
-  // A booking is for the loved one chosen in the form; a reschedule for the appointment's patient.
-  useSchedulingRefusal(() => onForbidden(booking && patientParam ? patientParam : null));
-
-  // ── Navigation inside the screen (kept in the URL so refresh and Back work) ───────────────────────────────
+  }
+  useSchedulingRefusal(onForbidden);
 
   const setFilter = (next: Filter) => nav.setParams({ tab: next === 'all' ? undefined : next });
-  const setPatient = (next: string) => nav.setParams({ patient: next || undefined });
 
   function openBooking() {
+    if (!bookable) return;
     setNotice(null);
-    const bookable = people.dependents.filter(d => canSchedule(d));
-    // Keep the loved one already in view, or the only one the caregiver can book for.
-    const preset = patientParam || (bookable.length === 1 ? bookable[0].patientSystemId : undefined);
-    nav.setParams({ mode: 'book', patient: preset });
+    nav.setParams({ mode: 'book' });
   }
 
   function closeBooking() {
     nav.setParams({ mode: undefined, date: undefined });
   }
 
-  function chooseForBooking(patientSystemId: string) {
-    actingFor.current = patientSystemId;
-    nav.setParams({ patient: patientSystemId });
-  }
+  // A pending booking may finish after the caregiver has switched to a different patient.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  function handleBooked(appointment: AppointmentDto, dependent: CaregiverDependent) {
+  function handleBooked(appointment: AppointmentDto) {
+    if (!mounted.current || appointment.patientSystemId !== patientParam) return;
     const doctor = appointment.doctorName?.trim();
     setNotice({
       tone: 'success',
-      text: `Appointment booked for ${dependentName(dependent)}${doctor ? ` with ${doctor}` : ''} on `
-        + `${formatClinicDateTime(appointment.scheduledAt, 'the chosen time')}.`,
+      text: `Appointment booked for ${name}${doctor ? ` with ${doctor}` : ''} on `
+        + `${formatClinicDateTime(appointment.scheduledAt, 'the chosen time', timeZone)}.`,
     });
-    nav.setParams({ mode: undefined, date: undefined, tab: 'upcoming', patient: dependent.patientSystemId });
-    refetchActivity();
+    nav.setParams({ mode: undefined, date: undefined, tab: 'upcoming' });
   }
 
-  // ── Actions on a listed appointment ───────────────────────────────────────────────────────────────────────
-
-  function startAction(appt: CaregiverAppointment) {
-    actingFor.current = appt.patientSystemId;
-    setNotice(null);
-  }
-
-  function handleRescheduled(appt: CaregiverAppointment, updated: AppointmentDto, changed: boolean) {
+  function handleRescheduled(_appt: CaregiverAppointment, updated: AppointmentDto, changed: boolean) {
     setNotice({
       tone: changed ? 'success' : 'info',
       text: changed
-        ? `${nameOf(appt.patientSystemId, appt.patientName)}'s appointment was moved to ${formatClinicDateTime(updated.scheduledAt)}.`
+        ? `${name}'s appointment was moved to ${formatClinicDateTime(updated.scheduledAt, '', timeZone)}.`
         : 'The appointment already had that time, so nothing changed.',
     });
     refetchActivity();
@@ -193,7 +161,7 @@ export default function PatientProxyAppointments(props: Props) {
     setCancelling(null);
     setNotice({
       tone: 'success',
-      text: `${nameOf(appt.patientSystemId, appt.patientName)}'s appointment on ${formatClinicDate(appt.scheduledAt)} was cancelled.`,
+      text: `${name}'s appointment on ${formatClinicDate(appt.scheduledAt, '', timeZone)} was cancelled.`,
     });
     refetchActivity();
   }
@@ -202,12 +170,8 @@ export default function PatientProxyAppointments(props: Props) {
 
   const phaseOf = useCallback((a: CaregiverAppointment) => appointmentPhase(a, now), [now]);
 
-  const rows = useMemo(() => {
-    const mine = patientParam
-      ? activity.appointments.filter(a => a.patientSystemId === patientParam)
-      : activity.appointments;
-    return [...mine].sort((a, b) => compareForList(a, b, phaseOf));
-  }, [activity.appointments, patientParam, phaseOf]);
+  const rows = useMemo(() => [...activity.appointments].sort((a, b) => compareForList(a, b, phaseOf)),
+    [activity.appointments, phaseOf]);
 
   const counts = useMemo(() => {
     const c = { upcoming: 0, awaiting: 0, completed: 0 };
@@ -221,15 +185,13 @@ export default function PatientProxyAppointments(props: Props) {
   }, [rows, phaseOf]);
 
   const visible = rows.filter(a => inFilter(filter, phaseOf(a)));
-  const total = patientParam ? `${rows.length}${activity.hasMore ? '+' : ''}` : String(activity.totalAppointments);
+  const total = String(activity.totalAppointments);
   const partial = activity.hasMore ? '+' : '';
 
-  const patientOptions = useMemo(
-    () => people.dependents
-      .map(d => ({ value: d.patientSystemId, label: dependentName(d) }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-    [people.dependents],
-  );
+  const unavailable = people.loading ? <LoadingView label="Checking appointment access…" />
+    : people.error ? <ErrorView message={people.error} onRetry={refetchPeople} />
+    : !selected ? <NoAccessView message="Choose a linked patient to see appointments." />
+    : null;
 
   // ── Booking view ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -237,24 +199,25 @@ export default function PatientProxyAppointments(props: Props) {
     return (
       <Screen
         title="Book an Appointment"
-        subtitle="Book on behalf of a loved one whose access allows scheduling"
+        subtitle={`Booking for ${name}`}
         theme={theme}
         actions={<Button label="Back to appointments" icon="arrow-back-outline" variant="secondary" onPress={closeBooking} />}
       >
         <View style={styles.page}>
           {notice ? <Banner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} /> : null}
-          <ProxyBookingPanel
-            dependents={people.dependents}
-            loading={people.loading}
-            error={people.error}
-            onRetry={refetchPeople}
-            patientSystemId={patientParam}
-            onChoose={chooseForBooking}
-            initialDate={initialDate}
-            onBooked={handleBooked}
-            onAddDependent={() => navigate('add-dependent')}
-            theme={theme}
-          />
+          {unavailable ?? (bookable ? (
+            <BookingForm
+              key={patientParam}
+              bookingForDependent
+              patientSystemId={patientParam}
+              patientName={name}
+              initialDate={initialDate}
+              onBooked={handleBooked}
+              theme={theme}
+            />
+          ) : (
+            <NoAccessView message={access && !access.allowed ? access.reason : `You cannot book appointments for ${name}.`} />
+          ))}
         </View>
       </Screen>
     );
@@ -267,65 +230,28 @@ export default function PatientProxyAppointments(props: Props) {
   return (
     <Screen
       title="Appointments"
-      subtitle="Appointments for your linked patients"
+      subtitle={`Appointments for ${selected ? name : 'the selected patient'}`}
       theme={theme}
       actions={(
         <Button
           label="Book appointment"
           icon="add-circle-outline"
           onPress={openBooking}
-          disabled={!people.loading && people.dependents.length > 0 && !anyBookable}
-          accessibilityLabel={!people.loading && people.dependents.length > 0 && !anyBookable
-            ? 'Book appointment, unavailable: no loved one\'s access allows scheduling'
-            : undefined}
+          disabled={!bookable}
+          accessibilityLabel={`Book appointment for ${name}`}
         />
       )}
     >
       <View style={styles.page}>
         {notice ? <Banner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} /> : null}
 
-        {people.error ? (
-          <Banner
-            tone="warning"
-            text={`${people.error} Booking, rescheduling and cancelling stay unavailable until your access is loaded.`}
-            action={{ label: 'Retry', onPress: refetchPeople }}
-          />
-        ) : !people.loading && people.dependents.length > 0 && !anyBookable ? (
-          <Banner
-            tone="info"
-            text="None of your loved ones' access allows scheduling appointments, so you can view appointments but not book or change them."
-          />
+        {readable && access && !access.allowed ? (
+          <Banner tone="info" text={access.reason} />
         ) : null}
 
-        {patientOptions.length > 1 || patientParam ? (
-          <View style={styles.filterBar}>
-            <View style={styles.patientFilter}>
-              <SelectField
-                label="Loved one"
-                value={patientParam}
-                onChange={setPatient}
-                options={patientParam && !filteredDependent && !people.loading
-                  ? [...patientOptions, { value: patientParam, label: 'Not one of your loved ones' }]
-                  : patientOptions}
-                placeholder="All loved ones"
-                allowEmpty
-              />
-            </View>
-            {patientParam ? (
-              <Button label="Show everyone" variant="ghost" size="sm" icon="close-outline" onPress={() => setPatient('')} />
-            ) : null}
-          </View>
-        ) : null}
-
-        {patientParam && !filteredDependent && !people.loading && !people.error ? (
-          <Banner
-            tone="warning"
-            text="The person in this link is not one of your loved ones, or your access to them has ended."
-            action={{ label: 'Show everyone', onPress: () => setPatient('') }}
-          />
-        ) : null}
-
-        {loadingFirst ? (
+        {unavailable ?? (!readable ? (
+          <NoAccessView message={`Appointments for ${name} are not shared with you.`} />
+        ) : loadingFirst ? (
           <LoadingView label="Loading appointments…" />
         ) : activity.error && activity.appointments.length === 0 ? (
           <ErrorView message={activity.error} onRetry={refetchActivity} />
@@ -344,8 +270,8 @@ export default function PatientProxyAppointments(props: Props) {
 
             {activity.from ? (
               <Text style={styles.window}>
-                Showing appointments from {formatClinicDate(activity.from)}
-                {activity.to ? ` to ${formatClinicDate(activity.to)}` : ' onwards'}.
+                Showing appointments from {formatClinicDate(activity.from, '', timeZone)}
+                {activity.to ? ` to ${formatClinicDate(activity.to, '', timeZone)}` : ' onwards'}.
                 {activity.hasMore ? ' Older appointments load with "Load more appointments".' : ''}
               </Text>
             ) : null}
@@ -357,33 +283,29 @@ export default function PatientProxyAppointments(props: Props) {
                 icon="calendar-outline"
                 title={rows.length === 0 ? 'No appointments yet' : EMPTY_FILTER[filter]}
                 sub={rows.length === 0
-                  ? (patientParam
-                    ? `There are no appointments for ${nameOf(patientParam)} in this period.`
-                    : 'Appointments you or your loved ones book appear here.')
+                  ? `There are no appointments for ${name} in this period.`
                   : activity.hasMore ? 'More appointments may be on later pages.' : undefined}
-                action={rows.length === 0 && anyBookable
+                action={rows.length === 0 && bookable
                   ? { label: 'Book appointment', icon: 'add-circle-outline', onPress: openBooking }
                   : undefined}
               />
             ) : (
               <View style={styles.list}>
-                {visible.map(a => {
-                  const dependent = a.patientSystemId ? byPatient.get(a.patientSystemId) : undefined;
-                  return (
-                    <ProxyAppointmentCard
-                      key={a.appointmentId}
-                      appt={a}
-                      phase={phaseOf(a)}
-                      patientName={nameOf(a.patientSystemId, a.patientName)}
-                      canManage={canSchedule(dependent)}
-                      canJoinCalls={effectivePermission(dependent, 'canJoinCalls')}
-                      onActionStart={() => startAction(a)}
-                      onCancel={setCancelling}
-                      onRescheduled={handleRescheduled}
-                      onClosedMeanwhile={handleClosedMeanwhile}
-                    />
-                  );
-                })}
+                {visible.map(a => (
+                  <ProxyAppointmentCard
+                    key={a.appointmentId}
+                    appt={a}
+                    phase={phaseOf(a)}
+                    patientName={name}
+                    timeZone={timeZone}
+                    canManage={bookable}
+                    canJoinCalls={effectivePermission(selected, 'canJoinCalls')}
+                    onActionStart={() => setNotice(null)}
+                    onCancel={setCancelling}
+                    onRescheduled={handleRescheduled}
+                    onClosedMeanwhile={handleClosedMeanwhile}
+                  />
+                ))}
               </View>
             )}
 
@@ -398,15 +320,16 @@ export default function PatientProxyAppointments(props: Props) {
               />
             ) : null}
           </>
-        )}
+        ))}
       </View>
 
       <CancelAppointmentDialog
-        appointment={cancelling}
-        patientName={cancelling ? nameOf(cancelling.patientSystemId, cancelling.patientName) : ''}
+        appointment={bookable && readable && cancelling?.patientSystemId === patientParam ? cancelling : null}
+        patientName={name}
+        timeZone={timeZone}
         onClose={() => setCancelling(null)}
         onCancelled={handleCancelled}
-        onForbidden={appt => onForbidden(appt.patientSystemId)}
+        onForbidden={onForbidden}
       />
     </Screen>
   );
@@ -423,7 +346,5 @@ const styles = StyleSheet.create({
   statValue: { fontSize: fontSize.title, fontWeight: '700' },
   statLabel: { fontSize: fontSize.xs, color: colors.textMuted, marginTop: 2 },
   statIcon:  { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  filterBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: space.sm },
-  patientFilter: { flexGrow: 1, flexShrink: 1, flexBasis: 240, maxWidth: 360, minWidth: 0 },
   window:    { fontSize: fontSize.xs, color: colors.textMuted, lineHeight: 17 },
 });

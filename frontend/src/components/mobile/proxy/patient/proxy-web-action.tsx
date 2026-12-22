@@ -8,18 +8,24 @@ const PATHS = {
   carePlans: 'section=care-plans',
 } as const;
 
-export function ProxyWebAction({ destination, label }: { destination: keyof typeof PATHS; label: string }) {
+type WebActionProps = { label: string } & (
+  | { destination: 'requests'; patientSystemId?: never }
+  | { destination: 'booking' | 'carePlans'; patientSystemId: string }
+);
+
+export function ProxyWebAction({ destination, label, patientSystemId }: WebActionProps) {
   const [error, setError] = useState('');
 
   async function open() {
     setError('');
     try {
-      const target = publicWebUrl(`/dashboard/proxy?${PATHS[destination]}`);
+      const patient = destination === 'requests' ? '' : `&patient=${encodeURIComponent(patientSystemId)}`;
+      const target = publicWebUrl(`/dashboard/proxy?${PATHS[destination]}${patient}`);
       if (!target) {
         setError('The web app link is unavailable. Open CareNexus in your browser.');
         return;
       }
-      // The browser has its own session. Only the destination section crosses from the app to the web.
+      // The browser has its own session. The web app rechecks access to the requested patient.
       await Linking.openURL(target);
     } catch {
       setError('Could not open CareNexus in your browser. Please try again.');

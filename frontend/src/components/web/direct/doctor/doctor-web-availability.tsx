@@ -1,11 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useEffect, useMemo, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { Controller, useForm } from 'react-hook-form';
 import { StyleSheet, Text, View } from 'react-native';
 import {
-  availabilityServerIssues, blocksOfDay, DEFAULT_SLOT_MINUTES, draftsOf, hourLabel, isWholeDays, lastWholeDay,
+  availabilityServerIssues, blocksOfDay, breakStart, copyToEmptyWeekdays, DEFAULT_SLOT_MINUTES, draftsOf, hourLabel, isWholeDays, lastWholeDay,
   MAX_BLOCKS_PER_DAY, MAX_REASON_LENGTH, MAX_SLOT_MINUTES, MIN_SLOT_MINUTES, newBlockDraft, NO_ISSUES, suggestBlock,
-  TIME_STEP_MINUTES, timeOffSchema, toAvailabilityRequest, toTimeOffRequest, useDoctorAvailability, useDoctorTimeOff,
+  TIME_STEP_MINUTES, timeOffSchema, timeOfMinutes, toAvailabilityRequest, toTimeOffRequest, useDoctorAvailability, useDoctorTimeOff,
   validateAvailability, WEEKDAYS,
   type AvailabilityIssues, type BlockDraft, type ClinicHours, type DoctorAvailability, type DoctorAvailabilityState,
   type TimeOff, type TimeOffFormValues,
@@ -14,11 +14,11 @@ import { useSectionNav } from '@/hooks/use-section-nav';
 import {
   ariaLevel, Banner, Button, colors, DateField, ErrorView, fontSize, FormActions, FormError, IconButton, LoadingView,
   Modal, NoAccessView, PagedList, radius, Screen, SectionCard, SelectField, type SelectOption, space, StatusBadge,
-  SwitchField, TextField, TimeField,
+  IS_WEB, SwitchField, Tabs, TextField, TimeField,
 } from '@/components/web/ui';
 import type { ApiError } from '@/lib/api/errors';
 import type { SectionProps } from '@/lib/nav/sections';
-import { clinicNowLocal, clinicToday, formatClinicDate, formatClinicDateTime } from '@/lib/time/clinic';
+import { clinicNowLocal, clinicToday, clinicZoneLabel, formatClinicDate, formatClinicDateTime } from '@/lib/time/clinic';
 import { confirmAction } from '@/lib/ui/dialogs';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -45,9 +45,9 @@ function clinicHoursText(clinic: ClinicHours | null): string {
   return `clinic hours (${hourLabel(clinic.openHour)} to ${close}${clinic.allowWeekends ? '' : ', Monday to Friday'})`;
 }
 
-/** Identifies what a save would store. Without hours there is no template, so the slot length alone changes nothing. */
-function requestKey(slotMinutes: number, blocks: readonly BlockDraft[]): string {
-  return blocks.length === 0 ? 'clinic-hours' : JSON.stringify(toAvailabilityRequest(slotMinutes, blocks).body);
+/** No blocks means clinic defaults, regardless of the previous timings. */
+function requestKey(slotMinutes: number, consultationMinutes: number, blocks: readonly BlockDraft[]): string {
+  return blocks.length === 0 ? 'clinic-hours' : JSON.stringify(toAvailabilityRequest(slotMinutes, consultationMinutes, blocks).body);
 }
 
 /** Field messages of the editor: the server's answer to the last save wins over the local check. */
@@ -57,13 +57,14 @@ function mergeIssues(local: AvailabilityIssues, server: AvailabilityIssues | nul
   for (const [id, entry] of Object.entries(server.blocks)) blocks[id] = { ...blocks[id], ...entry };
   return {
     slotMinutes: server.slotMinutes ?? local.slotMinutes,
+    consultationMinutes: server.consultationMinutes ?? local.consultationMinutes,
     blocks,
     days: { ...local.days, ...server.days },
     valid: local.valid,
   };
 }
 
-function timeOffText(timeOff: TimeOff): string {
+function timeOffText(timeOff: TimeOff, timeZone: string): string {
   if (isWholeDays(timeOff)) {
     const first = formatClinicDate(timeOff.startsAt, timeOff.startsAt);
     const lastDay = lastWholeDay(timeOff.endsAt);
@@ -71,10 +72,28 @@ function timeOffText(timeOff: TimeOff): string {
       ? `${first} (all day)`
       : `${first} to ${formatClinicDate(`${lastDay}T00:00:00`, lastDay)} (all day)`;
   }
-  return `${formatClinicDateTime(timeOff.startsAt, timeOff.startsAt)} to ${formatClinicDateTime(timeOff.endsAt, timeOff.endsAt)}`;
+  return `${formatClinicDateTime(timeOff.startsAt, timeOff.startsAt, timeZone)} to ${formatClinicDateTime(timeOff.endsAt, timeOff.endsAt, timeZone)}`;
+}
+
+// Native number pads don't have ":" or "-". The browser's time and date controls handle these themselves.
+function timeInput(value: string): string {
+  return IS_WEB ? value : value.replace(/\D/g, '').slice(0, 4).replace(/^(\d{2})(\d)/, '$1:$2');
+}
+
+function dateInput(value: string): string {
+  return IS_WEB ? value : value.replace(/\D/g, '').slice(0, 8).replace(/^(\d{4})(\d)/, '$1-$2').replace(/^(\d{4}-\d{2})(\d)/, '$1-$2');
 }
 
 // ─── Weekly hours ─────────────────────────────────────────────────────────────
+
+function MinutesField({ label, hint, value, error, disabled, onChange }: {
+  label: string; hint: string; value: number; error?: string; disabled: boolean; onChange: (value: number) => void;
+}) {
+  const common = { label, required: true, error, disabled, value: value ? String(value) : '', onChange: (v: string) => onChange(Number(v)) };
+  return IS_WEB
+    ? <SelectField {...common} hint={hint} options={SLOT_OPTIONS} />
+    : <TextField {...common} inputMode="numeric" maxLength={3} hint={`${hint} Enter 5–240 minutes in steps of 5.`} />;
+}
 
 function BlockRow({ day, index, block, issue, clinic, disabled, onChange, onRemove }: {
   day:      string;
@@ -92,20 +111,20 @@ function BlockRow({ day, index, block, issue, clinic, disabled, onChange, onRemo
     <View style={styles.blockRow} role="group" aria-label={`${day} hours ${index + 1}`}>
       <View style={styles.timeCell}>
         <TimeField
-          label="Start" value={block.startTime} onChange={value => onChange({ startTime: value })}
+          label="Start" value={block.startTime} onChange={value => onChange({ startTime: timeInput(value) })}
           stepMinutes={TIME_STEP_MINUTES} min={min} max={max} error={issue?.startTime} required disabled={disabled}
         />
       </View>
       <View style={styles.timeCell}>
         <TimeField
-          label="End" value={block.endTime} onChange={value => onChange({ endTime: value })}
+          label="End" value={block.endTime} onChange={value => onChange({ endTime: timeInput(value) })}
           stepMinutes={TIME_STEP_MINUTES} min={min} max={max} error={issue?.endTime} required disabled={disabled}
         />
       </View>
       <View style={styles.switchCell}>
         <SwitchField
           label="Bookable" value={block.isActive} onChange={value => onChange({ isActive: value })}
-          description={block.isActive ? 'Patients can book these hours' : 'Kept, but not offered to patients'}
+          description={block.isActive ? 'Open for appointments' : 'Reserved for other work'}
           disabled={disabled}
         />
       </View>
@@ -123,10 +142,13 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
   save:         DoctorAvailabilityState['save'];
   saving:       boolean;
 }) {
-  const [slotMinutes, setSlotMinutes] = useState(availability.slotMinutes || DEFAULT_SLOT_MINUTES);
+  const savedInterval = availability.slotMinutes || DEFAULT_SLOT_MINUTES;
+  const savedDuration = availability.consultationMinutes || savedInterval;
+  const [slotMinutes, setSlotMinutes] = useState(savedInterval);
+  const [consultationMinutes, setConsultationMinutes] = useState(savedDuration);
   const [blocks, setBlocks] = useState<BlockDraft[]>(() => draftsOf(availability));
   // The stored template these drafts started from, to tell whether anything changed.
-  const [baseline, setBaseline] = useState(() => requestKey(availability.slotMinutes || DEFAULT_SLOT_MINUTES, draftsOf(availability)));
+  const [baseline, setBaseline] = useState(() => requestKey(savedInterval, savedDuration, draftsOf(availability)));
   const [showIssues, setShowIssues] = useState(false);
   const [serverIssues, setServerIssues] = useState<AvailabilityIssues | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -135,20 +157,23 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
   // A saved (or reloaded) template replaces the drafts.
   useEffect(() => {
     const drafts = draftsOf(availability);
-    const slot = availability.slotMinutes || DEFAULT_SLOT_MINUTES;
-    setSlotMinutes(slot);
+    setSlotMinutes(savedInterval);
+    setConsultationMinutes(savedDuration);
     setBlocks(drafts);
-    setBaseline(requestKey(slot, drafts));
+    setBaseline(requestKey(savedInterval, savedDuration, drafts));
     setShowIssues(false);
     setServerIssues(null);
     setFormError(null);
-  }, [availability]);
+  }, [availability, savedDuration, savedInterval]);
 
-  const localIssues = useMemo(() => validateAvailability(slotMinutes, blocks, clinic), [slotMinutes, blocks, clinic]);
+  const localIssues = useMemo(() => blocks.length
+    ? validateAvailability(slotMinutes, consultationMinutes, blocks, clinic)
+    : NO_ISSUES, [slotMinutes, consultationMinutes, blocks, clinic]);
   const issues = mergeIssues(showIssues ? localIssues : NO_ISSUES, serverIssues);
-  const dirty = requestKey(slotMinutes, blocks) !== baseline;
+  const dirty = requestKey(slotMinutes, consultationMinutes, blocks) !== baseline;
   const hadTemplate = availability.source === 'TEMPLATE';
   const noneBookable = blocks.length > 0 && blocks.every(b => !b.isActive);
+  const hasEmptyWeekday = WEEKDAYS.some(({ day }) => day <= 5 && !blocks.some(b => b.dayOfWeek === day));
 
   function edited() {
     setServerIssues(null);
@@ -168,12 +193,28 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
 
   function addBlock(day: number) {
     edited();
-    setBlocks(prev => prev.concat(suggestBlock(prev, day, slotMinutes, clinic) ?? newBlockDraft(day, '', '')));
+    setBlocks(prev => prev.concat(suggestBlock(prev, day, consultationMinutes, clinic) ?? newBlockDraft(day, '', '')));
+  }
+
+  function startWithClinicHours() {
+    if (!clinic) return;
+    edited();
+    setBlocks(WEEKDAYS.filter(({ day }) => day <= 5 || clinic.allowWeekends)
+      .map(({ day }) => newBlockDraft(day, hourLabel(clinic.openHour), timeOfMinutes(clinic.closeHour * 60))));
+  }
+
+  function splitBlock(block: BlockDraft, at: number) {
+    edited();
+    setBlocks(prev => prev.flatMap(b => b.id === block.id ? [
+      { ...b, endTime: timeOfMinutes(at) },
+      newBlockDraft(b.dayOfWeek, timeOfMinutes(at + 30), b.endTime, b.isActive),
+    ] : [b]));
   }
 
   function discard() {
     const drafts = draftsOf(availability);
-    setSlotMinutes(availability.slotMinutes || DEFAULT_SLOT_MINUTES);
+    setSlotMinutes(savedInterval);
+    setConsultationMinutes(savedDuration);
     setBlocks(drafts);
     setShowIssues(false);
     edited();
@@ -188,7 +229,14 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
       return;
     }
     setFormError(null);
-    const { body, order } = toAvailabilityRequest(slotMinutes, blocks);
+    if (hadTemplate && !blocks.length && !await confirmAction(
+      'Restore clinic hours?',
+      `Patients can book you during ${clinicHoursText(clinic)} again. This resets both timings to 30 minutes. Your time off stays in place.`,
+      'Restore clinic hours',
+    )) return;
+    const { body, order } = blocks.length
+      ? toAvailabilityRequest(slotMinutes, consultationMinutes, blocks)
+      : toAvailabilityRequest(DEFAULT_SLOT_MINUTES, DEFAULT_SLOT_MINUTES, blocks);
     const result = await save(body);
     if (result.ok) {
       setSaved(true);
@@ -202,13 +250,13 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
   return (
     <SectionCard
       title="Weekly hours"
-      subtitle="The hours patients and caregivers can book you in, in clinic time (CAT). You can still book appointments yourself outside them."
+      subtitle={`Set your working periods in clinic time (${clinicZoneLabel(availability.timeZone)}). Turn off Bookable to reserve a period for other work.`}
     >
       {!hadTemplate && blocks.length === 0 && (
-        <Banner tone="info" text={`You have not set weekly hours, so patients can book you during ${clinicHoursText(clinic)}.`} />
+        <Banner tone="info" text={`Patients can book 30-minute visits during ${clinicHoursText(clinic)}. Add hours to customise your week and consultation length.`} />
       )}
       {hadTemplate && blocks.length === 0 && (
-        <Banner tone="warning" text={`Saving with no hours removes your weekly hours: patients will be able to book you during ${clinicHoursText(clinic)} again.`} />
+        <Banner tone="warning" text={`Saving an empty week restores ${clinicHoursText(clinic)} and 30-minute visits. To pause bookings instead, keep your hours and switch off Bookable.`} />
       )}
       {noneBookable && (
         <Banner tone="warning" text="None of these hours are bookable, so patients and caregivers cannot book you on any day." />
@@ -217,24 +265,40 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
         <Banner tone="info" text="Clinic opening hours could not be loaded. Hours outside them are refused when you save." />
       )}
 
-      <View style={styles.slotField}>
-        <SelectField
-          label="Appointment slot length"
-          hint="How far apart bookable start times are. One length applies to all your hours."
-          value={String(slotMinutes)}
-          onChange={value => { edited(); setSlotMinutes(Number(value)); }}
-          options={SLOT_OPTIONS}
-          error={issues.slotMinutes}
-          disabled={saving}
-          required
-        />
-      </View>
+      {blocks.length === 0 && clinic && clinic.closeHour > clinic.openHour && (
+        <Button label="Start with clinic hours" icon="time-outline" variant="secondary" onPress={startWithClinicHours} disabled={saving} />
+      )}
+      {blocks.length > 0 && (
+        <View style={styles.formRow}>
+          <View style={styles.formCell}>
+            <MinutesField
+              label="Consultation length"
+              hint="Default duration for new appointments."
+              value={consultationMinutes}
+              onChange={value => { edited(); setConsultationMinutes(value); }}
+              error={issues.consultationMinutes}
+              disabled={saving}
+            />
+          </View>
+          <View style={styles.formCell}>
+            <MinutesField
+              label="Start interval"
+              hint="How often a consultation can start. Overlapping times close once a visit is booked."
+              value={slotMinutes}
+              onChange={value => { edited(); setSlotMinutes(value); }}
+              error={issues.slotMinutes}
+              disabled={saving}
+            />
+          </View>
+        </View>
+      )}
 
       <View style={styles.days}>
         {WEEKDAYS.map(({ day, label }) => {
           const ofDay = blocksOfDay(blocks, day);
           const closed = !!clinic && !clinic.allowWeekends && day >= 6;
           const full = ofDay.length >= MAX_BLOCKS_PER_DAY;
+          const splitAt = ofDay.length === 1 ? breakStart(ofDay[0], consultationMinutes) : null;
           return (
             <View key={day} style={styles.day} role="group" aria-label={`${label} hours`}>
               <View style={styles.dayHeader}>
@@ -243,7 +307,7 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
                   <Text style={styles.dayNote}>
                     {closed
                       ? 'The clinic is closed on weekends'
-                      : blocks.length === 0 ? 'Clinic hours apply' : 'No hours: patients cannot book you on this day'}
+                      : blocks.length === 0 ? 'Clinic hours apply' : 'No appointments'}
                   </Text>
                 )}
               </View>
@@ -263,16 +327,22 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
               {!!issues.days[day] && (
                 <Text style={styles.dayError} accessibilityRole="alert">{issues.days[day]}</Text>
               )}
-              {!closed && !full && (
-                <Button
-                  label="Add hours"
-                  accessibilityLabel={`Add hours on ${label}`}
-                  icon="add"
-                  variant="ghost"
-                  size="sm"
-                  disabled={saving}
-                  onPress={() => addBlock(day)}
-                />
+              {!closed && (
+                <View style={styles.formRow}>
+                  {!full && (
+                    <Button label="Add hours" accessibilityLabel={`Add hours on ${label}`} icon="add"
+                      variant="ghost" size="sm" disabled={saving} onPress={() => addBlock(day)} />
+                  )}
+                  {splitAt !== null && (
+                    <Button label="Add 30-minute break" accessibilityLabel={`Add 30-minute break on ${label} at ${timeOfMinutes(splitAt)}`}
+                      icon="cafe-outline" variant="ghost" size="sm" disabled={saving} onPress={() => splitBlock(ofDay[0], splitAt)} />
+                  )}
+                  {ofDay.length > 0 && hasEmptyWeekday && (
+                    <Button label="Copy to empty weekdays" accessibilityLabel={`Copy to empty weekdays from ${label}`}
+                      icon="copy-outline" variant="ghost" size="sm" disabled={saving}
+                      onPress={() => { edited(); setBlocks(prev => copyToEmptyWeekdays(prev, day)); }} />
+                  )}
+                </View>
               )}
               {full && <Text style={styles.dayNote}>A day can have at most {MAX_BLOCKS_PER_DAY} sets of hours.</Text>}
             </View>
@@ -288,7 +358,7 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
       </Text>
       <View style={styles.actions}>
         {blocks.length > 0 && (
-          <Button label="Remove all hours" icon="trash-outline" variant="ghost" onPress={() => { edited(); setBlocks([]); }} disabled={saving} />
+          <Button label="Restore clinic hours" icon="refresh-outline" variant="ghost" onPress={() => { edited(); setBlocks([]); }} disabled={saving} />
         )}
         <Button label="Discard changes" variant="secondary" onPress={discard} disabled={!dirty || saving} />
         <Button label="Save weekly hours" icon="save-outline" onPress={submit} loading={saving} disabled={!dirty} />
@@ -301,20 +371,48 @@ function WeeklyHoursEditor({ availability, clinic, save, saving }: {
 
 const SERVER_FIELD: Record<string, keyof TimeOffFormValues> = { startsAt: 'startDate', endsAt: 'endDate', reason: 'reason' };
 
-function AddTimeOffDialog({ open, submitting, onClose, onSubmit }: {
+function AddTimeOffDialog({ open, submitting, onClose, onSubmit, timeZone }: {
   open:       boolean;
+  timeZone:   string;
   submitting: boolean;
   onClose:    () => void;
   /** Resolves with the error of a refused request, or null when the range was added. */
   onSubmit:   (values: TimeOffFormValues) => Promise<ApiError | null>;
 }) {
-  const today = clinicToday();
-  const { control, handleSubmit, watch, setError } = useForm<TimeOffFormValues>({
-    resolver: zodResolver(timeOffSchema),
+  const today = clinicToday(new Date(), timeZone);
+  const { control, handleSubmit, watch, setError, getValues, setValue } = useForm<TimeOffFormValues>({
+    resolver: zodResolver(timeOffSchema(timeZone)),
     defaultValues: { allDay: true, startDate: today, startTime: '09:00', endDate: today, endTime: '17:00', reason: '' },
   });
   const [formError, setFormError] = useState<string | null>(null);
   const allDay = watch('allDay');
+  const startDate = watch('startDate');
+
+  function leaveField(name: 'startDate' | 'endDate' | 'startTime' | 'endTime', label: string) {
+    return (
+      <Controller
+        control={control}
+        name={name}
+        render={({ field, fieldState }) => {
+          const props = {
+            label, value: field.value, onBlur: field.onBlur, inputRef: field.ref,
+            error: fieldState.error?.message, required: true, disabled: submitting,
+          };
+          if (name === 'startTime' || name === 'endTime') {
+            return <TimeField {...props} onChange={v => field.onChange(timeInput(v))} />;
+          }
+          const changeDate = (v: string) => {
+            const next = dateInput(v);
+            if (name === 'startDate' && next.length === 10 && next > getValues('endDate')) {
+              setValue('endDate', next, { shouldValidate: true });
+            }
+            field.onChange(next);
+          };
+          return <DateField {...props} onChange={changeDate} min={name === 'endDate' ? (startDate > today ? startDate : today) : undefined} />;
+        }}
+      />
+    );
+  }
 
   const submit = handleSubmit(async values => {
     setFormError(null);
@@ -343,32 +441,32 @@ function AddTimeOffDialog({ open, submitting, onClose, onSubmit }: {
     >
       <View style={styles.form}>
         <Text style={styles.note}>
-          Patients and caregivers cannot book you during time off. Appointments that are already booked stay booked.
+          Time off blocks new appointments in clinic time ({clinicZoneLabel(timeZone)}). Existing bookings stay on your schedule.
         </Text>
-        <SwitchField control={control} name="allDay" label="Whole days" description="From the start of the first day to the end of the last day" />
+        <SwitchField control={control} name="allDay" label="Whole days" description="Includes the first and last day" disabled={submitting} />
         <View style={styles.formRow}>
           <View style={styles.formCell}>
-            <DateField control={control} name="startDate" label="First day" required />
+            {leaveField('startDate', 'First day')}
           </View>
           {!allDay && (
             <View style={styles.formCell}>
-              <TimeField control={control} name="startTime" label="From" required />
+              {leaveField('startTime', 'From')}
             </View>
           )}
         </View>
         <View style={styles.formRow}>
           <View style={styles.formCell}>
-            <DateField control={control} name="endDate" label="Last day" min={today} required />
+            {leaveField('endDate', 'Last day')}
           </View>
           {!allDay && (
             <View style={styles.formCell}>
-              <TimeField control={control} name="endTime" label="Until" required />
+              {leaveField('endTime', 'Until')}
             </View>
           )}
         </View>
         <TextField
           control={control} name="reason" label="Reason"
-          hint="Only you can see this note." maxLength={MAX_REASON_LENGTH} showCount multiline rows={2}
+          hint="Only you can see this note." maxLength={MAX_REASON_LENGTH} showCount multiline rows={2} disabled={submitting}
         />
         <FormError message={formError} />
       </View>
@@ -376,14 +474,15 @@ function AddTimeOffDialog({ open, submitting, onClose, onSubmit }: {
   );
 }
 
-function TimeOffRow({ timeOff, removing, onRemove, onViewSchedule }: {
+function TimeOffRow({ timeOff, timeZone, removing, onRemove, onViewSchedule }: {
   timeOff:         TimeOff;
+  timeZone:        string;
   removing:        boolean;
   onRemove:        () => void;
   onViewSchedule?: () => void;
 }) {
-  const now = clinicNowLocal();
-  const text = timeOffText(timeOff);
+  const now = clinicNowLocal(new Date(), timeZone);
+  const text = timeOffText(timeOff, timeZone);
   const state = timeOff.endsAt <= now
     ? { label: 'Past', tone: 'neutral' as const }
     : timeOff.startsAt <= now ? { label: 'Now', tone: 'info' as const } : { label: 'Upcoming', tone: 'success' as const };
@@ -404,7 +503,7 @@ function TimeOffRow({ timeOff, removing, onRemove, onViewSchedule }: {
       {conflicts > 0 && timeOff.endsAt > now && (
         <Banner
           tone="warning"
-          text={`${conflicts} booked appointment${conflicts === 1 ? ' falls' : 's fall'} inside this time off. ${conflicts === 1 ? 'It is' : 'They are'} not cancelled: reschedule or cancel ${conflicts === 1 ? 'it' : 'them'} from your schedule.`}
+          text={`${conflicts} appointment${conflicts === 1 ? ' overlaps' : 's overlap'} this time off. Review your schedule to reschedule or cancel ${conflicts === 1 ? 'it' : 'them'}.`}
           action={onViewSchedule ? { label: 'View schedule', onPress: onViewSchedule } : undefined}
         />
       )}
@@ -412,13 +511,14 @@ function TimeOffRow({ timeOff, removing, onRemove, onViewSchedule }: {
   );
 }
 
-function TimeOffSection({ navigate }: { navigate?: SectionProps['navigate'] }) {
+function TimeOffSection({ navigate, timeZone }: { navigate: SectionProps['navigate']; timeZone: string }) {
   const [includePast, setIncludePast] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   // Remounts the dialog on every open, so it starts from fresh values.
   const [formKey, setFormKey] = useState(0);
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'danger'; text: string } | null>(null);
   const timeOff = useDoctorTimeOff(includePast);
+  const today = clinicToday(new Date(), timeZone);
 
   function openForm() {
     timeOff.beginForm();
@@ -435,14 +535,14 @@ function TimeOffSection({ navigate }: { navigate?: SectionProps['navigate'] }) {
     setFormOpen(false);
     const n = result.data.conflictingAppointments;
     setNotice(n > 0
-      ? { tone: 'warning', text: `Time off added. ${n} booked appointment${n === 1 ? ' falls' : 's fall'} inside it and ${n === 1 ? 'stays' : 'stay'} booked.` }
+      ? { tone: 'warning', text: `Time off added. ${n} overlapping appointment${n === 1 ? ' remains' : 's remain'} booked.` }
       : { tone: 'success', text: 'Time off added.' });
     return null;
   }
 
   async function remove(row: TimeOff) {
-    const text = timeOffText(row);
-    const ok = await confirmAction('Remove time off', `${text}\n\nPatients will be able to book you in this period again.`, 'Remove', true);
+    const text = timeOffText(row, timeZone);
+    const ok = await confirmAction('Remove time off', `${text}\n\nAny free hours in this period will reopen for bookings.`, 'Remove', true);
     if (!ok) return;
     const result = await timeOff.remove(row.timeOffId);
     if (result.ok) setNotice({ tone: 'success', text: 'Time off removed.' });
@@ -452,7 +552,7 @@ function TimeOffSection({ navigate }: { navigate?: SectionProps['navigate'] }) {
   return (
     <SectionCard
       title="Time off"
-      subtitle="Leave, conferences and other periods when you are away, soonest first."
+      subtitle={`Record whole days of leave or part of a day in clinic time (${clinicZoneLabel(timeZone)}).`}
       action={<Button label="Add time off" icon="add" size="sm" onPress={openForm} />}
     >
       {!!notice && <Banner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />}
@@ -474,31 +574,32 @@ function TimeOffSection({ navigate }: { navigate?: SectionProps['navigate'] }) {
         renderItem={row => (
           <TimeOffRow
             timeOff={row}
+            timeZone={timeZone}
             removing={timeOff.removingId === row.timeOffId}
             onRemove={() => { void remove(row); }}
-            onViewSchedule={navigate ? () => navigate('schedule', {
-              date: row.startsAt.slice(0, 10) < clinicToday() ? clinicToday() : row.startsAt.slice(0, 10),
-              tab: isWholeDays(row) && lastWholeDay(row.endsAt) !== row.startsAt.slice(0, 10) ? 'week' : undefined,
-            }) : undefined}
+            onViewSchedule={() => navigate('schedule', {
+              date: row.startsAt.slice(0, 10) < today ? today : row.startsAt.slice(0, 10),
+              tab: (isWholeDays(row) ? lastWholeDay(row.endsAt) : row.endsAt.slice(0, 10)) !== row.startsAt.slice(0, 10) ? 'week' : undefined,
+            })}
           />
         )}
       />
-      <AddTimeOffDialog key={formKey} open={formOpen} submitting={timeOff.adding} onClose={() => setFormOpen(false)} onSubmit={submit} />
+      <AddTimeOffDialog key={formKey} timeZone={timeZone} open={formOpen} submitting={timeOff.adding} onClose={() => setFormOpen(false)} onSubmit={submit} />
     </SectionCard>
   );
 }
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
-/**
- * Availability: the doctor's weekly hours (one slot length, up to six sets of hours per weekday, inside clinic
- * hours) and their time off. Patients and caregivers can only book inside the hours and outside time off;
- * neither ever changes an appointment that is already booked.
- */
+const TABS = [{ key: 'weekly', label: 'Weekly hours' }, { key: 'time-off', label: 'Time off' }] as const;
+
+/** Shared by the web dashboard and the native schedule. Switching tabs keeps unsaved hours intact. */
 export default function DoctorWebAvailability(props: Partial<SectionProps> = {}) {
   const nav = useSectionNav();
   const navigate = props.navigate ?? nav.navigate;
   const state = useDoctorAvailability();
+  const [nativeTab, setNativeTab] = useState<'weekly' | 'time-off'>('weekly');
+  const tab = IS_WEB ? (nav.params.tab === 'time-off' ? 'time-off' : 'weekly') : nativeTab;
 
   let body;
   if (state.loading) {
@@ -511,8 +612,14 @@ export default function DoctorWebAvailability(props: Partial<SectionProps> = {})
     body = (
       <>
         {!!state.error && <Banner tone="danger" text={state.error} action={{ label: 'Retry', onPress: state.refetch }} />}
-        <WeeklyHoursEditor availability={state.availability} clinic={state.clinic} save={state.save} saving={state.saving} />
-        <TimeOffSection navigate={navigate} />
+        <Tabs
+          label="Availability settings" tabs={TABS} active={tab}
+          onChange={next => IS_WEB ? nav.setParams({ tab: next }) : setNativeTab(next)}
+        />
+        <View style={tab === 'weekly' ? undefined : styles.hidden}>
+          <WeeklyHoursEditor availability={state.availability} clinic={state.clinic} save={state.save} saving={state.saving} />
+        </View>
+        {tab === 'time-off' && <TimeOffSection navigate={navigate} timeZone={state.availability.timeZone} />}
       </>
     );
   }
@@ -532,8 +639,8 @@ export default function DoctorWebAvailability(props: Partial<SectionProps> = {})
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
+  hidden:    { display: 'none' },
   note:      { fontSize: fontSize.sm, color: colors.textMuted, lineHeight: 19 },
-  slotField: { maxWidth: 360, width: '100%' },
 
   days:      { gap: space.md },
   day: {

@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { Modal } from '@/components/web/ui';
+import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { ClinicalListProgress } from '@/components/mobile/shared/clinical-list-progress';
 import { ErrorState } from '@/components/web/proxy/patient/proxy-states';
 import type { CaregiverDependent } from '@/hooks/use-caregiver-dependents';
-import { isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
+import { effectivePermission } from '@/lib/caregiver/permissions';
 import type { DependentRecordsState } from '@/hooks/use-dependent-records';
 import { tidyDoctorName, useDoctors } from '@/hooks/use-doctors';
 
@@ -52,12 +53,6 @@ export function depName(dep: CaregiverDependent | null | undefined) {
 export function depFirstName(dep: CaregiverDependent | null | undefined) {
   return dep?.patientName?.trim().split(/\s+/)[0] || 'your loved one';
 }
-/** "A", "A and B", "A, B and C". */
-export function joinNames(names: string[]) {
-  if (names.length <= 1) return names[0] ?? '';
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
 export type ViewFlag =
   | 'canViewRecords'
   | 'canViewAppointments'
@@ -73,8 +68,7 @@ export type ViewFlag =
  * dependents list only holds active grants.
  */
 export function canView(dep: CaregiverDependent, flag: ViewFlag): boolean {
-  if (isGuardianVerificationOutstanding(dep)) return false;
-  return dep.accessLevel === 'FULL_ACCESS' || !!dep[flag];
+  return effectivePermission(dep, flag);
 }
 
 /** Why a pending caregiver sees nothing yet (V72), for the screens that would otherwise say "not shared". */
@@ -93,17 +87,15 @@ export function useDoctorNames(): (doctorSystemId: string | null | undefined) =>
   return useCallback((id) => (id ? names.get(id) || null : null), [names]);
 }
 
-/** One pager and retry control per dependent, so a failed page cannot block the others. */
-export function CaregiverRecordProgress<T>({ records, showNames }: {
+/** Retry or load the next page for the selected patient. */
+export function CaregiverRecordProgress<T>({ records }: {
   records: DependentRecordsState<T, CaregiverDependent>;
-  showNames: boolean;
 }) {
   return records.groups.map(group => {
     if (group.status !== 'failed' && !group.hasMore) return null;
     const nextPage = () => records.loadMore(group.patientSystemId);
     return (
       <View key={group.patientSystemId}>
-        {showNames && <Text accessibilityRole="header" style={styles.recordProgressName}>{depName(group.dependent)}</Text>}
         {group.status === 'failed' ? (
           <ErrorState compact message={group.error ?? 'Could not load records.'} onRetry={() => records.retry(group.patientSystemId)} />
         ) : group.error ? (
@@ -145,69 +137,58 @@ export function ScreenHeader({ title, sub, onBack, backLabel = 'Back' }: {
 
 // ─── Loved-one picker ─────────────────────────────────────────────────────────
 
-export const ALL = 'all';
-
-/** Horizontal chips to pick one loved one (or all). Hidden when there is only one loved one. */
-export function DependentPicker({ dependents, value, onChange, includeAll = true }: {
+export function DependentPicker({ dependents, value, onChange }: {
   dependents: CaregiverDependent[];
-  value: string;
+  value: string | null;
   onChange: (patientSystemId: string) => void;
-  includeAll?: boolean;
 }) {
-  const { s } = useScale();
-  if (dependents.length < 2) return null;
-  const options = [
-    ...(includeAll ? [{ id: ALL, label: 'All loved ones', a11y: 'All loved ones' }] : []),
-    ...dependents.map(d => ({ id: d.patientSystemId, label: depName(d), a11y: depName(d) })),
-  ];
+  const [open, setOpen] = useState(false);
+  const current = dependents.find(d => d.patientSystemId === value);
+  const canSwitch = !current || dependents.length > 1;
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={{ marginBottom: s(12), flexGrow: 0 }}
-      contentContainerStyle={{ gap: s(8) }}
-      accessibilityRole="tablist"
-      accessibilityLabel="Choose a loved one"
-    >
-      {options.map(o => {
-        const selected = value === o.id;
-        return (
-          <TouchableOpacity
-            key={o.id}
-            style={[styles.chip, { borderRadius: s(18), paddingHorizontal: s(12), paddingVertical: s(7), gap: s(6) }, selected && styles.chipActive]}
-            onPress={() => onChange(o.id)}
-            activeOpacity={0.7}
-            accessibilityRole="tab"
-            accessibilityLabel={o.a11y}
-            accessibilityState={{ selected }}
-          >
-            {o.id !== ALL && (
-              <View
-                style={{ width: s(20), height: s(20), borderRadius: s(10), backgroundColor: avatarColor(o.label), alignItems: 'center', justifyContent: 'center' }}
-                importantForAccessibility="no-hide-descendants"
-                accessibilityElementsHidden
-              >
-                <Text style={{ color: WHITE, fontSize: s(9), fontWeight: '700' }}>{initials(o.label)}</Text>
+    <>
+      <TouchableOpacity
+        style={styles.patientBar}
+        disabled={!canSwitch}
+        accessibilityRole={canSwitch ? 'button' : 'text'}
+        accessibilityLabel={[`Viewing ${current ? depName(current) : 'no patient'}`, current?.patientSystemId, canSwitch && 'Switch patient'].filter(Boolean).join(', ')}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(true)}
+      >
+        <View style={styles.identity}>
+          <Text style={styles.patientName} numberOfLines={1}>{current ? depName(current) : 'Choose a patient'}</Text>
+          {current && <Text style={styles.patientMeta}>{current.patientSystemId}</Text>}
+        </View>
+        {canSwitch && (
+          <>
+            <Text style={styles.change}>Switch patient</Text>
+            <Ionicons name="chevron-down" size={16} color={PURPLE} />
+          </>
+        )}
+      </TouchableOpacity>
+      <Modal open={open} title="Switch patient" onClose={() => setOpen(false)} size="sm">
+        {dependents.map(dep => {
+          const selected = dep.patientSystemId === value;
+          return (
+            <TouchableOpacity
+              key={dep.accessId}
+              style={[styles.patientOption, selected && styles.patientBar]}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`${depName(dep)}, ${dep.patientSystemId}, ${capitalize(dep.relationship)}`}
+              onPress={() => { setOpen(false); if (!selected) onChange(dep.patientSystemId); }}
+            >
+              <View style={styles.identity}>
+                <Text style={styles.patientName}>{depName(dep)}</Text>
+                <Text style={styles.patientMeta}>{capitalize(dep.relationship)} · {dep.patientSystemId}</Text>
               </View>
-            )}
-            <Text style={[styles.chipText, { fontSize: s(12), maxWidth: s(150) }, selected && styles.chipTextActive]} numberOfLines={1}>{o.label}</Text>
-          </TouchableOpacity>
-        );
-      })}
-    </ScrollView>
+              {selected && <Ionicons name="checkmark-circle" size={22} color={PURPLE} />}
+            </TouchableOpacity>
+          );
+        })}
+      </Modal>
+    </>
   );
-}
-
-/** Keeps a picker value valid: falls back to `fallback` once the loved ones load and the value is not among them. */
-export function usePickedDependent(dependents: CaregiverDependent[], initial: string | undefined, fallback: 'all' | 'first') {
-  const [value, setValue] = useState<string>(initial ?? (fallback === 'all' ? ALL : ''));
-  useEffect(() => {
-    if (dependents.length === 0) return;
-    const valid = (value === ALL && fallback === 'all') || dependents.some(d => d.patientSystemId === value);
-    if (!valid) setValue(fallback === 'all' ? ALL : dependents[0].patientSystemId);
-  }, [dependents, value, fallback]);
-  const selected = value === ALL ? null : dependents.find(d => d.patientSystemId === value) ?? null;
-  return { value, setValue, selected };
 }
 
 // ─── Filter tabs ──────────────────────────────────────────────────────────────
@@ -302,16 +283,17 @@ export function SectionCard({ title, children }: { title?: string; children: Rea
 }
 
 const styles = StyleSheet.create({
-  recordProgressName: { color: TEXT, fontSize: 14, fontWeight: '600', marginTop: 8 },
   backBtn:  { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start' },
   backText: { color: PURPLE, fontWeight: '500' },
   title:    { fontWeight: '700', color: TEXT },
   sub:      { color: GRAY },
 
-  chip:           { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: BORDER, backgroundColor: WHITE },
-  chipActive:     { borderColor: PURPLE, backgroundColor: PURPLE_BG },
-  chipText:       { color: GRAY, fontWeight: '500' },
-  chipTextActive: { color: PURPLE, fontWeight: '700' },
+  patientBar: { flexDirection: 'row', gap: 8, minHeight: 54, paddingHorizontal: 16, paddingVertical: 9, alignItems: 'center', backgroundColor: PURPLE_BG, borderBottomWidth: 1, borderBottomColor: PURPLE_LIGHT },
+  identity: { flex: 1, gap: 2 },
+  patientName: { color: TEXT, fontSize: 15, fontWeight: '700' },
+  patientMeta: { color: '#4B5563', fontSize: 12 },
+  change: { color: '#6D28D9', fontSize: 14, fontWeight: '600' },
+  patientOption: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16, borderRadius: 10, minHeight: 54 },
 
   filterRow:        { flexDirection: 'row', backgroundColor: WHITE, borderWidth: 1, borderColor: BORDER },
   filterTab:        { flex: 1, minWidth: 0, alignItems: 'center' },

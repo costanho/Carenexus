@@ -1,7 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ariaPressed, colors, fontSize, Icon, radius, space, STATUS_TONES, useUiTheme } from '@/components/web/ui';
 import type { DependentRecordsStatus } from '@/hooks/use-dependent-records';
-import { dependentName } from './format';
 
 // Small pieces shared by the caregiver record screens: filter chips, the loved-one filter and the note shown
 // in place of data the caregiver's access does not include.
@@ -48,10 +47,8 @@ export function FilterChips<K extends string = string>({ label, options, value, 
 
 // ─── Loved-one filter (the `patient` URL param) ───────────────────────────────
 
-const ALL = '__all__';
-
 export interface DependentScope<D> {
-  /** The loved ones to show: all of them, or the one the `patient` URL param names. */
+  /** The loved ones to show: only the one the `patient` URL param names. */
   dependents: D[];
   /** The `patient` param when it names a linked loved one, else null. */
   selectedId: string | null;
@@ -65,41 +62,11 @@ export function scopeDependents<D extends { patientSystemId: string }>(
   patientParam: string | null | undefined,
 ): DependentScope<D> {
   const wanted = (patientParam ?? '').trim();
-  if (!wanted) return { dependents: [...dependents], selectedId: null, unknown: false };
+  if (!wanted) return { dependents: [], selectedId: null, unknown: true };
   const match = dependents.filter(d => d.patientSystemId === wanted);
   return match.length > 0
     ? { dependents: match, selectedId: wanted, unknown: false }
     : { dependents: [], selectedId: null, unknown: true };
-}
-
-/**
- * Chooses whose records are shown: everyone or one loved one. The choice lives in the `patient` URL param, so a
- * link from a loved one's profile opens that person only and a refresh keeps the choice. Renders nothing when
- * there is only one loved one and no filter to clear.
- */
-export function DependentFilter<D extends { patientSystemId: string; patientName?: string | null }>({
-  dependents, selectedId, onChange, label = 'Show records for',
-}: {
-  dependents: readonly D[];
-  selectedId: string | null;
-  /** Called with a PAT id, or null for everyone. */
-  onChange:   (patientSystemId: string | null) => void;
-  /** Names the group of chips for assistive technology. */
-  label?:     string;
-}) {
-  if (dependents.length < 2 && !selectedId) return null;
-  const options: ChipOption[] = [
-    { key: ALL, label: 'All loved ones' },
-    ...dependents.map(d => ({ key: d.patientSystemId, label: dependentName(d) })),
-  ];
-  return (
-    <FilterChips
-      label={label}
-      options={options}
-      value={selectedId ?? ALL}
-      onChange={key => onChange(key === ALL ? null : key)}
-    />
-  );
 }
 
 // ─── "Not shared with you" note ───────────────────────────────────────────────

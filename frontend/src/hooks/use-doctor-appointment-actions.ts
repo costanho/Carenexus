@@ -57,8 +57,8 @@ export function canReschedule(entry: ScheduleEntry, now: Date = new Date(), time
 }
 
 /** A manual reminder can be sent for an active appointment that has not started yet. */
-export function canSendReminder(entry: ScheduleEntry, now: Date = new Date()): boolean {
-  return isActiveAppointment(entry) && isAhead(entry, now);
+export function canSendReminder(entry: ScheduleEntry, now: Date = new Date(), timeZone?: string): boolean {
+  return isActiveAppointment(entry) && isAhead(entry, now, timeZone);
 }
 
 export interface ConsultationEntryPoint {
@@ -71,7 +71,7 @@ export interface ConsultationEntryPoint {
  * Start (once the appointment has started and is not cancelled or missed), a draft or one in progress =
  * Continue, a completed one = View. All three open the Consultations section with `appointmentId`.
  */
-export function consultationEntryPoint(entry: ScheduleEntry, now: Date = new Date()): ConsultationEntryPoint | null {
+export function consultationEntryPoint(entry: ScheduleEntry, now: Date = new Date(), timeZone?: string): ConsultationEntryPoint | null {
   const linked = entry.consultation && entry.consultation.status !== 'CANCELLED' ? entry.consultation : null;
   if (linked) {
     return linked.status === 'COMPLETED'
@@ -79,18 +79,7 @@ export function consultationEntryPoint(entry: ScheduleEntry, now: Date = new Dat
       : { kind: 'continue', label: 'Continue consultation' };
   }
   if (entry.status === 'CANCELLED' || entry.status === 'NO_SHOW') return null;
-  return hasStarted(entry, now) ? { kind: 'start', label: 'Start consultation' } : null;
-}
-
-/**
- * Moves an appointment to a new clinic wall-clock time (Africa/Harare, no offset) via
- * PATCH /api/appointments/{id}/reschedule. The duration is kept. The backend sets the status to
- * RESCHEDULED, re-checks availability and moves the video call session. Resolves with the updated
- * appointment; throws the axios error.
- */
-export async function rescheduleDoctorAppointment(appointmentId: number, date: string, time: string): Promise<ApiAppointment> {
-  const { data } = await api.patch<ApiAppointment>(`/api/appointments/${appointmentId}/reschedule`, { scheduledAt: `${date}T${time}:00` });
-  return data;
+  return hasStarted(entry, now, timeZone) ? { kind: 'start', label: 'Start consultation' } : null;
 }
 
 /** The doctor's Join control for a schedule entry (internal call route), or null for none. */

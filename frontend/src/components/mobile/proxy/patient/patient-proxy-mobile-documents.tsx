@@ -6,7 +6,7 @@ import { formatDateOnly } from '@/lib/ui/date-only';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import {
   BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, RED, TEXT, WHITE,
-  capitalize, CaregiverRecordProgress, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
+  capitalize, CaregiverRecordProgress, depFirstName, depName, FilterTabs, NotSharedState,
   ScreenHeader, StatRow, useDoctorNames, useScale,
 } from './patient-proxy-mobile-shared';
 import { useScopedCaregiverRecords } from './use-scoped-caregiver-records';
@@ -124,12 +124,12 @@ function SubTestRow({ name, sub }: { name: string; sub: SubTest }) {
   );
 }
 
-function LabCard({ result, person, showPerson, doctor }: { result: LabResult; person: string; showPerson: boolean; doctor: string | null }) {
+function LabCard({ result, doctor }: { result: LabResult; doctor: string | null }) {
   const { s } = useScale();
   const isReview = result.status === 'REQUIRES_REVIEW';
   const [open, setOpen] = useState(result.isCritical || isReview);
   const t = tone(result);
-  const meta = [showPerson ? person : null, result.testType ? capitalize(result.testType) : null, formatDateOnly(result.testDate, undefined, '')]
+  const meta = [result.testType ? capitalize(result.testType) : null, formatDateOnly(result.testDate, undefined, '')]
     .filter(Boolean).join(' · ');
 
   return (
@@ -185,33 +185,29 @@ function LabCard({ result, person, showPerson, doctor }: { result: LabResult; pe
   );
 }
 
-/** Documents & results: lab results for each loved one who shares them. */
-export default function PatientProxyMobileDocuments({ initialPatientId, onBack }: {
-  initialPatientId?: string;
+/** Documents & results: lab results for the selected patient. */
+export default function PatientProxyMobileDocuments({ patientSystemId, onBack }: {
+  patientSystemId: string;
   onBack: () => void;
 }) {
   const { s } = useScale();
   const [filter, setFilter] = useState<Filter>('all');
   const {
-    dependents, depsLoading, depsError, refetchDeps, who, setWho, selected, unavailable, records,
+    depsLoading, depsError, refetchDeps, selected, unavailable, records, items,
     notShared, hasFirstPageError, countsIncomplete,
   } = useScopedCaregiverRecords(
-    initialPatientId, 'canViewLabResults',
+    patientSystemId, 'canViewLabResults',
     (patient, page, size) => listDependentLabResults(patient, { status: filter === 'all' ? undefined : filter }, page, size),
     [filter], { keyOf: row => row.resultId, errorMessage: 'Could not load lab results.' },
   );
   const doctorName = useDoctorNames();
-  const visible = records.groups.flatMap(group => group.items
-    .filter(row => row.patientSystemId === group.patientSystemId)
-    .map(mapLabResult))
+  const visible = items.map(mapLabResult)
     .sort((a, b) => (b.testDate ?? '').localeCompare(a.testDate ?? '') || b.resultId - a.resultId);
-  const nameFor = (id: string) => depName(dependents.find(dependent => dependent.patientSystemId === id));
 
   function renderBody() {
     if (depsLoading) return <LoadingState label="Loading loved ones" />;
     if (depsError) return <ErrorState message={depsError} onRetry={refetchDeps} />;
-    if (unavailable) return <NotSharedState title="This loved one is unavailable" sub="Choose another loved one or select All." />;
-    if (dependents.length === 0) return <EmptyState icon="people-outline" title="No loved ones linked yet" />;
+    if (unavailable) return <NotSharedState title="This loved one is unavailable" sub="Choose another patient above." />;
     if (selected && notShared.length > 0) {
       return (
         <NotSharedState
@@ -219,9 +215,6 @@ export default function PatientProxyMobileDocuments({ initialPatientId, onBack }
           sub={`Ask ${depFirstName(selected)} to update the permissions on your caregiver access.`}
         />
       );
-    }
-    if (notShared.length === records.groups.length) {
-      return <NotSharedState title="Lab results are not shared with you" sub="Ask your loved ones to update the permissions on your caregiver access." />;
     }
     const busy = records.loading && visible.length === 0;
     const total = records.loading ? '…' : hasFirstPageError ? '—' : String(records.total);
@@ -237,10 +230,6 @@ export default function PatientProxyMobileDocuments({ initialPatientId, onBack }
         ]} />
         <FilterTabs label="Lab result filter" options={FILTERS} value={filter} onChange={setFilter} />
 
-        {!selected && notShared.length > 0 && (
-          <NotSharedBanner text={`Lab results for ${joinNames(notShared.map(group => depName(group.dependent)))} are not shared with you.`} />
-        )}
-
         {busy && <LoadingState label="Loading lab results" />}
         {!busy && visible.length === 0 && !hasFirstPageError && (
           <EmptyState icon="flask-outline" title={filter === 'REQUIRES_REVIEW' ? 'No results waiting for review' : filter === 'COMPLETED' ? 'No reviewed results' : 'No lab results yet'} />
@@ -249,12 +238,10 @@ export default function PatientProxyMobileDocuments({ initialPatientId, onBack }
           <LabCard
             key={`${r.patientSystemId}-${r.resultId}`}
             result={r}
-            person={nameFor(r.patientSystemId)}
-            showPerson={!selected}
             doctor={r.doctorName ?? doctorName(r.doctorSystemId)}
           />
         ))}
-        <CaregiverRecordProgress records={records} showNames={!selected && dependents.length > 1} />
+        <CaregiverRecordProgress records={records} />
       </>
     );
   }
@@ -263,10 +250,9 @@ export default function PatientProxyMobileDocuments({ initialPatientId, onBack }
     <ScrollView style={styles.scroll} contentContainerStyle={{ padding: s(14), paddingBottom: s(24) }} showsVerticalScrollIndicator={false}>
       <ScreenHeader
         title="Documents & Results"
-        sub={selected ? `Lab results for ${depName(selected)}` : 'Lab results for your loved ones'}
+        sub={selected ? `Lab results for ${depName(selected)}` : undefined}
         onBack={onBack}
       />
-      <DependentPicker dependents={dependents} value={who} onChange={setWho} />
       {renderBody()}
     </ScrollView>
   );

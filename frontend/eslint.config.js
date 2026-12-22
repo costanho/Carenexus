@@ -33,9 +33,7 @@ const BASELINE = {
     'src/components/mobile/messages/mobile-messages-screen.tsx',
     'src/components/mobile/messages/mobile-thread-view.tsx',
     'src/components/mobile/proxy/patient-proxy-dashboard-mobile.tsx',
-    'src/components/mobile/proxy/patient/patient-proxy-mobile-health-summary.tsx',
     'src/components/mobile/proxy/patient/patient-proxy-mobile-profile.tsx',
-    'src/components/mobile/proxy/patient/patient-proxy-mobile-shared.tsx',
     'src/components/web/admin/admin-audit-log.tsx',
     'src/components/web/admin/admin-billing.tsx',
     'src/components/web/admin/admin-corrections.tsx',
@@ -52,7 +50,6 @@ const BASELINE = {
     'src/components/web/careteam/care-team-panel.tsx',
     'src/components/web/direct/doctor/consultation/consultation-editor.tsx',
     'src/components/web/direct/doctor/doctor-booking-dialog.tsx',
-    'src/components/web/direct/doctor/doctor-reschedule-panel.tsx',
     'src/components/web/direct/doctor/doctor-web-ai-alerts.tsx',
     'src/components/web/direct/doctor/doctor-web-availability.tsx',
     'src/components/web/direct/doctor/doctor-web-billing.tsx',
@@ -96,9 +93,7 @@ const BASELINE = {
   // rewriting them changes render behaviour and needs a per-screen check.
   'react-hooks/refs': [
     'src/app/auth/login/web/login-web.tsx',
-    'src/components/mobile/proxy/patient/patient-proxy-mobile-shared.tsx',
     'src/components/web/ai/detection-detail.tsx',
-    'src/components/web/appointments/slot-picker.tsx',
     'src/components/web/billing-actions/claim-form.tsx',
     'src/components/web/billing-actions/claim-tracker.tsx',
     'src/components/web/billing-actions/pay-dialog.tsx',
@@ -115,9 +110,7 @@ const BASELINE = {
     'src/components/web/documents/upload-document-button.tsx',
     'src/components/web/layout/nav-drawer.tsx',
     'src/components/web/messages/thread-view.tsx',
-    'src/components/web/proxy/patient/booking/dependent-chooser.tsx',
     'src/components/web/proxy/patient/booking/use-scheduling-refusal.ts',
-    'src/components/web/proxy/patient/patient-proxy-care-plans.tsx',
     'src/components/web/proxy/patient/patient-proxy-topnavbar.tsx',
     'src/components/web/records/records-screen.tsx',
     'src/hooks/use-action.ts',
@@ -201,7 +194,6 @@ const BASELINE = {
   // inline disable comment on the line instead.
   'react-hooks/exhaustive-deps': [
     'src/app/_layout.tsx',
-    'src/components/mobile/proxy/patient/patient-proxy-mobile-appointments.tsx',
     'src/components/shared/phone-input.tsx',
     'src/components/web/call/call-admission-panel.tsx',
     'src/components/web/call/call-screen.web.tsx',
@@ -210,13 +202,12 @@ const BASELINE = {
     'src/hooks/use-doctor-prescriptions.ts',
   ],
 
-  // React Compiler preset. Date.now() read during render for 'upcoming / past' comparisons in four
+  // React Compiler preset. Date.now() read during render for 'upcoming / past' comparisons in three
   // screens; moving the clock into state or a ticking hook is a behaviour change per screen.
   'react-hooks/purity': [
     'src/app/auth/login/web/login-web.tsx',
     'src/components/mobile/direct/doctor/doctor-main-dashboard-area.tsx',
     'src/components/mobile/direct/patient/patient-mobile-appointment-status.tsx',
-    'src/components/mobile/proxy/patient/patient-proxy-mobile-appointments.tsx',
   ],
 
   // Three native doctor screens use `condition && action()` as a statement.

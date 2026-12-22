@@ -1,91 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { api } from '@/lib/auth/auth.interceptor';
+import { usePatientProfile } from './use-patient-access';
 import {
-  caregiverErrorMessage,
   parseList,
   useCaregiverActivity,
-  useCaregiverDependents,
   type CaregiverConsultation,
   type CaregiverDependent,
 } from '@/hooks/use-caregiver-dependents';
 import { ageFromDateOnly, formatDateOnly } from '@/lib/ui/date-only';
-import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
+import { ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import { isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
 import {
   BG, BORDER, GRAY, GRAY2, GREEN, ORANGE, PURPLE, PURPLE_BG, PURPLE_LIGHT, RED, TEXT, WHITE,
-  avatarColor, canView, capitalize, depFirstName, depName, DependentPicker, guardianPendingText, initials,
-  NotSharedBanner, ScreenHeader, SectionCard, useDoctorNames, usePickedDependent, useScale,
+  avatarColor, canView, capitalize, depFirstName, depName, guardianPendingText, initials,
+  NotSharedBanner, NotSharedState, ScreenHeader, SectionCard, useDoctorNames, useScale,
 } from './patient-proxy-mobile-shared';
-
-interface EmergencyContact {
-  contactId:    number;
-  name:         string;
-  relationship: string | null;
-  phone:        string | null;
-  isPrimary:    boolean | null;
-}
-
-interface HealthProfile {
-  dateOfBirth:       string | null;
-  gender:            string | null;
-  bloodType:         string | null;
-  healthStatus:      string | null;
-  allergies:         string[];
-  conditions:        string[];
-  emergencyContacts: EmergencyContact[];
-}
-
-function str(v: unknown): string | null {
-  return typeof v === 'string' && v.trim() ? v.trim() : null;
-}
-
-function toContacts(raw: unknown): EmergencyContact[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(c => c && typeof c === 'object')
-    .map((c: any, i) => ({
-      contactId:    typeof c.contactId === 'number' ? c.contactId : i,
-      name:         str(c.name) ?? 'Contact',
-      relationship: str(c.relationship),
-      phone:        str(c.phone),
-      isPrimary:    c.isPrimary === true,
-    }));
-}
-
-/** The loved one's profile (GET /api/profile/user/{id}). Health fields come back null when records are not shared. */
-function useHealthProfile(patientSystemId: string) {
-  const [profile, setProfile] = useState<HealthProfile | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error,   setError]   = useState<string | null>(null);
-  const [tick,    setTick]    = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    api.get<any>(`/api/profile/user/${patientSystemId}`)
-      .then(({ data }) => {
-        if (cancelled) return;
-        setProfile({
-          dateOfBirth:       str(data?.dateOfBirth),
-          gender:            str(data?.gender),
-          bloodType:         str(data?.bloodType),
-          healthStatus:      str(data?.healthStatus),
-          allergies:         parseList(data?.allergies),
-          conditions:        parseList(data?.chronicConditions),
-          emergencyContacts: toContacts(data?.emergencyContacts),
-        });
-        setError(null);
-      })
-      .catch(err => { if (!cancelled) setError(caregiverErrorMessage(err, 'Could not load the health profile.')); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [patientSystemId, tick]);
-
-  const refetch = useCallback(() => setTick(t => t + 1), []);
-  return { profile, loading, error, refetch };
-}
 
 function healthColors(s: string | null) {
   if (s === 'STABLE')   return { color: GREEN,  bg: '#D1FAE5' };
@@ -113,7 +43,7 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
 }) {
   const { s } = useScale();
   const doctorName = useDoctorNames();
-  const { profile, loading, error, refetch } = useHealthProfile(dep.patientSystemId);
+  const { data: profile, loading, error, refetch, unavailable } = usePatientProfile(dep.patientSystemId);
 
   const name          = depName(dep);
   const first         = depFirstName(dep);
@@ -122,8 +52,8 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
 
   const dob    = profile?.dateOfBirth ?? dep.patientDateOfBirth;
   const gender = profile?.gender ?? dep.patientGender;
-  const status = recordsShared ? profile?.healthStatus ?? dep.patientHealthStatus : null;
-  const blood  = recordsShared ? profile?.bloodType ?? dep.patientBloodType : null;
+  const status = recordsShared ? profile?.healthStatus ?? null : null;
+  const blood  = recordsShared ? profile?.bloodType ?? null : null;
   const age    = ageFromDateOnly(dob);
   const hc     = healthColors(status);
   const statusLabel = !recordsShared ? 'Not shared' : status ? capitalize(status) : 'Not recorded';
@@ -136,6 +66,13 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
       .slice(0, CONSULTATIONS_LIMIT),
     [consultations, dep.patientSystemId],
   );
+
+  if (unavailable) return <NotSharedState title="This health summary is no longer available" sub="Choose another patient above." />;
+  if (loading) return <LoadingState label="Loading health summary" />;
+  if (error || !profile) return <ErrorState message={error ?? 'Could not load the health summary.'} onRetry={refetch} />;
+  const conditions = parseList(profile.chronicConditions);
+  const allergies = parseList(profile.allergies);
+  const contacts = (profile.emergencyContacts ?? []).filter(c => c.patientSystemId === dep.patientSystemId);
 
   return (
     <>
@@ -184,13 +121,9 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
       <SectionCard title="Chronic conditions">
         {!recordsShared ? (
           <NoneText text={`${first}'s health details are not shared with you.`} />
-        ) : loading && !profile ? (
-          <LoadingState compact label="Loading health profile" />
-        ) : error && !profile ? (
-          <ErrorState compact message={error} onRetry={refetch} />
-        ) : profile && profile.conditions.length > 0 ? (
+        ) : conditions.length > 0 ? (
           <View style={[styles.wrap, { gap: s(6) }]}>
-            {profile.conditions.map(c => (
+            {conditions.map(c => (
               <View key={c} style={{ backgroundColor: PURPLE_BG, borderRadius: s(12), paddingHorizontal: s(10), paddingVertical: s(4), maxWidth: '100%' }}>
                 <Text style={{ fontSize: s(12), color: PURPLE, fontWeight: '600' }}>{c}</Text>
               </View>
@@ -204,13 +137,9 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
       <SectionCard title="Allergies">
         {!recordsShared ? (
           <NoneText text={`${first}'s health details are not shared with you.`} />
-        ) : loading && !profile ? (
-          <LoadingState compact label="Loading allergies" />
-        ) : error && !profile ? (
-          <ErrorState compact message={error} onRetry={refetch} />
-        ) : profile && profile.allergies.length > 0 ? (
+        ) : allergies.length > 0 ? (
           <View style={{ gap: s(6) }}>
-            {profile.allergies.map(a => (
+            {allergies.map(a => (
               <View key={a} style={[styles.row, styles.allergy, { gap: s(8), borderRadius: s(8), padding: s(10) }]}>
                 <Ionicons name="warning-outline" size={s(14)} color={RED} importantForAccessibility="no" />
                 <Text style={{ fontSize: s(13), color: TEXT, flex: 1 }}>{a}</Text>
@@ -224,13 +153,9 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
 
       {/* Emergency contacts are part of the basic profile, so they show for every active grant */}
       <SectionCard title="Emergency contacts">
-        {loading && !profile ? (
-          <LoadingState compact label="Loading emergency contacts" />
-        ) : error && !profile ? (
-          <ErrorState compact message={error} onRetry={refetch} />
-        ) : profile && profile.emergencyContacts.length > 0 ? (
+        {contacts.length > 0 ? (
           <View style={{ gap: s(8) }}>
-            {profile.emergencyContacts.map(ec => (
+            {contacts.map(ec => (
               <View key={ec.contactId} style={[styles.row, styles.contact, { gap: s(10), borderRadius: s(10), padding: s(12) }]}>
                 <Ionicons name="call-outline" size={s(16)} color={PURPLE} importantForAccessibility="no" />
                 <View style={{ flex: 1, minWidth: 0 }}>
@@ -291,37 +216,25 @@ function HealthDetails({ dep, consultations, activityLoading, activityError, onR
 }
 
 /** Health summary: one loved one at a time (profile, conditions, allergies, emergency contacts, consultations). */
-export default function PatientProxyMobileHealthSummary({ initialPatientId, onBack }: {
-  initialPatientId?: string;
+export default function PatientProxyMobileHealthSummary({ dependent, onBack }: {
+  dependent: CaregiverDependent;
   onBack: () => void;
 }) {
   const { s } = useScale();
-  const { dependents, loading, error, refetch } = useCaregiverDependents();
-  const activity = useCaregiverActivity();
-  const { value, setValue, selected } = usePickedDependent(dependents, initialPatientId, 'first');
+  const activity = useCaregiverActivity({
+    patientSystemId: dependent.patientSystemId, enabled: canView(dependent, 'canViewConsultations'),
+  });
 
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={{ padding: s(14), paddingBottom: s(24) }} showsVerticalScrollIndicator={false}>
-      <ScreenHeader title="Health Summary" sub="A health overview for each loved one" onBack={onBack} />
-      <DependentPicker dependents={dependents} value={value} onChange={setValue} includeAll={false} />
-      {loading && dependents.length === 0 ? (
-        <LoadingState label="Loading loved ones" />
-      ) : error && dependents.length === 0 ? (
-        <ErrorState message={error} onRetry={refetch} />
-      ) : dependents.length === 0 ? (
-        <EmptyState icon="heart-outline" title="No loved ones linked yet" />
-      ) : selected ? (
-        <HealthDetails
-          key={selected.patientSystemId}
-          dep={selected}
-          consultations={activity.consultations}
-          activityLoading={activity.loading}
-          activityError={activity.error}
-          onRetryActivity={activity.refetch}
-        />
-      ) : (
-        <LoadingState label="Loading health summary" />
-      )}
+      <ScreenHeader title="Health Summary" sub={depName(dependent)} onBack={onBack} />
+      <HealthDetails
+        dep={dependent}
+        consultations={activity.error ? [] : activity.consultations}
+        activityLoading={activity.loading}
+        activityError={activity.error}
+        onRetryActivity={activity.refetch}
+      />
     </ScrollView>
   );
 }

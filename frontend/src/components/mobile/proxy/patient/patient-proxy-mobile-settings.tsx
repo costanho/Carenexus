@@ -6,7 +6,7 @@ import { useCaregiverDependents, type CaregiverDependent } from '@/hooks/use-car
 import { formatDateOnly } from '@/lib/ui/date-only';
 import { ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import {
-  avatarColor, BG, BORDER, capitalize, depName, GRAY, GRAY2, GREEN, initials, ORANGE, PURPLE, PURPLE_BG, RED,
+  avatarColor, BG, BORDER, capitalize, depName, GRAY, initials, PURPLE, PURPLE_BG,
   ScreenHeader, SectionCard, TEXT, useScale, WHITE,
 } from './patient-proxy-mobile-shared';
 
@@ -16,12 +16,6 @@ function accessLabel(level: string) {
   if (level === 'EDIT_ONLY')   return 'Edit Only';
   if (level === 'CUSTOM')      return 'Custom';
   return capitalize(level);
-}
-function healthDotColor(s: string | null) {
-  if (s === 'STABLE')   return GREEN;
-  if (s === 'MONITOR')  return ORANGE;
-  if (s === 'CRITICAL') return RED;
-  return GRAY2;
 }
 
 function InfoRow({ label, value }: { label: string; value: string }) {
@@ -45,7 +39,6 @@ function LovedOneRow({ dep, onManage }: { dep: CaregiverDependent; onManage?: (d
         <View style={{ width: s(42), height: s(42), borderRadius: s(21), backgroundColor: avatarColor(name), alignItems: 'center', justifyContent: 'center' }}>
           <Text style={{ color: WHITE, fontSize: s(14), fontWeight: '700' }}>{initials(name)}</Text>
         </View>
-        <View style={[styles.dot, { width: s(11), height: s(11), borderRadius: s(6), backgroundColor: healthDotColor(dep.patientHealthStatus) }]} />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: s(2) }} accessible accessibilityLabel={`${name}, ${capitalize(dep.relationship)}, ${accessLabel(dep.accessLevel)}, ${expiry}`}>
         <Text style={{ fontSize: s(13), fontWeight: '700', color: TEXT }} numberOfLines={1}>{name}</Text>
@@ -167,7 +160,6 @@ const styles = StyleSheet.create({
   row:       { flexDirection: 'row', alignItems: 'center' },
   infoRow:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   sep:       { height: StyleSheet.hairlineWidth, backgroundColor: BORDER },
-  dot:       { position: 'absolute', bottom: 0, right: 0, borderWidth: 2, borderColor: WHITE },
   manageBtn: { borderWidth: 1, borderColor: BORDER, backgroundColor: WHITE },
   addBtn:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: PURPLE },
 });

@@ -1,19 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   useCaregiverActivity,
-  useCaregiverDependents,
+  type CaregiverDependent,
   type CaregiverAppointment,
 } from '@/hooks/use-caregiver-dependents';
-import { isAfterClinicNow } from '@/hooks/use-appointments';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { clinicNowLocal, formatClinicDate, formatClinicTime } from '@/lib/time/clinic';
+import { ClinicalListProgress } from '../../shared/clinical-list-progress';
 import { hasCaregiverPermission, isGuardianVerificationOutstanding } from '@/lib/caregiver/permissions';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import { ProxyWebAction } from './proxy-web-action';
 import {
-  ALL, BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, PURPLE_LIGHT, RED, TEXT, WHITE,
-  canView, depFirstName, depName, DependentPicker, FilterTabs, guardianPendingText, joinNames, NotSharedBanner, NotSharedState,
-  ScreenHeader, StatRow, useDoctorNames, usePickedDependent, useScale, type IoniconsName,
+  BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, PURPLE_LIGHT, RED, TEXT, WHITE,
+  depFirstName, depName, FilterTabs, guardianPendingText, NotSharedState,
+  ScreenHeader, StatRow, useDoctorNames, useScale, type IoniconsName,
 } from './patient-proxy-mobile-shared';
 
 type Filter = 'upcoming' | 'past' | 'cancelled' | 'all';
@@ -27,21 +29,17 @@ const FILTERS: { key: Filter; label: string }[] = [
 
 const ACTIVE_STATUSES = new Set(['SCHEDULED', 'RESCHEDULED']);
 
-function apptTime(a: CaregiverAppointment) {
-  return new Date(a.scheduledAt).getTime() || 0;
+function isUpcoming(a: CaregiverAppointment, now: string) {
+  return ACTIVE_STATUSES.has(a.status) && a.scheduledAt > now;
 }
-/** Booked or moved, and still ahead in clinic time (scheduledAt is a clinic wall-clock value). `now` only re-evaluates per load. */
-function isUpcoming(a: CaregiverAppointment, _now: number) {
-  return ACTIVE_STATUSES.has(a.status) && isAfterClinicNow(a.scheduledAt);
-}
-function inFilter(a: CaregiverAppointment, f: Filter, now: number) {
+function inFilter(a: CaregiverAppointment, f: Filter, now: string) {
   if (f === 'all')       return true;
   if (f === 'cancelled') return a.status === 'CANCELLED';
   if (f === 'upcoming')  return isUpcoming(a, now);
   return a.status !== 'CANCELLED' && !isUpcoming(a, now);
 }
 
-function statusInfo(a: CaregiverAppointment, now: number): { label: string; bg: string; text: string } {
+function statusInfo(a: CaregiverAppointment, now: string): { label: string; bg: string; text: string } {
   switch (a.status) {
     case 'CANCELLED': return { label: 'Cancelled', bg: '#FEE2E2', text: RED };
     case 'COMPLETED': return { label: 'Completed', bg: '#D1FAE5', text: GREEN };
@@ -58,15 +56,6 @@ function statusInfo(a: CaregiverAppointment, now: number): { label: string; bg: 
   }
 }
 
-// scheduledAt is a timestamp (not a date-only value), shown in the device's time zone like the rest of the app
-function formatDay(iso: string) {
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-ZW', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-}
-function formatTime(iso: string) {
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString('en-ZW', { hour: '2-digit', minute: '2-digit' });
-}
 function typeInfo(type: string | null): { label: string; icon: IoniconsName } {
   if (type === 'VIDEO') return { label: 'Video call', icon: 'videocam-outline' };
   if (type === 'PHONE') return { label: 'Phone call', icon: 'call-outline' };
@@ -83,22 +72,22 @@ function Detail({ icon, text, color = GRAY }: { icon: IoniconsName; text: string
   );
 }
 
-function AppointmentCard({ appt, person, showPerson, doctor, now }: {
-  appt: CaregiverAppointment; person: string; showPerson: boolean; doctor: string | null; now: number;
+function AppointmentCard({ appt, doctor, now, timeZone }: {
+  appt: CaregiverAppointment; timeZone: string; doctor: string | null; now: string;
 }) {
   const { s } = useScale();
   const st       = statusInfo(appt, now);
   const type     = typeInfo(appt.type);
   const upcoming = isUpcoming(appt, now);
-  const day      = formatDay(appt.scheduledAt);
-  const time     = formatTime(appt.scheduledAt);
+  const day      = formatClinicDate(appt.scheduledAt, '—', timeZone);
+  const time     = formatClinicTime(appt.scheduledAt, '', timeZone);
   const duration = appt.durationMinutes ? `${appt.durationMinutes} min` : '';
   // Only the doctor can confirm the time, so for the caregiver this is a plain status, never a control
   const timePending = upcoming && appt.type === 'VIDEO' && appt.callStatus === 'NEEDS_TIME_CONFIRMATION';
   const title = appt.reasonForVisit?.trim() || 'Appointment';
 
   const a11y = [
-    title, showPerson ? person : null, st.label, day, time, duration, type.label,
+    title, st.label, day, time, duration, type.label,
     doctor ? `with ${doctor}` : null, timePending ? 'Time to be confirmed' : null,
   ].filter(Boolean).join(', ');
 
@@ -111,7 +100,6 @@ function AppointmentCard({ appt, person, showPerson, doctor, now }: {
       <View style={[styles.cardHead, { gap: s(10) }]}>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.cardTitle, { fontSize: s(14) }]} numberOfLines={2}>{title}</Text>
-          {showPerson && <Text style={[styles.person, { fontSize: s(12), marginTop: s(2) }]} numberOfLines={1}>{person}</Text>}
         </View>
         <View style={[styles.badge, { backgroundColor: st.bg, borderRadius: s(12), paddingHorizontal: s(8), paddingVertical: s(3) }]}>
           <Text style={{ fontSize: s(11), fontWeight: '600', color: st.text }} numberOfLines={1}>{st.label}</Text>
@@ -141,116 +129,76 @@ function AppointmentCard({ appt, person, showPerson, doctor, now }: {
   );
 }
 
-/**
- * Schedule tab: the loved ones' appointments (GET /api/caregiver/dependents/activity). The backend only returns
- * appointments for grants with the appointments permission; loved ones without it are named as "not shared".
- */
-export default function PatientProxyMobileAppointments({ initialPatientId, onBack }: {
-  initialPatientId?: string;
+export default function PatientProxyMobileAppointments({ dependent, onBack }: {
+  dependent: CaregiverDependent;
   onBack?: () => void;
 }) {
   const { s } = useScale();
-  const { dependents, loading: depsLoading, error: depsError, refetch: refetchDeps } = useCaregiverDependents();
-  const { appointments, loading, error, refetch } = useCaregiverActivity();
+  const { rules: { timeZone } } = useBookingRules();
+  const canRead = hasCaregiverPermission(dependent, 'APPOINTMENTS');
+  const { appointments, loading, error, refetch, hasMore, loadingMore, loadMore } = useCaregiverActivity({
+    patientSystemId: dependent.patientSystemId, enabled: canRead,
+  });
+  // The booking handoff opens the web app. Refresh this patient's visits on return.
+  useEffect(() => {
+    if (!canRead) return;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refetch();
+    });
+    return () => subscription.remove();
+  }, [canRead, refetch]);
   const doctorName = useDoctorNames();
-  const { value: who, setValue: setWho, selected } = usePickedDependent(dependents, initialPatientId, 'all');
   const [filter, setFilter] = useState<Filter>('upcoming');
-
-  const now = useMemo(() => Date.now(), [appointments]);
-  const nameFor = (a: CaregiverAppointment) =>
-    dependents.find(d => d.patientSystemId === a.patientSystemId)?.patientName?.trim() || a.patientName?.trim() || 'Your loved one';
-
+  const now = clinicNowLocal(new Date(), timeZone);
   const scoped = useMemo(
-    () => (who === ALL ? appointments : appointments.filter(a => a.patientSystemId === who)),
-    [appointments, who],
+    () => appointments.filter(a => a.patientSystemId === dependent.patientSystemId),
+    [appointments, dependent.patientSystemId],
   );
-  const visible = useMemo(() => {
-    const list = scoped.filter(a => inFilter(a, filter, now));
-    // Upcoming: soonest first. Everything else: most recent first.
-    return list.sort((a, b) => (filter === 'upcoming' ? apptTime(a) - apptTime(b) : apptTime(b) - apptTime(a)));
-  }, [scoped, filter, now]);
-
-  const upcomingCount  = scoped.filter(a => isUpcoming(a, now)).length;
-  const completedCount = scoped.filter(a => a.status === 'COMPLETED').length;
-
-  const notShared = dependents.filter(d => !canView(d, 'canViewAppointments'));
-  const noneShared = dependents.length > 0 && notShared.length === dependents.length;
+  const visible = scoped.filter(a => inFilter(a, filter, now))
+    .sort((a, b) => filter === 'upcoming' ? a.scheduledAt.localeCompare(b.scheduledAt) : b.scheduledAt.localeCompare(a.scheduledAt));
 
   function renderBody() {
-    if (depsLoading && dependents.length === 0) return <LoadingState label="Loading loved ones" />;
-    if (depsError && dependents.length === 0)   return <ErrorState message={depsError} onRetry={refetchDeps} />;
-    if (dependents.length === 0) {
-      return <EmptyState icon="people-outline" title="No loved ones linked yet" sub="Add a loved one from the dashboard to see their appointments here." />;
+    if (isGuardianVerificationOutstanding(dependent)) {
+      return <NotSharedState title="Waiting for guardian verification" sub={guardianPendingText(depFirstName(dependent))} />;
     }
-    if (selected && isGuardianVerificationOutstanding(selected)) {
-      return <NotSharedState title="Waiting for guardian verification" sub={guardianPendingText(depFirstName(selected))} />;
+    if (!canRead) {
+      return <NotSharedState title={`${depFirstName(dependent)}'s appointments are not shared with you`} />;
     }
-    if (selected && !canView(selected, 'canViewAppointments')) {
-      return (
-        <NotSharedState
-          title={`${depFirstName(selected)}'s appointments are not shared with you`}
-          sub={`Ask ${depFirstName(selected)} to update the permissions on your caregiver access.`}
-        />
-      );
-    }
-    if (!selected && noneShared) {
-      return <NotSharedState title="Appointments are not shared with you" sub="Ask your loved ones to update the permissions on your caregiver access." />;
-    }
+    if (loading) return <LoadingState label="Loading appointments" />;
+    if (error) return <ErrorState message={error} onRetry={refetch} />;
     return (
       <>
         <StatRow items={[
-          { label: 'Upcoming',  value: loading && scoped.length === 0 ? '…' : String(upcomingCount),  bg: PURPLE_LIGHT, color: PURPLE },
-          { label: 'Completed', value: loading && scoped.length === 0 ? '…' : String(completedCount), bg: '#D1FAE5',    color: GREEN },
-          { label: 'Total',     value: loading && scoped.length === 0 ? '…' : String(scoped.length),  bg: PURPLE_BG,    color: PURPLE },
+          { label: 'Upcoming',  value: String(scoped.filter(a => isUpcoming(a, now)).length), bg: PURPLE_LIGHT, color: PURPLE },
+          { label: 'Completed', value: String(scoped.filter(a => a.status === 'COMPLETED').length), bg: '#D1FAE5', color: GREEN },
+          { label: hasMore ? 'Loaded' : 'Total', value: String(scoped.length), bg: PURPLE_BG, color: PURPLE },
         ]} />
         <FilterTabs label="Appointment filter" options={FILTERS} value={filter} onChange={setFilter} />
-
-        {!selected && notShared.length > 0 && (
-          <NotSharedBanner text={`Appointments for ${joinNames(notShared.map(depName))} are not shared with you.`} />
-        )}
-
-        {loading && appointments.length === 0 ? (
-          <LoadingState label="Loading appointments" />
-        ) : error && appointments.length === 0 ? (
-          <ErrorState message={error} onRetry={refetch} />
-        ) : (
-          <>
-            {error ? <ErrorState compact message={error} onRetry={refetch} /> : null}
-            {visible.length === 0 ? (
-              <EmptyState
-                icon="calendar-outline"
-                title={filter === 'upcoming' ? 'No upcoming appointments' : filter === 'cancelled' ? 'No cancelled appointments' : filter === 'past' ? 'No past appointments' : 'No appointments yet'}
-              />
-            ) : (
-              visible.map(a => (
-                <AppointmentCard
-                  key={a.appointmentId}
-                  appt={a}
-                  person={nameFor(a)}
-                  showPerson={!selected}
-                  doctor={doctorName(a.doctorSystemId)}
-                  now={now}
-                />
-              ))
-            )}
-          </>
-        )}
+        {visible.length === 0 ? (
+          <EmptyState
+            icon="calendar-outline"
+            title={hasMore ? 'No matching appointments loaded' : filter === 'upcoming' ? 'No upcoming appointments' : filter === 'cancelled' ? 'No cancelled appointments' : filter === 'past' ? 'No past appointments' : 'No appointments yet'}
+          />
+        ) : visible.map(a => (
+          <AppointmentCard
+            key={a.appointmentId}
+            appt={a}
+            doctor={a.doctorName ?? doctorName(a.doctorSystemId)}
+            now={now}
+            timeZone={timeZone}
+          />
+        ))}
+        <ClinicalListProgress hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} />
       </>
     );
   }
 
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={{ padding: s(14), paddingBottom: s(24) }} showsVerticalScrollIndicator={false}>
-      <ScreenHeader
-        title="Schedule"
-        sub={selected ? `Appointments for ${depName(selected)}` : 'Appointments for your loved ones'}
-        onBack={onBack}
-        backLabel="Back to profile"
-      />
-      {!depsError && dependents.some(dependent => hasCaregiverPermission(dependent, 'MANAGE_APPOINTMENTS')) && (
-        <ProxyWebAction destination="booking" label="Book for a loved one on the web" />
+      <ScreenHeader title="Schedule" sub={`Appointments for ${depName(dependent)}`} onBack={onBack} backLabel="Back to profile" />
+      {hasCaregiverPermission(dependent, 'MANAGE_APPOINTMENTS') && (
+        <ProxyWebAction destination="booking" patientSystemId={dependent.patientSystemId} label={`Book for ${depFirstName(dependent)} on the web`} />
       )}
-      <DependentPicker dependents={dependents} value={who} onChange={setWho} />
       {renderBody()}
     </ScrollView>
   );
@@ -263,7 +211,6 @@ const styles = StyleSheet.create({
   cardUpcoming: { borderLeftWidth: 3, borderLeftColor: PURPLE },
   cardHead:     { flexDirection: 'row', alignItems: 'flex-start' },
   cardTitle:    { fontWeight: '700', color: TEXT },
-  person:       { color: PURPLE, fontWeight: '500' },
   badge:        { flexShrink: 0 },
 
   details:    { flexDirection: 'row', flexWrap: 'wrap' },

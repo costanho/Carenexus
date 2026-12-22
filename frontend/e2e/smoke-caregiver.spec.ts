@@ -95,10 +95,11 @@ test.describe('smoke caregiver access', () => {
     await expect(page.getByRole('button', { name: `Remove access, ${carer.name}` })).toBeVisible();
     monitor.expectClean('grant');
 
-    // The new caregiver signs in and sees Thomas among their loved ones.
+    // The only patient is selected and appears in the overview.
     const cg = await signedInPage(browser, carer);
     pages.push(cg);
-    await expect(cg.page.getByRole('button', { name: /Thomas Dube/ }).first()).toBeVisible();
+    await expect(cg.page.getByRole('combobox', { name: 'Viewing patient' })).toHaveValue(THOMAS.systemId);
+    await expect(cg.page.getByRole('button', { name: /^Thomas Dube, .*open profile$/ })).toBeVisible();
     await expect(cg.page.getByText(/^View only$/i).first()).toBeVisible();
     await apiIdle(cg.page);
     await expectNoArtifacts(cg.page, 'new caregiver dashboard');
@@ -117,6 +118,7 @@ test.describe('smoke caregiver access', () => {
     // The caregiver no longer sees Thomas after a reload.
     await cg.page.reload();
     await expect(cg.page.getByText('No linked patients yet.').first()).toBeVisible();
+    await expect(cg.page.getByRole('combobox', { name: 'Viewing patient' })).toHaveCount(0);
     await expect(cg.page.getByRole('button', { name: /Thomas Dube/ })).toHaveCount(0);
     cg.monitor.expectClean('new caregiver after revoke');
   });
@@ -190,6 +192,27 @@ test.describe('smoke caregiver access', () => {
     const { page, monitor } = sarah;
     const deps = await api.sarah.ok(api.sarah.get<any[]>('/api/caregiver/dependents'), 'dependents');
     expect(deps.length, 'Sarah cares for more than one person (dev seed)').toBeGreaterThan(1);
+    const elias = deps.find(d => d.patientEmail === 'elias.dube@carenexus.com');
+    expect(elias, 'Sarah has access to Elias').toBeTruthy();
+    const switcher = page.getByRole('combobox', { name: 'Viewing patient', exact: true });
+    const histories = [
+      ['Nyasha Moyo', 'Cancer care follow-up'],
+      ['Mavis Ncube', 'Vision loss with cataracts'],
+      ['Tendai Dube', 'Stomach upset'],
+    ];
+    for (const [name, complaint] of histories) {
+      const patient = deps.find(d => d.patientName === name);
+      expect(patient, `Sarah has access to ${name}`).toBeTruthy();
+      await switcher.selectOption({ label: `${name} · ${patient.patientSystemId}` });
+      await expect(switcher).toHaveValue(patient.patientSystemId);
+      await expect(page.getByText(complaint, { exact: true })).toBeVisible();
+      for (const [, other] of histories) {
+        if (other !== complaint) await expect(page.getByText(other)).toHaveCount(0);
+      }
+    }
+    await switcher.selectOption({ label: `Elias Dube · ${elias.patientSystemId}` });
+    await expect(switcher).toHaveValue(elias.patientSystemId);
+    await expect(page.getByRole('button', { name: /, open profile$/ })).toHaveCount(1);
 
     await page.getByRole('button', { name: /^Elias Dube, .*open profile$/ }).click();
     await expect(page.getByRole('heading', { name: 'Patient Profile', exact: true })).toBeVisible();
@@ -198,18 +221,22 @@ test.describe('smoke caregiver access', () => {
     await apiIdle(page);
     await expectNoArtifacts(page, 'Elias profile');
 
-    // Thomas is behind "+N more" in the sidebar.
-    await page.getByRole('button', { name: /\+\d+ more$/ }).first().click();
-    await page.getByRole('button', { name: /^(TD )?Thomas Dube\b/ }).first().click();
+    // Switching within a profile keeps the section and replaces the previous patient's details.
+    await switcher.selectOption({ label: `${THOMAS.name} · ${THOMAS.systemId}` });
+    await expect(switcher).toHaveValue(THOMAS.systemId);
+    await expect(page.getByRole('heading', { name: 'Patient Profile', exact: true })).toBeVisible();
     await expect(page.getByText('What you can see and do for Thomas Dube', { exact: true })).toBeVisible();
     await expect(page.getByText('thomas.dube@carenexus.com').first()).toBeVisible();
     await expect(page.getByText('elias.dube@carenexus.com')).toHaveCount(0);
     await apiIdle(page);
     await expectNoArtifacts(page, 'Thomas profile');
 
-    // Back to the dashboard from the profile.
+    // Returning to the dashboard keeps Thomas selected, with only his profile in the overview.
     await page.getByRole('button', { name: 'Back to Dashboard' }).click();
     await expect(page.getByText('Loved One Overview')).toBeVisible();
+    await expect(switcher).toHaveValue(THOMAS.systemId);
+    await expect(page.getByRole('button', { name: /^Thomas Dube, .*open profile$/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Elias Dube, .*open profile$/ })).toHaveCount(0);
     await navButton(page, 'Dashboard').click();
     monitor.expectClean('switch dependents');
   });
@@ -265,7 +292,7 @@ test.describe('smoke caregiver access', () => {
       monitor.expectClean('add loved one');
 
       await page.getByRole('button', { name: 'Back to Dashboard' }).click();
-      await expect(page.getByRole('button', { name: /Smoke Dependent/ }).first(), 'new loved one in the sidebar').toBeVisible();
+      await expect(page.getByRole('button', { name: /^Smoke Dependent, .*open profile$/ }), 'new loved one in the overview').toBeVisible();
       await apiIdle(page);
       await expectNoArtifacts(page, 'caregiver dashboard after add');
       monitor.expectClean('dashboard after add');

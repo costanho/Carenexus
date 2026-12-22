@@ -190,13 +190,13 @@ export const DOCTOR_COMING_SOON: string[] = [];
 
 export const PROXY_SECTIONS: Section[] = [
   { key: 'dashboard',             nav: 'Dashboard',             marker: 'Loved One Overview',                                   title: 'Loved One Overview' },
-  { key: 'appointments',          nav: 'Appointments',          marker: 'Appointments for your linked patients',                title: 'Appointments' },
-  { key: 'medications',           nav: 'Medications',           marker: 'Prescriptions for your linked patients',               title: 'Medications' },
-  { key: 'care-plans',            nav: 'Care Plans',            marker: 'Care plans for the people you care for',               title: 'Care Plans' },
+  { key: 'appointments',          nav: 'Appointments',          marker: /^Appointments for /,                title: 'Appointments' },
+  { key: 'medications',           nav: 'Medications',           marker: /^Prescriptions for /,               title: 'Medications' },
+  { key: 'care-plans',            nav: 'Care Plans',            marker: /^Care plans for /,               title: 'Care Plans' },
   { key: 'messages',              nav: 'Messages',              marker: "Message your loved ones' care teams.",                 title: 'Messages' },
   { key: 'notifications',         nav: 'Notifications',         marker: NOTIFICATIONS_MARKER,                                   title: 'Notifications' },
-  { key: 'documents-results',     nav: 'Documents & Results',   marker: 'Lab results, imaging, medical records and consultations your loved ones share with you', title: 'Documents & Results' },
-  { key: 'health-summary',        nav: 'Health Summary',        marker: 'Health overview for your linked patients',             title: 'Health Summary' },
+  { key: 'documents-results',     nav: 'Documents & Results',   marker: /^Records shared by /, title: 'Documents & Results' },
+  { key: 'health-summary',        nav: 'Health Summary',        marker: /^Health overview for /,             title: 'Health Summary' },
   { key: 'health-alerts',         nav: 'Health Alerts',         marker: 'Reminders from automated screening and results a doctor has confirmed, for the people you care for', title: 'Health alerts' },
   { key: 'billing',               nav: 'Billing & Payments',    marker: 'Invoices, payments and insurance claims of the people you care for', title: 'Billing & Payments' },
   { key: 'profile-settings',      nav: 'Profile & Settings',    marker: 'Patients you have been authorised to manage as proxy', title: 'Linked Patients' },
@@ -308,7 +308,8 @@ export async function apiIdle(page: Page, quietMs = 600, timeoutMs = 20_000): Pr
 }
 
 export function homeUrl(user: DemoUser): RegExp {
-  return new RegExp(`${escapeRe(ROLE_HOME[user.role])}$`);
+  const patient = user.role === 'proxy' ? '(?:\\?patient=PAT-\\d+)?' : '';
+  return new RegExp(`${escapeRe(ROLE_HOME[user.role])}${patient}$`);
 }
 
 /** The innermost element that contains `text` and `inner` (e.g. one appointment card). */

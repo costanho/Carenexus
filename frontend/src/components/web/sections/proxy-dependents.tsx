@@ -68,6 +68,12 @@ export function refreshDependents(): void {
   emit();
 }
 
+/** Discard previously cached clinical fields while checking access for a different patient. */
+export function recheckPatientAccess(): void {
+  publish(INITIAL);
+  refreshDependents();
+}
+
 /**
  * The caregiver's linked patients as last loaded. Needs `<DependentsLoader />` mounted (the caregiver shell
  * renders it), which does the loading.

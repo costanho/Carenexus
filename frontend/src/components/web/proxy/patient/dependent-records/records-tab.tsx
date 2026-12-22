@@ -84,12 +84,14 @@ export function RecordsTab<T>({
           icon={icon}
           filtered={filtered}
           idOf={idOf}
-          renderCard={row => renderCard(row, dependentName(group.dependent), () => onOpen(idOf(row)), group.dependent)}
+          renderCard={row => patientOf(row) === group.patientSystemId
+            ? renderCard(row, dependentName(group.dependent), () => onOpen(idOf(row)), group.dependent) : null}
           onRetry={() => records.retry(group.patientSystemId)}
           onLoadMore={() => records.loadMore(group.patientSystemId)}
         />
       ))}
       <RecordPanel
+        key={panelId}
         kind={kind}
         id={panelId}
         // Wait for the lists before asking for the record on its own: it is usually among the loaded rows.
@@ -97,7 +99,9 @@ export function RecordsTab<T>({
         loaded={panelId === null ? null : findRow(records.groups, idOf, panelId)}
         getOne={getOne}
         onClose={() => onOpen(null)}
-        render={row => renderDetail(row, nameOf(patientOf(row)))}
+        render={row => idOf(row) === panelId && dependents.some(d => d.patientSystemId === patientOf(row))
+          ? renderDetail(row, nameOf(patientOf(row)))
+          : <NoAccessView message="This record is not available for the selected patient." />}
       />
     </View>
   );

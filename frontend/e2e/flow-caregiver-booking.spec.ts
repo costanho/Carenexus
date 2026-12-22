@@ -11,11 +11,11 @@ import {
 
 // Caregiver booking: a caregiver whose grant includes scheduling books an appointment with Dr. Banda for the
 // person they care for through the booking form; the patient sees it on their own list and gets one
-// "Appointment booked" notification. A caregiver with view-only access sees the appointment but has no booking
-// button, and the API refuses a booking from them with 403.
+// "Appointment booked" notification. A caregiver with view-only access sees the appointment with booking
+// disabled, and the API refuses a booking from them with 403.
 //
 // Tables written: users, patients, caregivers, user_settings, legal_acceptances, refresh_tokens, dependent_access
-// (two grants), consent_records, appointments, idempotency_keys (the form sends an Idempotency-Key),
+// (three grants), consent_records, appointments, idempotency_keys (the form sends an Idempotency-Key),
 // notifications, outbound_messages, audit_log. The appointment's reason starts with the run tag and every account
 // is a throwaway e2e-…@carenexus.test, so scripts/dev-reset-e2e-data.sh removes all of it; the spec also cancels
 // the appointment itself.
@@ -32,6 +32,7 @@ function bookingForm(page: Page): Locator {
 
 test.describe('flow: caregiver books for a dependent', () => {
   let patient: RegisteredUser;
+  let otherPatient: RegisteredUser;
   let scheduler: RegisteredUser;
   let viewer: RegisteredUser;
   let patientApi: Api;
@@ -40,11 +41,18 @@ test.describe('flow: caregiver books for a dependent', () => {
 
   test.beforeAll(async () => {
     patient = await registerAccount({ role: 'patient', lastName: uniqueSurname('Booked') });
+    otherPatient = await registerAccount({ role: 'patient', lastName: uniqueSurname('Readonly') });
     scheduler = await registerAccount({ role: 'proxy', lastName: uniqueSurname('Scheduler') });
     viewer = await registerAccount({ role: 'proxy', lastName: uniqueSurname('Viewer') });
     patientApi = await Api.login(patient);
     await grantCaregiver(patientApi, scheduler.email, 'CUSTOM', { canViewAppointments: true, canScheduleAppointments: true });
     await grantCaregiver(patientApi, viewer.email, 'VIEW_ONLY', { canViewAppointments: true });
+    const otherApi = await Api.login(otherPatient);
+    try {
+      await grantCaregiver(otherApi, scheduler.email, 'VIEW_ONLY', { canViewAppointments: true });
+    } finally {
+      await otherApi.dispose();
+    }
   });
 
   test.afterAll(async () => {
@@ -66,9 +74,8 @@ test.describe('flow: caregiver books for a dependent', () => {
       await test.step('the caregiver fills in the booking form for the patient', async () => {
         await openSectionAt(c.page, 'proxy', 'appointments', { mode: 'book', patient: patient.systemId }, 'Appointments');
         await expect(c.page.getByRole('heading', { name: 'Book an Appointment' })).toBeVisible();
-        const who = c.page.getByRole('radiogroup', { name: 'Book for' }).getByRole('radio', { name: new RegExp(`^${escapeRe(patientName)}`) });
-        if ((await who.getAttribute('aria-checked')) !== 'true') await who.click();
-        await expect(who).toHaveAttribute('aria-checked', 'true');
+        await expect(c.page.getByText(`Booking for ${patientName}`, { exact: true })).toBeVisible();
+        await expect(c.page.getByRole('radiogroup', { name: 'Book for' })).toHaveCount(0);
 
         const form = bookingForm(c.page);
         await form.getByRole('group', { name: 'Appointment type' }).getByRole('button', { name: /^In Person\b/ }).click();
@@ -76,7 +83,13 @@ test.describe('flow: caregiver books for a dependent', () => {
         await form.getByRole('button', { name: /^Dr\. James Banda\b/ }).click();
         const thirty = form.getByRole('group', { name: 'Duration' }).getByRole('button', { name: '30 min', exact: true });
         if (await thirty.isVisible()) await thirty.click();
+        const slots = c.page.waitForResponse(r => {
+          const url = new URL(r.url());
+          return url.pathname.endsWith(`/appointments/doctor/${JAMES.systemId}/slots`) && url.searchParams.get('date') === slot.date;
+        });
         await pickCalendarDay(form, slot.date);
+        const responseUrl = new URL((await slots).url());
+        expect(responseUrl.searchParams.get('patientSystemId'), 'check this dependent’s other appointments').toBe(patient.systemId);
         await form.getByRole('button', { name: slot.time, exact: true }).click();
         // In-person visits ask for a clinic location once the clinic has facilities; wait for that list first.
         await expect(form.getByText('Loading clinic locations…')).toHaveCount(0, { timeout: 20_000 });
@@ -95,6 +108,31 @@ test.describe('flow: caregiver books for a dependent', () => {
         appointmentId = body.appointmentId as number;
         booked.push(appointmentId);
         await expect(c.page.getByText(new RegExp(`^Appointment booked for ${escapeRe(patientName)} with `))).toBeVisible();
+      });
+
+      await test.step('switching patients drops the booking draft and applies the new grant', async () => {
+        const switcher = c.page.getByLabel('Viewing patient', { exact: true });
+        await expect(switcher).toHaveValue(patient.systemId);
+        await expect(c.page.getByText(reason, { exact: true }).first()).toBeVisible();
+        const book = c.page.getByRole('button', { name: `Book appointment for ${patientName}`, exact: true });
+        await book.click();
+        await bookingForm(c.page).getByLabel('Reason for visit', { exact: true }).fill('Draft for the first patient');
+        const activity = c.page.waitForResponse(r => {
+          const url = new URL(r.url());
+          return url.pathname.endsWith('/caregiver/dependents/activity')
+            && url.searchParams.get('patientSystemId') === otherPatient.systemId;
+        });
+        await switcher.selectOption(otherPatient.systemId);
+        expect((await activity).status()).toBe(200);
+        await expect(c.page.getByRole('button', {
+          name: `Book appointment for ${otherPatient.firstName} ${otherPatient.lastName}`, exact: true,
+        })).toBeDisabled();
+        await expect(c.page.getByText(reason, { exact: true })).toHaveCount(0);
+        await expect(bookingForm(c.page)).toHaveCount(0);
+        await switcher.selectOption(patient.systemId);
+        await expect(book).toBeEnabled();
+        await book.click();
+        await expect(bookingForm(c.page).getByLabel('Reason for visit', { exact: true })).toHaveValue('');
       });
 
       await test.step('the patient has the appointment and exactly one "Appointment booked" notification', async () => {
@@ -120,7 +158,7 @@ test.describe('flow: caregiver books for a dependent', () => {
     }
   });
 
-  test('a view-only caregiver sees no booking button and the API answers 403', async ({ browser }) => {
+  test('a view-only caregiver cannot book and the API answers 403', async ({ browser }) => {
     const patientName = `${patient.firstName} ${patient.lastName}`;
     const v = await flowPage(browser, viewer);
     pages.push(v);
@@ -130,7 +168,7 @@ test.describe('flow: caregiver books for a dependent', () => {
     await expect(v.page.getByRole('button', { name: `Book appointment for ${patientName}` })).toHaveCount(0);
 
     await openSectionAt(v.page, 'proxy', 'appointments', { patient: patient.systemId }, 'Appointments');
-    await expect(v.page.getByRole('button', { name: 'Book appointment, unavailable: no loved one\'s access allows scheduling' }))
+    await expect(v.page.getByRole('button', { name: `Book appointment for ${patientName}` }))
       .toBeDisabled();
     if (booked.length > 0) {
       const reasons = await listAppointments(patientApi, { patientSystemId: patient.systemId });

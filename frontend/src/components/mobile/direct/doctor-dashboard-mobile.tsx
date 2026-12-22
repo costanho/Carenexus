@@ -8,6 +8,7 @@ import { DoctorTopNavbarMobile } from './doctor/doctor-topnavbar';
 import { BarInsets } from '../layout/bar-insets';
 
 const DoctorMobileSchedule     = lazy(() => import('./doctor/doctor-mobile-schedule'));
+const DoctorAvailability       = lazy(() => import('@/components/web/direct/doctor/doctor-web-availability'));
 const DoctorMobileConsultation = lazy(() => import('./doctor/doctor-mobile-consultation'));
 const DoctorMobileAppointment  = lazy(() => import('./doctor/doctor-mobile-appointment'));
 const DoctorMobilePatients        = lazy(() => import('./doctor/doctor-mobile-patients'));
@@ -36,22 +37,23 @@ const loader = (
 );
 
 export function DoctorDashboardMobile() {
-  const [activeKey, setActiveKey] = useState('dashboard');
+  const [{ key: activeKey, scheduleDate }, setSection] = useState<{ key: string; scheduleDate?: string }>({ key: 'dashboard' });
+  const setActiveKey = useCallback((key: string) => setSection({ key }), []);
   const [openThreadId, setOpenThreadId] = useState<number | null>(null);
 
   const openThread = useCallback((threadId: number) => {
     setOpenThreadId(threadId);
     setActiveKey('messages');
-  }, []);
+  }, [setActiveKey]);
   const clearOpenThread = useCallback(() => setOpenThreadId(null), []);
-  const openMessages = useCallback(() => setActiveKey('messages'), []);
+  const openMessages = useCallback(() => setActiveKey('messages'), [setActiveKey]);
 
   // Android back from a sub-screen returns to the dashboard instead of leaving the app.
   useEffect(() => {
     if (activeKey === 'dashboard') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setActiveKey('dashboard'); return true; });
     return () => sub.remove();
-  }, [activeKey]);
+  }, [activeKey, setActiveKey]);
 
   function renderContent() {
     if (activeKey === 'messages') {
@@ -73,10 +75,19 @@ export function DoctorDashboardMobile() {
         </Suspense>
       );
     }
+    if (activeKey === 'availability') {
+      return (
+        <Suspense fallback={loader}>
+          <DoctorAvailability navigate={(key, params) => setSection({
+            key, scheduleDate: typeof params?.date === 'string' ? params.date : undefined,
+          })} />
+        </Suspense>
+      );
+    }
     if (activeKey === 'schedule') {
       return (
         <Suspense fallback={loader}>
-          <DoctorMobileSchedule />
+          <DoctorMobileSchedule initialDate={scheduleDate} onEditAvailability={() => setActiveKey('availability')} />
         </Suspense>
       );
     }
@@ -140,7 +151,7 @@ export function DoctorDashboardMobile() {
             <DoctorTopNavbarMobile onProfilePress={() => setActiveKey('profile')} onOpenNotifications={() => setActiveKey('notifications')} />
           )}
           <BarInsets topBar={!FULL_SCREEN.has(activeKey)}>{renderContent()}</BarInsets>
-          <DoctorBottomNavbar activeKey={activeKey} onNavigate={setActiveKey} />
+          <DoctorBottomNavbar activeKey={activeKey === 'availability' ? 'schedule' : activeKey} onNavigate={setActiveKey} />
         </View>
       </MobileMessagingProvider>
     </SafeAreaProvider>

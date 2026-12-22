@@ -2,7 +2,7 @@
 // the per-loved-one cards of the caregiver home.
 
 export {
-  AccessNote, accessNoteText, DependentFilter, FilterChips, isAccessStatus, scopeDependents,
+  AccessNote, accessNoteText, FilterChips, isAccessStatus, scopeDependents,
   type ChipOption, type DependentScope,
 } from './common';
 export { DependentHighlights, type DependentHighlightsProps } from './dashboard-cards';

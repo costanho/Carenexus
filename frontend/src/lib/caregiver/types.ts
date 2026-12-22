@@ -157,6 +157,8 @@ export interface CaregiverActivityPage {
 }
 
 export interface ActivityQuery {
+  /** Only the selected patient's appointments and consultations, filtered before paging. */
+  patientSystemId?: string;
   /** Clinic date "YYYY-MM-DD", inclusive. Server default: 90 days before today. */
   from?: string;
   /** Clinic date "YYYY-MM-DD", inclusive. Server default: open. */

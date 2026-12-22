@@ -11,6 +11,7 @@ import {
   fetchDoctorPatientName, fetchNeedsOutcome, searchDoctorPatients, useDoctorSchedule,
   type ApiAppointment, type ApiAppointmentStatus, type DoctorScheduleQuery, type ScheduleEntry,
 } from '@/hooks/use-doctor-schedule';
+import { useBookingRules } from '@/hooks/use-doctor-slots';
 import { useResource } from '@/hooks/use-resource';
 import { useSectionNav } from '@/hooks/use-section-nav';
 import { CallJoinButton } from '@/components/web/call/call-join-button';
@@ -25,7 +26,7 @@ import {
   clinicNowLocal, formatClinicDate as formatDay, formatClinicDateTime, formatClinicTime as formatTimeOfDay, isClinicToday,
 } from '@/lib/time/clinic';
 import { DoctorBookingDialog } from './doctor-booking-dialog';
-import { DoctorReschedulePanel, formatClinicDate, formatClinicTime } from './doctor-reschedule-panel';
+import { DoctorReschedulePanel } from './doctor-reschedule-panel';
 
 type AppType = ScheduleEntry['type'];
 type TypeFilter = 'ALL' | AppType;
@@ -80,8 +81,8 @@ function consultationBadge(c: ScheduleEntry['consultation']): { label: string; t
 }
 
 /** What to say about reminders on a row, or null when none went out. */
-export function reminderText(entry: ScheduleEntry): string | null {
-  if (entry.reminder_sent_at) return `Reminder sent ${formatClinicDateTime(entry.reminder_sent_at, entry.reminder_sent_at)}`;
+export function reminderText(entry: ScheduleEntry, timeZone?: string): string | null {
+  if (entry.reminder_sent_at) return `Reminder sent ${formatClinicDateTime(entry.reminder_sent_at, entry.reminder_sent_at, timeZone)}`;
   return entry.reminder_sent ? 'Automatic reminder sent' : null;
 }
 
@@ -106,11 +107,12 @@ export interface AppointmentFeedback {
 }
 
 export interface AppointmentController {
+  timeZone:          string;
   runAction:         (entry: ScheduleEntry, action: DoctorAppointmentAction) => void;
   actionPendingId:   number | null;
   sendReminder:      (entry: ScheduleEntry) => void;
   reminderPendingId: number | null;
-  rescheduled:       (entry: ScheduleEntry, date: string, time: string, updated?: ApiAppointment) => void;
+  rescheduled:       (entry: ScheduleEntry, updated: ApiAppointment, refusal?: string) => void;
   /** Opens the consultation of an appointment in the Consultations section; absent when that section is not available. */
   openConsultation?: (entry: ScheduleEntry) => void;
   /** Opens the private conversation with the patient; absent when Messages is not available. */
@@ -126,20 +128,21 @@ export interface AppointmentController {
  * consultation and Message patient. `onChanged` receives the row as it is after an action, so the screen can
  * update its list and counts.
  */
-export function useAppointmentController({ navigate, onOpenThread, onChanged }: {
+export function useAppointmentController({ timeZone, navigate, onOpenThread, onChanged }: {
+  timeZone:      string;
   navigate?:     SectionProps['navigate'];
   onOpenThread?: (threadId: number) => void;
   onChanged:     (updated: ScheduleEntry, change: AppointmentChange) => void;
 }): AppointmentController {
   const [feedback, setFeedback] = useState<AppointmentFeedback | null>(null);
-  const actions  = useDoctorAppointmentActions(updated => { setFeedback(null); onChanged(updated, 'status'); });
+  const actions  = useDoctorAppointmentActions(updated => { setFeedback(null); onChanged(updated, 'status'); }, timeZone);
   const reminder = useAppointmentReminder();
   const messages = useDoctorMessagePatient(onOpenThread);
 
   async function sendReminder(entry: ScheduleEntry) {
     const outcome = await reminder.send(entry);
     if (outcome.ok) {
-      const at = formatClinicDateTime(outcome.result.reminderSentAt, 'earlier this hour');
+      const at = formatClinicDateTime(outcome.result.reminderSentAt, 'earlier this hour', timeZone);
       setFeedback({
         appointmentId: entry.appointment_id,
         tone: outcome.result.alreadySent ? 'info' : 'success',
@@ -154,20 +157,17 @@ export function useAppointmentController({ navigate, onOpenThread, onChanged }: 
     }
   }
 
-  function rescheduled(entry: ScheduleEntry, date: string, time: string, updated?: ApiAppointment) {
+  function rescheduled(entry: ScheduleEntry, updated: ApiAppointment, refusal?: string) {
     setFeedback({
       appointmentId: entry.appointment_id,
-      tone: 'success',
-      text: `Appointment with ${entry.patient_name} moved to ${formatClinicDate(date)}, ${formatClinicTime(time)} CAT.`,
+      tone: refusal ? 'warning' : 'success',
+      text: refusal ?? `Appointment with ${entry.patient_name} moved to ${formatClinicDateTime(updated.scheduledAt, '', timeZone)}.`,
     });
-    // The automatic reminder is re-armed by a move; the manual reminder time is kept.
-    const next: ScheduleEntry = updated
-      ? applyAppointmentUpdate(entry, updated)
-      : { ...entry, scheduled_at: `${date}T${time}:00`, status: 'RESCHEDULED', reminder_sent: false, needs_outcome: false };
-    onChanged(next, 'rescheduled');
+    onChanged(applyAppointmentUpdate(entry, updated), 'rescheduled');
   }
 
   return {
+    timeZone,
     runAction:         actions.run,
     actionPendingId:   actions.pendingId,
     sendReminder,
@@ -201,14 +201,16 @@ export function AppointmentCard({ entry, controller, defaultExpanded = false, he
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [rescheduling, setRescheduling] = useState(false);
 
-  const actions       = availableActions(entry);
-  const reschedulable = canReschedule(entry);
-  const remindable    = canSendReminder(entry);
-  const consult       = controller.openConsultation ? consultationEntryPoint(entry) : null;
+  const { timeZone } = controller;
+  const now = new Date();
+  const actions       = availableActions(entry, now, timeZone);
+  const reschedulable = canReschedule(entry, now, timeZone);
+  const remindable    = canSendReminder(entry, now, timeZone);
+  const consult       = controller.openConsultation ? consultationEntryPoint(entry, now, timeZone) : null;
   const badge         = appointmentBadge(entry);
   const type          = appointmentTypeMeta(entry.type);
   const consultation  = consultationBadge(entry.consultation);
-  const reminder      = reminderText(entry);
+  const reminder      = reminderText(entry, timeZone);
   const busy          = controller.actionPendingId === entry.appointment_id;
   const reminding     = controller.reminderPendingId === entry.appointment_id;
   const messaging     = controller.messagingPatient === entry.patient_system_id;
@@ -218,7 +220,7 @@ export function AppointmentCard({ entry, controller, defaultExpanded = false, he
 
   return (
     <Card padded={false} style={[styles.card, { borderLeftColor: type.accent }]}>
-      {isClinicToday(entry.scheduled_at) && (
+      {isClinicToday(entry.scheduled_at, timeZone) && (
         <View style={styles.todayBanner}>
           <Icon name="radio-button-on" size={10} color={colors.text} />
           <Text style={styles.todayText}>Today</Text>
@@ -236,11 +238,11 @@ export function AppointmentCard({ entry, controller, defaultExpanded = false, he
             <Text style={styles.apptId}>Appt #{entry.appointment_id}</Text>
             <View style={styles.metaRow}>
               <Icon name="calendar-outline" size={12} color={colors.textMuted} />
-              <Text style={styles.metaText}>{formatDay(entry.scheduled_at, entry.scheduled_at)}</Text>
+              <Text style={styles.metaText}>{formatDay(entry.scheduled_at, entry.scheduled_at, timeZone)}</Text>
             </View>
             <View style={styles.metaRow}>
               <Icon name="time-outline" size={12} color={colors.textMuted} />
-              <Text style={styles.metaText}>{formatTimeOfDay(entry.scheduled_at)} · {entry.duration_minutes} min</Text>
+              <Text style={styles.metaText}>{formatTimeOfDay(entry.scheduled_at, '', timeZone)} · {entry.duration_minutes} min</Text>
             </View>
           </View>
         </View>
@@ -324,7 +326,7 @@ export function AppointmentCard({ entry, controller, defaultExpanded = false, he
         <View style={styles.detailsPanel}>
           <InfoRow label="Patient ID" value={entry.patient_system_id} />
           <InfoRow label="Appointment" value={`#${entry.appointment_id}`} />
-          <InfoRow label="Date & time" value={formatClinicDateTime(entry.scheduled_at, entry.scheduled_at)} />
+          <InfoRow label="Date & time" value={formatClinicDateTime(entry.scheduled_at, entry.scheduled_at, timeZone)} />
           <InfoRow label="Duration" value={`${entry.duration_minutes} min`} />
           <InfoRow label="Type" value={type.label} />
           <InfoRow
@@ -346,7 +348,7 @@ export function AppointmentCard({ entry, controller, defaultExpanded = false, he
           entry={entry}
           headingLevel={headingLevel === 2 ? 3 : 4}
           onClose={() => setRescheduling(false)}
-          onDone={(date, time, updated) => { setRescheduling(false); controller.rescheduled(entry, date, time, updated); }}
+          onDone={(updated, refusal) => { setRescheduling(false); controller.rescheduled(entry, updated, refusal); }}
         />
       )}
 
@@ -567,7 +569,9 @@ export default function DoctorWebAppointment(props: Partial<SectionProps> & {
   }, [params.patient, patient, setParams]);
 
   // The clinic time the time-bounded tabs are measured from; renewed on Refresh and when the tab changes.
-  const [clock, setClock] = useState(() => clinicNowLocal());
+  const { rules: { timeZone } } = useBookingRules();
+  const [asOf, setAsOf] = useState(() => new Date());
+  const clock = clinicNowLocal(asOf, timeZone);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
   const [search, setSearch] = useState('');
 
@@ -607,16 +611,16 @@ export default function DoctorWebAppointment(props: Partial<SectionProps> & {
     setLinked(prev => (prev && prev.appointment_id === updated.appointment_id ? updated : prev));
     if (change === 'reminder') { updateEntry(updated.appointment_id, updated); return; }
     // A row that got an outcome (or a new time) leaves the Needs outcome list; elsewhere it is updated in place.
-    if (tab === 'needs-outcome') refetchList();
+    if (tab === 'needs-outcome' || change === 'rescheduled') refetchList();
     else updateEntry(updated.appointment_id, updated);
     refetchStats();
     refetchPatientNeeds();
   }, [tab, updateEntry, refetchList, refetchStats, refetchPatientNeeds, setLinked]);
 
-  const controller = useAppointmentController({ navigate, onOpenThread: openThread, onChanged });
+  const controller = useAppointmentController({ timeZone, navigate, onOpenThread: openThread, onChanged });
 
   function selectTab(next: ViewTab) {
-    setClock(clinicNowLocal());
+    setAsOf(new Date());
     setParams({ tab: next === 'all' ? undefined : next });
   }
 
@@ -624,7 +628,7 @@ export default function DoctorWebAppointment(props: Partial<SectionProps> & {
   const closeBooking = () => setParams({ mode: undefined, date: undefined });
 
   function refresh() {
-    setClock(clinicNowLocal());
+    setAsOf(new Date());
     list.refetch();
     stats.refetch();
     patientNeeds.refetch();
@@ -717,7 +721,7 @@ export default function DoctorWebAppointment(props: Partial<SectionProps> & {
         onClose={closeBooking}
         onBooked={(appointment, name) => {
           closeBooking();
-          setBooked(`Appointment booked${name ? ` for ${name}` : ''} on ${formatClinicDateTime(appointment.scheduledAt, appointment.scheduledAt)}.`);
+          setBooked(`Appointment booked${name ? ` for ${name}` : ''} on ${formatClinicDateTime(appointment.scheduledAt, appointment.scheduledAt, timeZone)}.`);
           refresh();
         }}
       />

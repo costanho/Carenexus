@@ -24,7 +24,7 @@ import {
 //   tab=referrals    their referrals, `id` brings one forward (REFERRALS notifications)
 //   tab=corrections  the correction requests about their records, `id` marks one (CORRECTIONS notifications)
 // and, on the record cards, "Request a correction" when the grant allows managing the care plan. Every tab
-// reads the loved one from the `patient` URL param; without it each loved one in the list gets a block.
+// reads the loved one from the `patient` URL param; the shell supplies exactly one authorized patient.
 
 /** Whether a link's `id` belongs to this loved one: the link names them, or they are the only one in view. */
 function linkedTo(context: ProxyDocumentsTabContext, dependent: CaregiverDependent): boolean {

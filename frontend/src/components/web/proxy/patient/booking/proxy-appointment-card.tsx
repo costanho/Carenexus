@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { CallJoinButton } from '@/components/web/call/call-join-button';
 import { ReschedulePanel, type RescheduleTarget } from '@/components/web/appointments';
 import {
-  ariaLevel, Banner, Button, Card, colors, fontSize, FormError, Icon, type IoniconsName, radius, space, StatusBadge,
+  ariaLevel, Button, Card, colors, fontSize, FormError, Icon, type IoniconsName, radius, space, StatusBadge,
   type StatusTone, useUiTheme,
 } from '@/components/web/ui';
 import { apiErrorMessage } from '@/lib/api/errors';
@@ -35,13 +35,11 @@ export interface ProxyAppointmentCardProps {
   phase:         AppointmentPhase;
   /** The loved one's display name. */
   patientName:   string;
+  timeZone:      string;
   /** The caregiver may book, reschedule and cancel for this loved one (effective permission, active grant). */
   canManage:     boolean;
   /** The patient approved joining video calls. */
   canJoinCalls:  boolean;
-  /** Confirmation for this card (owned by the list, so it survives a refetch). */
-  notice?:       string | null;
-  onDismissNotice?: () => void;
   /** The caregiver pressed Cancel: the list opens the confirmation. */
   onCancel:      (appt: CaregiverAppointment) => void;
   /** Called when a reschedule starts, so older confirmations on the list are cleared. */
@@ -66,7 +64,7 @@ function MetaItem({ icon, text }: { icon: IoniconsName; text: string }) {
  * schedule for that person; an appointment that has started or is awaiting its outcome offers no change.
  */
 export function ProxyAppointmentCard({
-  appt, phase, patientName, canManage, canJoinCalls, notice, onDismissNotice, onCancel, onActionStart, onRescheduled,
+  appt, phase, patientName, timeZone, canManage, canJoinCalls, onCancel, onActionStart, onRescheduled,
   onClosedMeanwhile,
 }: ProxyAppointmentCardProps) {
   const { accent } = useUiTheme();
@@ -76,8 +74,8 @@ export function ProxyAppointmentCard({
 
   const badge = PHASE_BADGE[phase];
   const type = TYPE_LABEL[appt.type ?? ''] ?? { label: 'Appointment', icon: 'calendar-outline' as IoniconsName };
-  const date = formatClinicDate(appt.scheduledAt, 'Date not set');
-  const time = formatClinicTime(appt.scheduledAt);
+  const date = formatClinicDate(appt.scheduledAt, 'Date not set', timeZone);
+  const time = formatClinicTime(appt.scheduledAt, '', timeZone);
   const duration = appt.durationMinutes ?? DEFAULT_DURATION_MINUTES;
   const doctor = appt.doctorName?.trim() || null;
   const title = appt.reasonForVisit?.trim() || 'Appointment';
@@ -89,20 +87,24 @@ export function ProxyAppointmentCard({
   async function openReschedule() {
     onActionStart();
     setOpenError(null);
-    if (appt.doctorSystemId) {
+    if (appt.doctorSystemId && appt.patientSystemId && appt.durationMinutes) {
       setTarget({
         appointmentId: appt.appointmentId, doctorSystemId: appt.doctorSystemId,
-        scheduledAt: appt.scheduledAt, durationMinutes: duration,
+        scheduledAt: appt.scheduledAt, durationMinutes: appt.durationMinutes, patientSystemId: appt.patientSystemId,
       });
       return;
     }
-    // The feed left the doctor out: read the appointment itself to know whose times to offer.
+    // A partial feed item cannot tell us which calendars and visit length to check.
     setOpening(true);
     try {
       const full = await getAppointment(appt.appointmentId);
+      if (full.patientSystemId !== appt.patientSystemId) {
+        setOpenError('This appointment is unavailable. Please reload the schedule.');
+        return;
+      }
       setTarget({
         appointmentId: full.appointmentId, doctorSystemId: full.doctorSystemId,
-        scheduledAt: full.scheduledAt, durationMinutes: full.durationMinutes,
+        scheduledAt: full.scheduledAt, durationMinutes: full.durationMinutes, patientSystemId: full.patientSystemId,
       });
     } catch (e) {
       setOpenError(apiErrorMessage(e, 'Could not open the appointment. Please try again.'));
@@ -116,8 +118,11 @@ export function ProxyAppointmentCard({
     onRescheduled(appt, updated, changed);
   }
 
-  function handleStale(_latest: AppointmentDto, reason: string | null) {
-    if (reason === null) return;
+  function handleStale(latest: AppointmentDto, reason: string | null) {
+    if (reason === null) {
+      setTarget(latest);
+      return;
+    }
     setTarget(null);
     onClosedMeanwhile(appt, reason);
   }
@@ -164,8 +169,6 @@ export function ProxyAppointmentCard({
           iconColor={colors.surface}
         />
       ) : null}
-
-      {notice ? <Banner tone="success" text={notice} onDismiss={onDismissNotice} /> : null}
 
       {changeable && target ? (
         <ReschedulePanel

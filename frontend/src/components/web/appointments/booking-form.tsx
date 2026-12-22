@@ -7,7 +7,7 @@ import {
   LoadingView, radius, type RoleTheme, SectionCard, SelectField, space, TextField, UiThemeProvider, useUiTheme,
 } from '@/components/web/ui';
 import { useAction } from '@/hooks/use-action';
-import { useBookingRules } from '@/hooks/use-doctor-slots';
+import { useBookingRules, useBookingSlots } from '@/hooks/use-doctor-slots';
 import type { Doctor } from '@/hooks/use-doctors';
 import { FACILITY_SEARCH_MAX_LENGTH, useFacilities } from '@/hooks/use-facilities';
 import { useResource } from '@/hooks/use-resource';
@@ -16,7 +16,7 @@ import { applyFieldErrors } from '@/lib/api/form-errors';
 import { useIdempotencyKey } from '@/lib/api/idempotency';
 import { createAppointment, getConsultationFees, getPatientPhoneOnFile } from '@/lib/appointments/api';
 import {
-  APPOINTMENT_TYPE_LABEL, bookingFailureKind, bookingWindow, dayClosedReason, durationOptions, formatLongDate, slotTime,
+  APPOINTMENT_TYPE_LABEL, availableClinicSlots, bookingFailureKind, bookingWindow, dayClosedReason, formatLongDate, slotTime,
 } from '@/lib/appointments/rules';
 import type { AppointmentDto, AppointmentType, CreateAppointmentBody, Facility } from '@/lib/appointments/types';
 import { useDoctorName } from '@/lib/doctors/names';
@@ -37,6 +37,8 @@ export interface BookingFormProps {
    * Omit it when the signed-in patient books for themselves: the form then says "you".
    */
   patientName?: string | null;
+  /** Only a caregiver can ask for availability filtered by a linked patient's appointments. */
+  bookingForDependent?: boolean;
   /** Books with this doctor and shows no doctor search (a doctor booking into their own schedule). */
   fixedDoctorSystemId?: string | null;
   /** Clinic day ("yyyy-MM-dd") the calendar starts on, when that day can be booked. */
@@ -88,7 +90,7 @@ function ChoiceCard({ label, description, icon, selected, disabled, onPress }: {
 }
 
 function BookingFormBody({
-  patientSystemId, patientName, fixedDoctorSystemId, initialDate, onBooked,
+  patientSystemId, patientName, bookingForDependent, fixedDoctorSystemId, initialDate, onBooked,
 }: Omit<BookingFormProps, 'theme'>) {
   const fixedDoctor = (fixedDoctorSystemId ?? '').trim();
   const forSomeoneElse = (patientName ?? '').trim();
@@ -118,7 +120,6 @@ function BookingFormBody({
   const type        = watch('type');
   const doctorId    = watch('doctorSystemId');
   const date        = watch('date');
-  const duration    = watch('durationMinutes');
   const slotStart   = watch('slotStart');
   const facilityId  = watch('facilityId');
   const contactPhone = watch('contactPhone');
@@ -128,7 +129,6 @@ function BookingFormBody({
   const [formError, setFormError] = useState<string | null>(null);
   /** The server's refusal of the chosen time, shown by the times until another one is chosen. */
   const [slotError, setSlotError] = useState<string | null>(null);
-  const [slotRefresh, setSlotRefresh] = useState(0);
   // Once a type was chosen its data stays loaded, so switching back and forth does not ask again.
   const [phoneWanted, setPhoneWanted] = useState(false);
   const phoneEdited = useRef(false);
@@ -146,13 +146,10 @@ function BookingFormBody({
 
   // ── Clinic rules ──────────────────────────────────────────────────────────
 
-  const durations = useMemo(() => durationOptions(rules), [rules]);
-  useEffect(() => {
-    if (!durations.includes(duration)) {
-      setValue('durationMinutes', durations.includes(30) ? 30 : durations[0]);
-      clearSlot();
-    }
-  }, [durations, duration, setValue, clearSlot]);
+  // The patient portal uses the caller's own calendar. Caregivers supply the dependent they are booking for.
+  const { slots, duration, durations, consultationMinutes, chooseDuration } = useBookingSlots(
+    rules, doctorId, date, bookingForDependent ? patientSystemId : undefined,
+  );
 
   // A date that the clinic's rules (once loaded) do not allow is cleared rather than left to fail on submit.
   useEffect(() => {
@@ -237,13 +234,9 @@ function BookingFormBody({
     clearSlot();
   }
 
-  function chooseDuration(next: number) {
-    if (next === duration) return;
-    setValue('durationMinutes', next, touch);
-    clearSlot();
-  }
-
   function chooseSlot(start: string) {
+    // Capture the length of the slots the person actually saw, even for a non-standard consultation length.
+    if (start && slots.data) setValue('durationMinutes', slots.data.durationMinutes, touch);
     setValue('slotStart', start, touch);
     setSlotError(null);
     if (start) clearErrors('slotStart');
@@ -268,6 +261,13 @@ function BookingFormBody({
   const submit = handleSubmit(async values => {
     setFormError(null);
     setSlotError(null);
+    if (values.durationMinutes !== slots.data?.durationMinutes ||
+        !availableClinicSlots(slots.data).some(slot => slot.start === values.slotStart)) {
+      clearSlot();
+      setSlotError('Please choose a currently available time.');
+      slots.refetch();
+      return;
+    }
     if (facilityRequired && values.facilityId === null) {
       setError('facilityId', { type: 'required', message: 'Please choose a clinic location' });
       return;
@@ -280,7 +280,7 @@ function BookingFormBody({
       setDoctor(null);
       setFacility(null);
       reset(defaults());
-      setSlotRefresh(n => n + 1);
+      slots.refetch();
       onBooked(result.data);
       return;
     }
@@ -292,7 +292,7 @@ function BookingFormBody({
         // Taken in the meantime, or outside the doctor's hours: show why and offer the day's current times.
         setValue('slotStart', '');
         setSlotError(failure.message);
-        setSlotRefresh(n => n + 1);
+        slots.refetch();
         break;
       case 'VIDEO_UNAVAILABLE':
         rulesState.refetch();
@@ -352,15 +352,24 @@ function BookingFormBody({
         )}
       </SectionCard>
 
-      <SectionCard title="Duration">
+      <SectionCard
+        title="Duration"
+        subtitle={consultationMinutes
+          ? `The usual consultation lasts ${consultationMinutes} minutes. Choose another length if needed.`
+          : doctorId ? undefined : 'Choose a doctor to see their usual consultation length.'}
+      >
         <View style={styles.durationRow} role="group" aria-label="Duration">
           {durations.map(d => (
             <ChoiceCard
               key={d}
               label={`${d} min`}
               selected={duration === d}
-              disabled={busy}
-              onPress={() => chooseDuration(d)}
+              disabled={busy || !doctorId}
+              onPress={() => {
+                if (duration === d) return;
+                chooseDuration(d);
+                clearSlot();
+              }}
             />
           ))}
         </View>
@@ -392,12 +401,9 @@ function BookingFormBody({
               <SlotPicker
                 label="Select Time"
                 timeZone={rules.timeZone}
-                doctorSystemId={doctorId}
-                date={date}
-                durationMinutes={duration}
+                state={slots}
                 value={slotStart}
                 onChange={chooseSlot}
-                refreshToken={slotRefresh}
                 error={slotError ?? errors.slotStart?.message}
                 disabled={busy}
               />
@@ -504,7 +510,7 @@ function BookingFormBody({
         <InfoRow label="Type" value={APPOINTMENT_TYPE_LABEL[type]} />
         <InfoRow label="Date" value={date ? formatLongDate(date) : ''} emptyText="Not chosen yet" />
         <InfoRow label="Time" value={slotStart ? `${slotTime(slotStart)} ${clinicZoneLabel(rules.timeZone)}` : ''} emptyText="Not chosen yet" />
-        <InfoRow label="Duration" value={`${duration} minutes`} />
+        <InfoRow label="Duration" value={duration ? `${duration} minutes` : ''} emptyText="Not chosen yet" />
         {type === 'IN_PERSON' && facility ? (
           <InfoRow label="Location" value={facility.address ? `${facility.name}, ${facility.address}` : facility.name} />
         ) : null}

@@ -12,6 +12,7 @@ export interface CancelAppointmentDialogProps {
   appointment: CaregiverAppointment | null;
   /** The loved one's name, for the sentence. */
   patientName: string;
+  timeZone:    string;
   onClose:     () => void;
   /** The appointment was cancelled (or already was: a repeated cancel is a no-op on the server). */
   onCancelled: (appointment: CaregiverAppointment) => void;
@@ -24,7 +25,7 @@ export interface CancelAppointmentDialogProps {
  * was already completed) are shown in the dialog with the server's reason.
  */
 export function CancelAppointmentDialog({
-  appointment, patientName, onClose, onCancelled, onForbidden,
+  appointment, patientName, timeZone, onClose, onCancelled, onForbidden,
 }: CancelAppointmentDialogProps) {
   const cancel = useAction(
     (appointmentId: number) => deleteAppointment(appointmentId),
@@ -38,7 +39,7 @@ export function CancelAppointmentDialog({
 
   if (!appointment) return null;
   const target = appointment;
-  const when = formatClinicDateTime(target.scheduledAt, 'the booked time');
+  const when = formatClinicDateTime(target.scheduledAt, 'the booked time', timeZone);
   const doctor = target.doctorName?.trim() || 'the doctor';
 
   async function confirm() {

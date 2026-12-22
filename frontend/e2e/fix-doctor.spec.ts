@@ -3,8 +3,8 @@ import { type Clients, DOCTOR_PAGED_LISTS, disposeAll, fetchAllPages, listAppoin
 import { setAppointmentStart } from './support/db';
 import { JAMES, THOMAS } from './support/env';
 import {
-  type Slot, bookWithJames, cancelFixAppointments, cardOf, clinicDateLabel, clinicToday, fixTag, freeSlots, pickDate,
-  revealPatientAppointment, slotKey, slotLabel, slotUtc,
+  type Slot, bookWithJames, cancelFixAppointments, cardOf, clinicToday, fixTag, freeSlots, pickDate,
+  revealPatientAppointment, slotKey, slotUtc,
 } from './support/fix-doctor';
 import {
   DOCTOR_SECTIONS, type MonitoredPage, PATIENT_SECTIONS, apiIdle, expectNoArtifacts, futureDay, marker, pageOverflow,
@@ -69,7 +69,7 @@ test.describe('doctor fixes', () => {
   test('doctor reschedules a VIDEO appointment from the UI; the patient and the call window follow', async ({ browser }) => {
     const tag = fixTag();
     const reason = `${tag} reschedule`;
-    const [from, to] = await freeSlots(api.james, api.thomas, 2);
+    const [from, to] = await freeSlots(api.thomas, 2);
     const id = await bookWithJames(api.thomas, from, 'VIDEO', reason);
     const before = await api.thomas.ok(api.thomas.get(`/api/appointments/${id}`), 'appointment before');
 
@@ -86,19 +86,28 @@ test.describe('doctor fixes', () => {
 
       // Confirm stays disabled until both are chosen.
       await expect(card.getByRole('button', { name: 'Confirm new time' })).toBeDisabled();
+      const offered = page.waitForResponse(r => {
+        const url = new URL(r.url());
+        return r.request().method() === 'GET' && url.pathname.endsWith(`/appointments/doctor/${JAMES.systemId}/slots`)
+          && url.searchParams.get('date') === futureDay(to.days).iso
+          && url.searchParams.get('durationMinutes') === String(before.durationMinutes)
+          && url.searchParams.get('excludeAppointmentId') === String(id);
+      });
       await pickDate(card, to.days);
-      const slot = card.getByRole('radio', { name: slotLabel(to), exact: true });
+      expect((await offered).status(), 'reschedule excludes this appointment and keeps its duration').toBe(200);
+      const time = slotKey(to).slice(11);
+      const slot = card.getByRole('button', { name: time, exact: true });
       await expect(slot).toBeEnabled();
       await slot.click();
-      await expect(slot).toBeChecked();
-      await expect(card.getByText(`New time: ${clinicDateLabel(to.days)}, ${slotLabel(to)} CAT`)).toBeVisible();
+      await expect(slot).toHaveAttribute('aria-pressed', 'true');
+      await expect(card.getByText(`New time ${patientCardDate(to)}, ${time} CAT`)).toBeVisible();
 
-      const saved = page.waitForResponse(r => r.url().endsWith(`/api/appointments/${id}/reschedule`) && r.request().method() === 'PATCH');
+      const saved = page.waitForResponse(r => r.url().endsWith(`/api/appointments/${id}`) && r.request().method() === 'PUT');
       await card.getByRole('button', { name: 'Confirm new time' }).click();
       expect((await saved).status(), 'reschedule accepted').toBe(200);
 
       await expect(page.getByText(
-        `Appointment with Thomas Dube moved to ${clinicDateLabel(to.days)}, ${slotLabel(to)} CAT.`, { exact: true },
+        `Appointment with Thomas Dube moved to ${patientCardDate(to)}, ${time} CAT.`, { exact: true },
       ), 'success confirmation').toBeVisible();
       // The refreshed list shows the card as Rescheduled.
       const after = cardOf(page, reason, page.getByRole('button', { name: /appointment details$/i }));
@@ -140,7 +149,7 @@ test.describe('doctor fixes', () => {
   test('a started or cancelled appointment offers no Reschedule action', async ({ browser }) => {
     const tag = fixTag();
     const reason = `${tag} no reschedule`;
-    const [slot] = await freeSlots(api.james, api.thomas, 1);
+    const [slot] = await freeSlots(api.thomas, 1);
     const id = await bookWithJames(api.thomas, slot, 'IN_PERSON', reason);
     await api.thomas.ok(api.thomas.del(`/api/appointments/${id}`), 'cancel');
 
@@ -180,7 +189,7 @@ test.describe('doctor fixes', () => {
     const tag = fixTag();
     const reason = `${tag} cancelled today`;
     // A cancelled appointment today: book ahead, cancel, then move it to this morning (local DB only).
-    const [slot] = await freeSlots(api.james, api.thomas, 1);
+    const [slot] = await freeSlots(api.thomas, 1);
     const id = await bookWithJames(api.thomas, slot, 'IN_PERSON', reason);
     await api.thomas.ok(api.thomas.del(`/api/appointments/${id}`), 'cancel');
     const today = clinicToday();
@@ -200,8 +209,19 @@ test.describe('doctor fixes', () => {
     await expect(page.getByLabel(new RegExp(`^Today's Appointments: ${active}\\.`)), 'dashboard Today').toBeVisible();
 
     // The Schedule opens on the Day view of today (Day / Week / Month tabs).
+    const daySlots = page.waitForResponse(r => {
+      const url = new URL(r.url());
+      return r.request().method() === 'GET' && url.pathname.endsWith(`/appointments/doctor/${JAMES.systemId}/slots`)
+        && url.searchParams.get('date') === today && r.ok();
+    });
     await visit(page, section(DOCTOR_SECTIONS, 'Schedule'));
     await expect(page.getByRole('tab', { name: /^Day/ })).toHaveAttribute('aria-selected', 'true');
+    const availability = page.getByTestId('doctor-day-availability');
+    await expect(availability.getByText('Working hours · CAT')).toBeVisible();
+    await expect(availability.getByText('Free periods')).toBeVisible();
+    const slots = await (await daySlots).json();
+    const count = slots.slots.filter((slot: { available: boolean }) => slot.available).length;
+    await expect(availability.getByText(`${count} available start${count === 1 ? '' : 's'} for a ${slots.durationMinutes}-minute consultation`)).toBeVisible();
     await expect(page.getByTestId('schedule-stat-today').getByText(String(active), { exact: true }), 'Schedule Today stat').toBeVisible();
     await expect(page.getByText(`${active} appointment${active === 1 ? '' : 's'}`, { exact: true }), 'default list').toBeVisible();
     await expect(page.getByText(reason, { exact: true }), 'cancelled hidden by default').toHaveCount(0);

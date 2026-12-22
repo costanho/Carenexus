@@ -110,7 +110,8 @@ const ROLES: RoleCase[] = [
       await expect(page.getByText(/^Good (morning|afternoon|evening), Sarah!$/)).toBeVisible();
       await expect(page.getByText('Loved One Overview')).toBeVisible();
       await expect(page.getByText('Linked to your account')).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Elias Dube, .*open profile$/ })).toBeVisible();
+      await page.getByLabel('Viewing patient', { exact: true }).selectOption(THOMAS.systemId);
+      await expect(page.getByRole('button', { name: /^Thomas Dube, .*open profile$/ })).toBeVisible();
     },
     profile: async page => {
       const menu = page.getByRole('button', { name: /Sarah Dube/ });

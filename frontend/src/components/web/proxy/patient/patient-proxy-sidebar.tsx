@@ -4,6 +4,7 @@ import { decorative } from '@/components/web/ui/a11y';
 import { Icon } from '@/components/web/ui/icon';
 import type { CaregiverDependent } from '@/hooks/use-caregiver-dependents';
 import { onSignedOut } from '@/lib/auth/auth.events';
+import { isGrantActive } from '@/lib/caregiver/permissions';
 import { navGroups, navItemLabel, type IoniconsName, type SectionDef } from '@/lib/nav/sections';
 import {
   rememberNavFocus, useNavBadges, useNavFocusRestore, useSidebarScrollMemory,
@@ -106,6 +107,7 @@ export interface PatientProxySidebarProps {
   collapsed?:        boolean;
   /** Key of the section being shown. */
   activeKey?:        string;
+  selectedPatientId?: string;
   onNavigate?:       (key: string) => void;
   onSelectPatient?:  (dep: CaregiverDependent) => void;
 }
@@ -117,8 +119,9 @@ const SHOW_LIMIT = 3;
  * the loved-ones list above them opens a linked patient's profile. The list is the shared one loaded by the
  * caregiver shell (components/web/sections/proxy-dependents.tsx), so a navigation does not request it again.
  */
-export function PatientProxySidebar({ collapsed = false, activeKey = registry.homeKey, onNavigate, onSelectPatient }: PatientProxySidebarProps) {
-  const { dependents, loading, error, refetch } = useDependents();
+export function PatientProxySidebar({ collapsed = false, activeKey = registry.homeKey, selectedPatientId, onNavigate, onSelectPatient }: PatientProxySidebarProps) {
+  const { dependents: linked, loading, error, refetch } = useDependents();
+  const dependents = linked.filter(d => isGrantActive(d));
   const [expanded, setExpandedState] = useState(lovedOnesExpanded);
   const setExpanded = (next: boolean) => { lovedOnesExpanded = next; setExpandedState(next); };
   const badges = useNavBadges();
@@ -180,7 +183,7 @@ export function PatientProxySidebar({ collapsed = false, activeKey = registry.ho
                 <View role="list" aria-label="My loved ones">
                   {(expanded ? dependents : dependents.slice(0, SHOW_LIMIT)).map((dep) => {
                     const name   = dep.patientName ?? 'Unknown';
-                    const health = healthLook(dep.patientHealthStatus);
+                    const health = dep.patientSystemId === selectedPatientId ? healthLook(dep.patientHealthStatus) : null;
                     const label  = accessLabel(dep.accessLevel);
                     const rel    = dep.relationship
                       ? dep.relationship.charAt(0).toUpperCase() + dep.relationship.slice(1)
@@ -188,7 +191,7 @@ export function PatientProxySidebar({ collapsed = false, activeKey = registry.ho
                     return (
                       <View key={dep.accessId} role="listitem">
                         <TouchableOpacity
-                          style={styles.lovedOneRow}
+                          style={[styles.lovedOneRow, dep.patientSystemId === selectedPatientId && { backgroundColor: PURPLE_BG }]}
                           activeOpacity={0.7}
                           onPress={() => onSelectPatient?.(dep)}
                           accessibilityRole="button"
@@ -252,7 +255,7 @@ export function PatientProxySidebar({ collapsed = false, activeKey = registry.ho
           <View style={{ alignItems: 'center', gap: 8, paddingVertical: 8 }} role="list" aria-label="My loved ones">
             {dependents.map((dep) => {
               const name   = dep.patientName ?? '?';
-              const health = healthLook(dep.patientHealthStatus);
+              const health = dep.patientSystemId === selectedPatientId ? healthLook(dep.patientHealthStatus) : null;
               return (
                 <View key={dep.accessId} role="listitem">
                   <TouchableOpacity

@@ -6,7 +6,7 @@ import { daysUntilDateOnly, formatDateOnly } from '@/lib/ui/date-only';
 import { EmptyState, ErrorState, LoadingState } from '@/components/web/proxy/patient/proxy-states';
 import {
   BG, BORDER, GRAY, GREEN, ORANGE, PURPLE, PURPLE_BG, RED, TEXT, WHITE,
-  capitalize, CaregiverRecordProgress, depFirstName, depName, DependentPicker, FilterTabs, joinNames, NotSharedBanner, NotSharedState,
+  capitalize, CaregiverRecordProgress, depFirstName, depName, FilterTabs, NotSharedState,
   ScreenHeader, StatRow, useDoctorNames, useScale, type IoniconsName,
 } from './patient-proxy-mobile-shared';
 import { useScopedCaregiverRecords } from './use-scoped-caregiver-records';
@@ -92,7 +92,7 @@ function Field({ label, value }: { label: string; value: string }) {
   );
 }
 
-function MedCard({ rx, person, showPerson, doctor }: { rx: Prescription; person: string; showPerson: boolean; doctor: string | null }) {
+function MedCard({ rx, doctor }: { rx: Prescription; doctor: string | null }) {
   const { s } = useScale();
   const [expanded, setExpanded] = useState(false);
   const sc   = statusColors(rx.status);
@@ -103,7 +103,7 @@ function MedCard({ rx, person, showPerson, doctor }: { rx: Prescription; person:
       <View
         style={[styles.cardHead, { gap: s(10) }]}
         accessible
-        accessibilityLabel={[rx.medicationName, rx.genericName, showPerson ? person : null, capitalize(rx.status)].filter(Boolean).join(', ')}
+        accessibilityLabel={[rx.medicationName, rx.genericName, capitalize(rx.status)].filter(Boolean).join(', ')}
       >
         <View style={[styles.medIcon, { width: s(40), height: s(40), borderRadius: s(10) }]}>
           <Ionicons name={routeIcon(rx.route)} size={s(18)} color={PURPLE} importantForAccessibility="no" />
@@ -111,7 +111,6 @@ function MedCard({ rx, person, showPerson, doctor }: { rx: Prescription; person:
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.medName, { fontSize: s(14) }]} numberOfLines={2}>{rx.medicationName}</Text>
           {rx.genericName ? <Text style={{ fontSize: s(12), color: GRAY, marginTop: s(1) }} numberOfLines={1}>{rx.genericName}</Text> : null}
-          {showPerson ? <Text style={[styles.person, { fontSize: s(12), marginTop: s(2) }]} numberOfLines={1}>{person}</Text> : null}
         </View>
         <View style={{ backgroundColor: sc.bg, borderRadius: s(12), paddingHorizontal: s(8), paddingVertical: s(3), flexShrink: 0 }}>
           <Text style={{ fontSize: s(11), fontWeight: '600', color: sc.text }} numberOfLines={1}>{capitalize(rx.status)}</Text>
@@ -167,34 +166,30 @@ function MedCard({ rx, person, showPerson, doctor }: { rx: Prescription; person:
   );
 }
 
-/** Medications: prescriptions for each loved one who shares them. */
-export default function PatientProxyMobileMedications({ initialPatientId, onBack }: {
-  initialPatientId?: string;
+/** Medications: prescriptions for the selected patient. */
+export default function PatientProxyMobileMedications({ patientSystemId, onBack }: {
+  patientSystemId: string;
   onBack: () => void;
 }) {
   const { s } = useScale();
   const [filter, setFilter] = useState<Filter>('all');
   const {
-    dependents, depsLoading, depsError, refetchDeps, who, setWho, selected, unavailable, records,
+    depsLoading, depsError, refetchDeps, selected, unavailable, records, items,
     notShared, hasFirstPageError, countsIncomplete,
   } = useScopedCaregiverRecords(
-    initialPatientId, 'canViewMedications',
+    patientSystemId, 'canViewMedications',
     (patient, page, size) => listDependentPrescriptions(patient, { status: filter === 'all' ? undefined : filter }, page, size),
     [filter], { keyOf: row => row.prescriptionId, errorMessage: 'Could not load medications.' },
   );
   const doctorName = useDoctorNames();
-  const visible = records.groups.flatMap(group => group.items
-    .filter(row => row.patientSystemId === group.patientSystemId)
-    .map(mapPrescription))
+  const visible = items.map(mapPrescription)
     .sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1)
       || (b.prescribedDate ?? '').localeCompare(a.prescribedDate ?? '') || b.prescriptionId - a.prescriptionId);
-  const nameFor = (id: string) => depName(dependents.find(dependent => dependent.patientSystemId === id));
 
   function renderBody() {
     if (depsLoading) return <LoadingState label="Loading loved ones" />;
     if (depsError) return <ErrorState message={depsError} onRetry={refetchDeps} />;
-    if (unavailable) return <NotSharedState title="This loved one is unavailable" sub="Choose another loved one or select All." />;
-    if (dependents.length === 0) return <EmptyState icon="people-outline" title="No loved ones linked yet" />;
+    if (unavailable) return <NotSharedState title="This loved one is unavailable" sub="Choose another patient above." />;
     if (selected && notShared.length > 0) {
       return (
         <NotSharedState
@@ -202,9 +197,6 @@ export default function PatientProxyMobileMedications({ initialPatientId, onBack
           sub={`Ask ${depFirstName(selected)} to update the permissions on your caregiver access.`}
         />
       );
-    }
-    if (notShared.length === records.groups.length) {
-      return <NotSharedState title="Medications are not shared with you" sub="Ask your loved ones to update the permissions on your caregiver access." />;
     }
     const busy = records.loading && visible.length === 0;
     const total = records.loading ? '…' : hasFirstPageError ? '—' : String(records.total);
@@ -219,10 +211,6 @@ export default function PatientProxyMobileMedications({ initialPatientId, onBack
         ]} />
         <FilterTabs label="Medication filter" options={FILTERS} value={filter} onChange={setFilter} />
 
-        {!selected && notShared.length > 0 && (
-          <NotSharedBanner text={`Medications for ${joinNames(notShared.map(group => depName(group.dependent)))} are not shared with you.`} />
-        )}
-
         {busy && <LoadingState label="Loading medications" />}
         {!busy && visible.length === 0 && !hasFirstPageError && (
           <EmptyState icon="medical-outline" title={filter === 'ACTIVE' ? 'No active medications' : filter === 'COMPLETED' ? 'No completed medications' : 'No medications recorded'} />
@@ -231,12 +219,10 @@ export default function PatientProxyMobileMedications({ initialPatientId, onBack
           <MedCard
             key={`${rx.patientSystemId}-${rx.prescriptionId}`}
             rx={rx}
-            person={nameFor(rx.patientSystemId)}
-            showPerson={!selected}
             doctor={rx.doctorName ?? doctorName(rx.doctorSystemId)}
           />
         ))}
-        <CaregiverRecordProgress records={records} showNames={!selected && dependents.length > 1} />
+        <CaregiverRecordProgress records={records} />
       </>
     );
   }
@@ -245,10 +231,9 @@ export default function PatientProxyMobileMedications({ initialPatientId, onBack
     <ScrollView style={styles.scroll} contentContainerStyle={{ padding: s(14), paddingBottom: s(24) }} showsVerticalScrollIndicator={false}>
       <ScreenHeader
         title="Medications"
-        sub={selected ? `Prescriptions for ${depName(selected)}` : 'Prescriptions for your loved ones'}
+        sub={selected ? `Prescriptions for ${depName(selected)}` : undefined}
         onBack={onBack}
       />
-      <DependentPicker dependents={dependents} value={who} onChange={setWho} />
       {renderBody()}
     </ScrollView>
   );
@@ -262,7 +247,6 @@ const styles = StyleSheet.create({
   cardHead:   { flexDirection: 'row', alignItems: 'flex-start' },
   medIcon:    { backgroundColor: PURPLE_BG, alignItems: 'center', justifyContent: 'center' },
   medName:    { fontWeight: '700', color: TEXT },
-  person:     { color: PURPLE, fontWeight: '500' },
 
   grid:         { flexDirection: 'row', flexWrap: 'wrap', marginBottom: -8 },
   row:          { flexDirection: 'row', alignItems: 'center' },
